@@ -36,7 +36,7 @@ set_target_properties(mobbrmsd_so3_dp PROPERTIES
 target_include_directories(mobbrmsd_so3_dp PUBLIC
   $<BUILD_INTERFACE:${MOD_DIR_DP}>
 )
-ADDOPTS(mobbrmsd_so3_dp 3d dp 32 0 0)
+ADDOPTS(mobbrmsd_so3_dp 3d dp 32 0 1)
 
 # ── single-precision library ──────────────────────────────────────────────────
 set(MOD_DIR_SP ${CMAKE_CURRENT_BINARY_DIR}/mod_sp)
@@ -50,7 +50,7 @@ set_target_properties(mobbrmsd_so3_sp PROPERTIES
 target_include_directories(mobbrmsd_so3_sp PUBLIC
   $<BUILD_INTERFACE:${MOD_DIR_SP}>
 )
-ADDOPTS(mobbrmsd_so3_sp 3d sp 32 0 0)
+ADDOPTS(mobbrmsd_so3_sp 3d sp 32 0 1)
 
 if(CMAKE_BUILD_TYPE MATCHES "Debug")
   add_subdirectory(test)
