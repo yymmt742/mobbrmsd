@@ -50,6 +50,8 @@ _skbuild/
 dist/
 *.egg-info/
 site/
+doc/api-doc/
+docs/ford/api-doc/
 
 .venv*
 __pycache__/
