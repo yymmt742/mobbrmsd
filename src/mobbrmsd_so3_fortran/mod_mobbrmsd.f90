@@ -165,36 +165,40 @@ contains
     type(mol_block_input), intent(in) :: blocks(:)
     !! mol_block_input array
     type(mobbrmsd)                    :: res
-    call mobbrmsd_init(res, SIZE(blocks), blocks)
+    call mobbrmsd_init_block(res, SIZE(blocks), blocks)
   end function mobbrmsd_new_from_block
 !
 !| constructor
-  pure subroutine mobbrmsd_init_mobb(this, inp)
+  pure subroutine mobbrmsd_init_mobb(this, inp, dso3)
     type(mobbrmsd), intent(inout)    :: this
     !! self
     type(mobbrmsd_input), intent(in) :: inp
     !! mobbrmsd_input
+    integer(IK), intent(in), optional :: dso3
+    !! SO3 partition depth (default 5)
     if (.not. ALLOCATED(inp%blk)) return
-    call mobbrmsd_init_block(this, SIZE(inp%blk), inp%blk)
+    call mobbrmsd_init_block(this, SIZE(inp%blk), inp%blk, dso3)
   end subroutine mobbrmsd_init_mobb
 !
 !| constructor
-  pure subroutine mobbrmsd_init_block(this, nblock, blocks)
+  pure subroutine mobbrmsd_init_block(this, nblock, blocks, dso3)
     type(mobbrmsd), intent(inout)     :: this
     !! self
     integer(IK), intent(in)           :: nblock
     !! mobbrmsd_input
     type(mol_block_input), intent(in) :: blocks(nblock)
     !! number of block
+    integer(IK), intent(in), optional :: dso3
+    !! SO3 partition depth (default 5)
     type(bb_block)                    :: bbblk(nblock)
     !! blocks
     type(bb_list)                     :: bblst
     integer(IK)                       :: i
     do concurrent(i=1:nblock)
       if (ALLOCATED(blocks(i)%sym)) then
-        call bb_block_init(bbblk(i), blocks(i)%m, blocks(i)%n, sym=blocks(i)%sym)
+        call bb_block_init(bbblk(i), blocks(i)%m, blocks(i)%n, sym=blocks(i)%sym, d_so3=dso3)
       else
-        call bb_block_init(bbblk(i), blocks(i)%m, blocks(i)%n)
+        call bb_block_init(bbblk(i), blocks(i)%m, blocks(i)%n, d_so3=dso3)
       end if
     end do
     call bb_list_init(bblst, nblock, bbblk)

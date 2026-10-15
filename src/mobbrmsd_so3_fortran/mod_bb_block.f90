@@ -81,10 +81,7 @@ module mod_bb_block
    & = SIZE([INDEX_TO_N_EVAL, INDEX_TO_LBOUND, INDEX_TO_OFFSET])
   integer(IK), parameter :: w_POINTER_TO_X_COV  = bb_block_MEM_FIXED_SIZE + 1
 !
-  integer(IK), parameter :: D_SO3         = 5_IK
-  integer(IK), parameter :: N_SO3_LEAVES  = 32_IK   ! 2^D_SO3
-  real(RK),    parameter :: SO3_TOL       = 1.0E-8_RK
-  real(RK),    parameter :: SO3_ALL_ALIVE = real(N_SO3_LEAVES - 1_IK, RK)
+  real(RK), parameter :: SO3_TOL = 1.0E-8_RK
 !
   type bb_block
     sequence
@@ -98,17 +95,19 @@ module mod_bb_block
 !
 contains
 !
-  pure function bb_block_new(n_apm, n_mol, sym) result(res)
+  pure function bb_block_new(n_apm, n_mol, sym, d_so3) result(res)
     integer(IK), intent(in)           :: n_apm, n_mol
     integer(IK), intent(in), optional :: sym(:, :)
+    integer(IK), intent(in), optional :: d_so3
     type(bb_block)                    :: res
-    call bb_block_init(res, n_apm, n_mol, sym)
+    call bb_block_init(res, n_apm, n_mol, sym, d_so3)
   end function bb_block_new
 !
-  pure subroutine bb_block_init(this, n_apm, n_mol, sym)
+  pure subroutine bb_block_init(this, n_apm, n_mol, sym, d_so3)
     type(bb_block), intent(inout)     :: this
     integer(IK), intent(in)           :: n_apm, n_mol
     integer(IK), intent(in), optional :: sym(:, :)
+    integer(IK), intent(in), optional :: d_so3
     type(mol_block)                   :: b
     type(c_matrix)                    :: c
     type(f_matrix)                    :: f
@@ -139,7 +138,8 @@ contains
       xfre  = wcov
       wfre  = xfre + f_matrix_memsize(f%q)
       xtree = wfre
-      dso3  = D_SO3
+      dso3  = 5_IK
+      if (PRESENT(d_so3)) dso3 = MAX(1_IK, MIN(30_IK, d_so3))
       allocate (this%q, source=[q, b%q, c%q, f%q, t%q])
       allocate (this%s, source=[t%s, c%s])
     end associate
@@ -248,7 +248,7 @@ contains
       call Hungarian(nmol, nmol, W(q(INDEX_TO_X_FRE)), W(fwork))
       lboud = W(fwork)
       ubofs = ZERO
-      W(bb_block_memsize(q)) = SO3_ALL_ALIVE   ! initialise alive_mask = all leaves alive
+      W(bb_block_memsize(q)) = real(not(0_IK), RK)   ! alive_mask = all bits set
       if (.not. zfill) return
       block
         real(RK) :: ZEROS(ND)
@@ -342,7 +342,7 @@ contains
     real(RK), intent(in)       :: Z(ND)
     real(RK), intent(inout)    :: W(*), xtree(ND, *), neval
     integer(IK)                :: l, px, pw, m, nw, nh, nper, nsym, iper, perm(nmol)
-    integer(IK)                :: alive_mask, amslot
+    integer(IK)                :: alive_mask, amslot, dso3_val
     associate ( &
    &  qcov  => q(INDEX_TO_Q_COV), &
    &  stree => s_POINTER_TO_S_TREE, &
@@ -362,13 +362,14 @@ contains
 !
       amslot     = bb_block_memsize(q)   ! = original_memsize + 1 = alive_mask slot
       alive_mask = INT(W(amslot), IK)
+      dso3_val   = q(INDEX_TO_Q_D_SO3)
 !
       do iper = 1, nper
         call evaluate_queue(iper, perm(l + iper - 1), l, &
        &   m, nw, nh, nsym, nper, nmol, q(qcov), perm, &
        &   W(xcov), W(xfre), Z, xtree(1, px), &
        &   xtree(1, pw), xtree(2, pw), &
-       &   alive_mask, UB_adj)
+       &   alive_mask, UB_adj, dso3_val)
         pw = pw + nsym
       end do
 !
@@ -381,15 +382,16 @@ contains
 !  alive_mask is intent(inout): bits are cleared for globally-dead SO3 leaves.
   pure subroutine evaluate_queue(iper, iabp, l, m, nw, nh, nsym, nper, nmol, &
                                   qcov, perm, C, F, Z, X, W1, W2, &
-                                  alive_mask, UB_adj)
+                                  alive_mask, UB_adj, dso3_val)
     integer(IK), intent(in)    :: iper, iabp, l, m, nw, nh, nsym, nper, nmol
     integer(IK), intent(in)    :: qcov(*), perm(*)
     real(RK), intent(in)       :: C(*), F(*), Z(ND), UB_adj
     real(RK), intent(inout)    :: X(ND, nsym, nper), W1(*), W2(nw, *)
     integer(IK), intent(inout) :: alive_mask
-    integer(IK)                :: isym, j
+    integer(IK), intent(in)    :: dso3_val
+    integer(IK)                :: isym, j, n_leaves
     real(RK)                   :: Cmat(D, D), Kmat(4, 4), lam(4), Vmat(4, 4)
-    real(RK)                   :: CS(4, D_SO3), ub_j, rcmax, F_hun_minus_UB
+    real(RK)                   :: CS(4, dso3_val), ub_j, rcmax, F_hun_minus_UB
 !
     if (m == 0) then
       W1(1) = ZERO
@@ -415,11 +417,12 @@ contains
       call eigh4(Kmat, lam, Vmat)
 !
       ! Troll alive SO3 leaves
-      rcmax = -RHUGE
-      do j = 0, N_SO3_LEAVES - 1
+      rcmax    = -RHUGE
+      n_leaves = ishft(1_IK, dso3_val)
+      do j = 0, n_leaves - 1
         if (.not. btest(alive_mask, j)) cycle
-        call so3_decode_constraints(D_SO3, j, Vmat, CS)
-        call constrained_upper(Kmat, lam, Vmat, CS, D_SO3, SO3_TOL, ub_j)
+        call so3_decode_constraints(dso3_val, j, Vmat, CS)
+        call constrained_upper(Kmat, lam, Vmat, CS, dso3_val, SO3_TOL, ub_j)
         if (ub_j < F_hun_minus_UB) then
           alive_mask = ibclr(alive_mask, j)   ! globally prune this leaf (heuristic)
         else
