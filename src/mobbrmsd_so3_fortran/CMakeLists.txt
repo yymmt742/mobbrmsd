@@ -1,0 +1,42 @@
+cmake_minimum_required(VERSION 3.14)
+
+# Sources in dependency order.
+# mod_bb_block / mod_bb_list are stubs; the SO3 engine replaces the B&B
+# internals and will be added here as development proceeds.
+set(SO3_SOURCES
+  ${CMAKE_CURRENT_SOURCE_DIR}/mod_kinds.f90
+  ${CMAKE_CURRENT_SOURCE_DIR}/mod_params.f90
+  ${CMAKE_CURRENT_SOURCE_DIR}/mod_dimspec_functions.f90
+  ${CMAKE_CURRENT_SOURCE_DIR}/mod_bb_block.f90
+  ${CMAKE_CURRENT_SOURCE_DIR}/mod_bb_list.f90
+  ${CMAKE_CURRENT_SOURCE_DIR}/mod_mobbrmsd_state.f90
+  ${CMAKE_CURRENT_SOURCE_DIR}/mod_mobbrmsd.f90
+)
+
+# ── double-precision library ──────────────────────────────────────────────────
+set(MOD_DIR_DP ${CMAKE_CURRENT_BINARY_DIR}/mod_dp)
+file(MAKE_DIRECTORY ${MOD_DIR_DP})
+
+add_library(mobbrmsd_so3_dp STATIC ${SO3_SOURCES})
+set_target_properties(mobbrmsd_so3_dp PROPERTIES
+  Fortran_MODULE_DIRECTORY ${MOD_DIR_DP}
+  POSITION_INDEPENDENT_CODE ON
+)
+target_include_directories(mobbrmsd_so3_dp PUBLIC
+  $<BUILD_INTERFACE:${MOD_DIR_DP}>
+)
+ADDOPTS(mobbrmsd_so3_dp 3d dp 32 0 0)
+
+# ── single-precision library ──────────────────────────────────────────────────
+set(MOD_DIR_SP ${CMAKE_CURRENT_BINARY_DIR}/mod_sp)
+file(MAKE_DIRECTORY ${MOD_DIR_SP})
+
+add_library(mobbrmsd_so3_sp STATIC ${SO3_SOURCES})
+set_target_properties(mobbrmsd_so3_sp PROPERTIES
+  Fortran_MODULE_DIRECTORY ${MOD_DIR_SP}
+  POSITION_INDEPENDENT_CODE ON
+)
+target_include_directories(mobbrmsd_so3_sp PUBLIC
+  $<BUILD_INTERFACE:${MOD_DIR_SP}>
+)
+ADDOPTS(mobbrmsd_so3_sp 3d sp 32 0 0)
