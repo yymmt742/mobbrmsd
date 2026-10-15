@@ -3,10 +3,13 @@ cmake_minimum_required(VERSION 3.14)
 # Sources in dependency order.
 # mod_bb_block / mod_bb_list are stubs; the SO3 engine replaces the B&B
 # internals and will be added here as development proceeds.
+set(SO3_3D_DIR ${CMAKE_CURRENT_SOURCE_DIR}/mobbrmsd_so3_3d)
+
 set(SO3_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/mod_kinds.f90
   ${CMAKE_CURRENT_SOURCE_DIR}/mod_params.f90
-  ${CMAKE_CURRENT_SOURCE_DIR}/mod_dimspec_functions.f90
+  ${SO3_3D_DIR}/mod_dimspec_functions.f90
+  ${SO3_3D_DIR}/mod_rotation.f90
   ${CMAKE_CURRENT_SOURCE_DIR}/mod_bb_block.f90
   ${CMAKE_CURRENT_SOURCE_DIR}/mod_bb_list.f90
   ${CMAKE_CURRENT_SOURCE_DIR}/mod_mobbrmsd_state.f90
