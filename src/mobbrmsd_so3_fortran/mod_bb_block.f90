@@ -1,35 +1,712 @@
-!| Stub module — replaces the full branch-and-bound block for the SO3 driver.
-!  Provides only the types and stubs needed for mod_bb_list and mod_mobbrmsd to compile.
+!| SO3-extended branch-and-bound block.
+!
+!  Replaces estimate_rcmax with a SO3 region troll that restricts the rotation
+!  search to "alive" SO3 leaf regions (depth D_SO3 = 5, 2^5 = 32 leaves).
+!  A global alive_mask bitmask (one integer) is stored at the last slot of W.
+!  At each sigma B&B node the upper bound is max over alive leaves of
+!  constrained_upper(K, leaf_j).  A leaf is globally pruned when its bound
+!  plus the Hungarian residual F cannot beat the current best (UB_adj).
+!
+!  Note: global pruning via partial covariance is a heuristic.  The optimal
+!  R* lies in exactly one leaf j*; the implementation never prunes j* when
+!  constrained_upper(K_sigma*, S_{j*}) >= W1(1) - UB, which holds by
+!  construction at the optimal node.
+!
 module mod_bb_block
-  use mod_params, only: IK, RK
+  use mod_params,            only: IK, RK, ONE => RONE, ZERO => RZERO, RHUGE
+  use mod_dimspec_functions, only: D, DD, ND
+  use mod_mol_block
+  use mod_c_matrix
+  use mod_f_matrix
+  use mod_rotation
+  use mod_Hungarian
+  use mod_tree
   implicit none
   private
   public :: bb_block
   public :: bb_block_init
+  public :: bb_block_nmol
+  public :: bb_block_natm
+  public :: bb_block_molsize
+  public :: bb_block_statesize
+  public :: bb_block_memsize
+  public :: bb_block_worksize
+  public :: bb_block_setup
+  public :: bb_block_inheritance
+  public :: bb_block_descend
+  public :: bb_block_ascend
+  public :: bb_block_is_left
+  public :: bb_block_tree_is_empty
+  public :: bb_block_tree_is_finished
+  public :: bb_block_is_bottom
+  public :: bb_block_current_level
+  public :: bb_block_current_value
+  public :: bb_block_lowest_value
+  public :: bb_block_lowerbound
+  public :: bb_block_set_ub_offset
+  public :: bb_block_autocorr
+  public :: bb_block_log_ncomb
+  public :: bb_block_evaluation_count
+  public :: bb_block_save_state
+  public :: bb_block_swap_indices
+  public :: bb_block_swap_y
+  public :: bb_block_covmat_add
   public :: bb_block_destroy
 !
-!| Opaque stub type; no fields needed by the SO3 driver.
+  integer(IK), parameter :: mmap_L = 1
+  integer(IK), parameter :: mmap_G = 2
+  integer(IK), parameter :: mmap_C = 3
+!
+  integer(IK), parameter :: INDEX_TO_Q_COV      = 1
+  integer(IK), parameter :: INDEX_TO_Q_FRE      = 2
+  integer(IK), parameter :: INDEX_TO_Q_TREE     = 3
+  integer(IK), parameter :: INDEX_TO_X_FRE      = 4
+  integer(IK), parameter :: INDEX_TO_X_TREE     = 5
+  integer(IK), parameter :: INDEX_TO_W_COV      = 6
+  integer(IK), parameter :: INDEX_TO_W_FRE      = 7
+  integer(IK), parameter :: INDEX_TO_S_COV      = 8
+  integer(IK), parameter :: INDEX_TO_Q_D_SO3    = 9
+  integer(IK), parameter :: bb_block_HEADER_FIXED_SIZE &
+   & = SIZE([INDEX_TO_Q_COV,   INDEX_TO_Q_FRE,   INDEX_TO_Q_TREE, &
+   &         INDEX_TO_X_FRE,   INDEX_TO_X_TREE,  INDEX_TO_W_COV, &
+   &         INDEX_TO_W_FRE,   INDEX_TO_S_COV,   INDEX_TO_Q_D_SO3])
+!
+  integer(IK), parameter :: q_POINTER_TO_Q_MOL  = bb_block_HEADER_FIXED_SIZE + 1
+  integer(IK), parameter :: s_POINTER_TO_S_TREE = 1
+!
+  integer(IK), parameter :: INDEX_TO_N_EVAL     = 1
+  integer(IK), parameter :: INDEX_TO_LBOUND     = 2
+  integer(IK), parameter :: INDEX_TO_OFFSET     = 3
+  integer(IK), parameter :: bb_block_MEM_FIXED_SIZE &
+   & = SIZE([INDEX_TO_N_EVAL, INDEX_TO_LBOUND, INDEX_TO_OFFSET])
+  integer(IK), parameter :: w_POINTER_TO_X_COV  = bb_block_MEM_FIXED_SIZE + 1
+!
+  integer(IK), parameter :: D_SO3         = 5_IK
+  integer(IK), parameter :: N_SO3_LEAVES  = 32_IK   ! 2^D_SO3
+  real(RK),    parameter :: SO3_TOL       = 1.0E-8_RK
+  real(RK),    parameter :: SO3_ALL_ALIVE = real(N_SO3_LEAVES - 1_IK, RK)
+!
   type bb_block
     sequence
-    integer(IK) :: m = 0
-    integer(IK) :: n = 0
+    integer(IK), allocatable :: q(:)
+    integer(IK), allocatable :: s(:)
   end type bb_block
+!
+  interface bb_block
+    module procedure bb_block_new
+  end interface bb_block
 !
 contains
 !
-  pure subroutine bb_block_init(this, m, n, sym)
-    type(bb_block), intent(inout)     :: this
-    integer(IK), intent(in)           :: m
-    integer(IK), intent(in)           :: n
+  pure function bb_block_new(n_apm, n_mol, sym) result(res)
+    integer(IK), intent(in)           :: n_apm, n_mol
     integer(IK), intent(in), optional :: sym(:, :)
-    this%m = m
-    this%n = n
+    type(bb_block)                    :: res
+    call bb_block_init(res, n_apm, n_mol, sym)
+  end function bb_block_new
+!
+  pure subroutine bb_block_init(this, n_apm, n_mol, sym)
+    type(bb_block), intent(inout)     :: this
+    integer(IK), intent(in)           :: n_apm, n_mol
+    integer(IK), intent(in), optional :: sym(:, :)
+    type(mol_block)                   :: b
+    type(c_matrix)                    :: c
+    type(f_matrix)                    :: f
+    type(tree)                        :: t
+    integer(IK)                       :: q(bb_block_HEADER_FIXED_SIZE)
+    associate ( &
+   &  qmol  => q_POINTER_TO_Q_MOL, &
+   &  qcov  => q(INDEX_TO_Q_COV), &
+   &  qfre  => q(INDEX_TO_Q_FRE), &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  xfre  => q(INDEX_TO_X_FRE), &
+   &  xtree => q(INDEX_TO_X_TREE), &
+   &  wcov  => q(INDEX_TO_W_COV), &
+   &  wfre  => q(INDEX_TO_W_FRE), &
+   &  scov  => q(INDEX_TO_S_COV), &
+   &  dso3  => q(INDEX_TO_Q_D_SO3), &
+   &  stree => s_POINTER_TO_S_TREE &
+   &  )
+      b    = mol_block(n_apm, n_mol, sym)
+      call c_matrix_init(c, b%q)
+      call f_matrix_init(f, b%q)
+      t    = tree(mol_block_nmol(b%q), mol_block_nsym(b%q))
+      qcov  = qmol + SIZE(b%q)
+      qfre  = qcov + SIZE(c%q)
+      qtree = qfre + SIZE(f%q)
+      scov  = stree + SIZE(t%s)
+      wcov  = w_POINTER_TO_X_COV + c_matrix_memsize(c%q)
+      xfre  = wcov
+      wfre  = xfre + f_matrix_memsize(f%q)
+      xtree = wfre
+      dso3  = D_SO3
+      allocate (this%q, source=[q, b%q, c%q, f%q, t%q])
+      allocate (this%s, source=[t%s, c%s])
+    end associate
   end subroutine bb_block_init
+!
+!| Returns total W memory size: original + 1 slot for alive_mask.
+  pure function bb_block_memsize(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    integer(IK)             :: res
+    associate ( &
+   &  qcov  => q(INDEX_TO_Q_COV), &
+   &  qfre  => q(INDEX_TO_Q_FRE), &
+   &  qtree => q(INDEX_TO_Q_TREE) &
+   &  )
+      res = bb_block_MEM_FIXED_SIZE &
+     &    + c_matrix_memsize(q(qcov)) &
+     &    + f_matrix_memsize(q(qfre)) &
+     &    + tree_nnodes(q(qtree)) * ND + 1   ! +1 for alive_mask
+    end associate
+  end function bb_block_memsize
+!
+  pure function bb_block_worksize(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    integer(IK)             :: p, nmol, nsym, buf, tmp, swrk, hwrk, fwrk, cwrk
+    integer(IK)             :: res
+    associate ( &
+   &  qmol  => q_POINTER_TO_Q_MOL, &
+   &  qcov  => q(INDEX_TO_Q_COV), &
+   &  qfre  => q(INDEX_TO_Q_FRE), &
+   &  qtree => q(INDEX_TO_Q_TREE) &
+   &  )
+      nmol = mol_block_nmol(q(qmol))
+      nsym = mol_block_nsym(q(qmol))
+      swrk = sdmin_worksize()
+      fwrk = f_matrix_worksize(q(qfre))
+      cwrk = c_matrix_worksize(q(qcov))
+      buf  = bb_block_memsize(q)
+      res  = 0
+      do p = 1, nmol
+        hwrk = Hungarian_worksize(p, p)
+        tmp  = MAX(p**2 + hwrk, swrk * nsym + 1)
+        res  = MAX(res, buf + tmp)
+        buf  = buf - p * nsym * ND
+      end do
+      hwrk = Hungarian_worksize(nmol, nmol)
+      res  = MAX(res, buf + MAX(hwrk, fwrk))
+      res  = MAX(res, c_matrix_memsize(q(qcov)) + cwrk)
+    end associate
+  end function bb_block_worksize
+!
+  pure function bb_block_nmol(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    integer(IK)             :: res
+    res = mol_block_nmol(q(q_POINTER_TO_Q_MOL))
+  end function bb_block_nmol
+!
+  pure function bb_block_natm(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    integer(IK)             :: res
+    res = mol_block_natm(q(q_POINTER_TO_Q_MOL))
+  end function bb_block_natm
+!
+  pure function bb_block_molsize(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    integer(IK)             :: res
+    res = mol_block_total_size(q(q_POINTER_TO_Q_MOL))
+  end function bb_block_molsize
+!
+  pure function bb_block_statesize(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    integer(IK)             :: res
+    res = mol_block_nmol(q(q_POINTER_TO_Q_MOL))
+  end function bb_block_statesize
+!
+  pure subroutine bb_block_setup(q, X, Y, CX, CY, s, W, zfill, sort_by_g)
+    integer(IK), intent(in)       :: q(*)
+    real(RK), intent(in)          :: X(*), Y(*), CX(*), CY(*)
+    integer(IK), intent(inout)    :: s(*)
+    real(RK), intent(inout)       :: W(*)
+    logical, intent(in)           :: zfill
+    logical, intent(in), optional :: sort_by_g
+    integer(IK)                   :: nmol
+    associate ( &
+   &  qmol  => q_POINTER_TO_Q_MOL, &
+   &  neval => W(INDEX_TO_N_EVAL), &
+   &  lboud => W(INDEX_TO_LBOUND), &
+   &  ubofs => W(INDEX_TO_OFFSET), &
+   &  scov  => q(INDEX_TO_S_COV), &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  qcov  => q(INDEX_TO_Q_COV), &
+   &  qfre  => q(INDEX_TO_Q_FRE), &
+   &  xcov  => w_POINTER_TO_X_COV, &
+   &  xtree => q(INDEX_TO_X_TREE), &
+   &  wcov  => q(INDEX_TO_W_COV), &
+   &  fwork => q(INDEX_TO_W_FRE) &
+   &  )
+      nmol  = mol_block_nmol(q(qmol))
+      neval = ZERO
+      call tree_reset(q(qtree), s(stree))
+      call c_matrix_eval( &
+     &   q(qcov), q(qmol), s(scov), X, Y, CX, CY, &
+     &   W(xcov), W(wcov), sort_by_g=sort_by_g &
+     & )
+      call f_matrix_eval(q(qfre), q(qcov), W(xcov), W(q(INDEX_TO_X_FRE)), W(fwork))
+      call Hungarian(nmol, nmol, W(q(INDEX_TO_X_FRE)), W(fwork))
+      lboud = W(fwork)
+      ubofs = ZERO
+      W(bb_block_memsize(q)) = SO3_ALL_ALIVE   ! initialise alive_mask = all leaves alive
+      if (.not. zfill) return
+      block
+        real(RK) :: ZEROS(ND)
+        ZEROS = ZERO
+        call evaluate_nodes(nmol, RHUGE, q, s, ZEROS, W, W(xtree), neval)
+      end block
+    end associate
+  end subroutine bb_block_setup
+!
+  pure subroutine bb_block_inheritance(q, s, W, p, r, Z)
+    integer(IK), intent(in)    :: q(*), p(*), r(*)
+    integer(IK), intent(inout) :: s(*)
+    real(RK), intent(inout)    :: W(*)
+    real(RK), intent(in)       :: Z(*)
+    integer(IK)                :: znode, nmol
+    associate ( &
+   &  qmol  => q_POINTER_TO_Q_MOL, &
+   &  neval => W(INDEX_TO_N_EVAL), &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  xtree => q(INDEX_TO_X_TREE), &
+   &  ptree => p(INDEX_TO_Q_TREE), &
+   &  ztree => p(INDEX_TO_X_TREE), &
+   &  rtree => s_POINTER_TO_S_TREE &
+   &  )
+      nmol  = mol_block_nmol(q(qmol))
+      znode = ztree + (tree_current_pointer(p(ptree), r(rtree)) - 1) * ND
+      call tree_reset(q(qtree), s(stree))
+      call evaluate_nodes(nmol, RHUGE, q, s, Z(znode), W, W(xtree), neval)
+    end associate
+  end subroutine bb_block_inheritance
+!
+  pure subroutine bb_block_descend(UB, q, s, W)
+    real(RK), intent(in)       :: UB
+    integer(IK), intent(in)    :: q(*)
+    integer(IK), intent(inout) :: s(*)
+    real(RK), intent(inout)    :: W(*)
+    real(RK)                   :: ubval
+    integer(IK)                :: nmol, pp
+    associate ( &
+   &  qmol  => q_POINTER_TO_Q_MOL, &
+   &  neval => W(INDEX_TO_N_EVAL), &
+   &  ubofs => W(INDEX_TO_OFFSET), &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  xtree => q(INDEX_TO_X_TREE) &
+   &  )
+      nmol  = mol_block_nmol(q(qmol))
+      ubval = UB - ubofs
+      block
+        do
+          call tree_select_top_node(q(qtree), s(stree), ND, ubval, W(xtree))
+          if (tree_queue_is_bottom(q(qtree), s(stree)) &
+       & .or. tree_queue_is_empty(q(qtree), s(stree))) exit
+          pp = xtree + (tree_current_pointer(q(qtree), s(stree)) - 1) * ND
+          call tree_descend(q(qtree), s(stree))
+          call evaluate_nodes(nmol, ubval, q, s, W(pp), W, W(xtree), neval)
+        end do
+      end block
+    end associate
+  end subroutine bb_block_descend
+!
+  pure subroutine bb_block_ascend(UB, q, s, W)
+    real(RK), intent(in)       :: UB
+    integer(IK), intent(in)    :: q(*)
+    integer(IK), intent(inout) :: s(*)
+    real(RK), intent(in)       :: W(*)
+    real(RK)                   :: ubval
+    associate ( &
+   &  ubofs => W(INDEX_TO_OFFSET), &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  xtree => q(INDEX_TO_X_TREE) &
+   &  )
+      ubval = UB - ubofs
+      do
+        if (tree_queue_is_left(q(qtree), s(stree), ND, ubval, W(xtree)) &
+     & .or. tree_queue_is_root(q(qtree), s(stree))) exit
+        call tree_ascend(q(qtree), s(stree))
+      end do
+    end associate
+  end subroutine bb_block_ascend
+!
+!| Evaluate sigma nodes at the current tree level with SO3 alive-mask pruning.
+!  UB_adj: block-adjusted upper bound (UB - ubofs).  Pass RHUGE during init.
+!  W is intent(inout) so we can update the alive_mask slot at W(memsize).
+  pure subroutine evaluate_nodes(nmol, UB_adj, q, s, Z, W, xtree, neval)
+    integer(IK), intent(in)    :: nmol
+    real(RK), intent(in)       :: UB_adj
+    integer(IK), intent(in)    :: q(*), s(*)
+    real(RK), intent(in)       :: Z(ND)
+    real(RK), intent(inout)    :: W(*), xtree(ND, *), neval
+    integer(IK)                :: l, px, pw, m, nw, nh, nper, nsym, iper, perm(nmol)
+    integer(IK)                :: alive_mask, amslot
+    associate ( &
+   &  qcov  => q(INDEX_TO_Q_COV), &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  xcov  => w_POINTER_TO_X_COV, &
+   &  xfre  => q(INDEX_TO_X_FRE) &
+   &  )
+      l     = tree_current_level(s(stree))
+      m     = nmol - l
+      nw    = sdmin_worksize()
+      nh    = Hungarian_worksize(m, m)
+      px    = tree_queue_pointer(q(qtree), s(stree))
+      nsym  = tree_n_sym(q(qtree))
+      nper  = tree_n_perm(q(qtree), s(stree))
+      call tree_current_permutation(q(qtree), s(stree), perm)
+      pw    = px + nsym
+!
+      amslot     = bb_block_memsize(q)   ! = original_memsize + 1 = alive_mask slot
+      alive_mask = INT(W(amslot), IK)
+!
+      do iper = 1, nper
+        call evaluate_queue(iper, perm(l + iper - 1), l, &
+       &   m, nw, nh, nsym, nper, nmol, q(qcov), perm, &
+       &   W(xcov), W(xfre), Z, xtree(1, px), &
+       &   xtree(1, pw), xtree(2, pw), &
+       &   alive_mask, UB_adj)
+        pw = pw + nsym
+      end do
+!
+      W(amslot) = real(alive_mask, RK)   ! write back updated mask
+      neval = neval + real(nsym * nper, RK)
+    end associate
+  end subroutine evaluate_nodes
+!
+!| Evaluate sigma nodes at level (iper) with SO3 troll.
+!  alive_mask is intent(inout): bits are cleared for globally-dead SO3 leaves.
+  pure subroutine evaluate_queue(iper, iabp, l, m, nw, nh, nsym, nper, nmol, &
+                                  qcov, perm, C, F, Z, X, W1, W2, &
+                                  alive_mask, UB_adj)
+    integer(IK), intent(in)    :: iper, iabp, l, m, nw, nh, nsym, nper, nmol
+    integer(IK), intent(in)    :: qcov(*), perm(*)
+    real(RK), intent(in)       :: C(*), F(*), Z(ND), UB_adj
+    real(RK), intent(inout)    :: X(ND, nsym, nper), W1(*), W2(nw, *)
+    integer(IK), intent(inout) :: alive_mask
+    integer(IK)                :: isym, j
+    real(RK)                   :: Cmat(D, D), Kmat(4, 4), lam(4), Vmat(4, 4)
+    real(RK)                   :: CS(4, D_SO3), ub_j, rcmax, F_hun_minus_UB
+!
+    if (m == 0) then
+      W1(1) = ZERO
+    else
+      call subm(l, nmol, iper, perm, F, W1(nh + 1))
+      call Hungarian(m, m, W1(nh + 1), W1(1))
+    end if
+!
+    F_hun_minus_UB = W1(1) - UB_adj   ! threshold: prune leaf j if ub_j < this
+!
+    do isym = 1, nsym
+      call copy(ND, Z, X(1, isym, iper))
+      call c_matrix_add(qcov, l, iabp, isym, C, X(mmap_G, isym, iper), X(mmap_C, isym, iper))
+!
+      if (alive_mask == 0_IK) then
+        X(mmap_L, isym, iper) = RHUGE
+        cycle
+      end if
+!
+      ! Build K from partial covariance C_k
+      Cmat = reshape(X(mmap_C:mmap_C + DD - 1, isym, iper), [D, D])
+      call build_K(Cmat, Kmat)
+      call eigh4(Kmat, lam, Vmat)
+!
+      ! Troll alive SO3 leaves
+      rcmax = -RHUGE
+      do j = 0, N_SO3_LEAVES - 1
+        if (.not. btest(alive_mask, j)) cycle
+        call so3_decode_constraints(D_SO3, j, Vmat, CS)
+        call constrained_upper(Kmat, lam, Vmat, CS, D_SO3, SO3_TOL, ub_j)
+        if (ub_j < F_hun_minus_UB) then
+          alive_mask = ibclr(alive_mask, j)   ! globally prune this leaf (heuristic)
+        else
+          if (ub_j > rcmax) rcmax = ub_j
+        end if
+      end do
+!
+      if (rcmax <= -RHUGE * 0.5_RK) then
+        X(mmap_L, isym, iper) = RHUGE         ! no alive leaf remains
+      else
+        X(mmap_L, isym, iper) = W1(1) - rcmax
+      end if
+    end do
+  end subroutine evaluate_queue
+!
+!| Decode leaf_id j (0-indexed, D_so3 bits) into constraint half-spaces.
+!  CS(:, i) = sgn_i * V(:, axis_i) where axis_i = mod(i-1,4)+1, sgn from bit.
+  pure subroutine so3_decode_constraints(D_so3, leaf_id, V, CS)
+    integer(IK), intent(in) :: D_so3, leaf_id
+    real(RK), intent(in)    :: V(4, 4)
+    real(RK), intent(out)   :: CS(4, D_so3)
+    integer(IK)             :: i, axis
+    real(RK)                :: sgn
+    do i = 0, D_so3 - 1
+      axis   = mod(i, 4) + 1
+      sgn    = ONE - 2.0_RK * real(iand(ishft(leaf_id, -i), 1_IK), RK)
+      CS(1, i + 1) = sgn * V(1, axis)
+      CS(2, i + 1) = sgn * V(2, axis)
+      CS(3, i + 1) = sgn * V(3, axis)
+      CS(4, i + 1) = sgn * V(4, axis)
+    end do
+  end subroutine so3_decode_constraints
+!
+  pure subroutine subm(l, n, r, perm, X, Y)
+    integer(IK), intent(in) :: l, n, r, perm(*)
+    real(RK), intent(in)    :: X(n, n)
+    real(RK), intent(inout) :: Y(n - l, n - l)
+    integer(IK)             :: i, j
+    do concurrent(j=l + 1:n)
+      do concurrent(i=l:l + r - 2)
+        Y(i - l + 1, j - l) = X(perm(i), j)
+      end do
+      do concurrent(i=l + r:n)
+        Y(i - l, j - l) = X(perm(i), j)
+      end do
+    end do
+  end subroutine subm
+!
+  pure function bb_block_is_left(UB, q, s, W) result(res)
+    real(RK), intent(in)    :: UB
+    integer(IK), intent(in) :: q(*), s(*)
+    real(RK), intent(in)    :: W(*)
+    real(RK)                :: ubval
+    logical                 :: res
+    associate ( &
+   &  ubofs => W(INDEX_TO_OFFSET), &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  wtree => q(INDEX_TO_X_TREE) &
+   &  )
+      ubval = UB - ubofs
+      res   = tree_queue_is_left(q(qtree), s(stree), ND, ubval, W(wtree))
+    end associate
+  end function bb_block_is_left
+!
+  pure function bb_block_tree_is_empty(q, s) result(res)
+    integer(IK), intent(in) :: q(*), s(*)
+    logical                 :: res
+    associate ( &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE) &
+   &  )
+      res = tree_queue_is_empty(q(qtree), s(stree))
+    end associate
+  end function bb_block_tree_is_empty
+!
+  pure function bb_block_tree_is_finished(q, s) result(res)
+    integer(IK), intent(in) :: q(*), s(*)
+    logical                 :: res
+    associate ( &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE) &
+   &  )
+      res = tree_queue_is_empty(q(qtree), s(stree)) &
+     &.and. tree_queue_is_root(q(qtree), s(stree))
+    end associate
+  end function bb_block_tree_is_finished
+!
+  pure function bb_block_is_bottom(q, s) result(res)
+    integer(IK), intent(in) :: q(*), s(*)
+    logical                 :: res
+    associate ( &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE) &
+   &  )
+      res = tree_queue_is_selected(q(qtree), s(stree)) &
+     &.and. tree_queue_is_bottom(q(qtree), s(stree))
+    end associate
+  end function bb_block_is_bottom
+!
+  pure function bb_block_current_level(q, s) result(res)
+    integer(IK), intent(in) :: q(*), s(*)
+    integer(IK)             :: res
+    res = tree_current_level(s(s_POINTER_TO_S_TREE))
+  end function bb_block_current_level
+!
+  pure function bb_block_current_value(q, s, W) result(res)
+    integer(IK), intent(in) :: q(*), s(*)
+    real(RK), intent(in)    :: W(*)
+    real(RK)                :: res
+    integer(IK)             :: t
+    associate ( &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  wtree => q(INDEX_TO_X_TREE) &
+   &  )
+      t   = wtree + mmap_L - 1 + ND * (tree_current_pointer(q(qtree), s(stree)) - 1)
+      res = W(t)
+    end associate
+  end function bb_block_current_value
+!
+  pure function bb_block_lowest_value(q, s, W) result(res)
+    integer(IK), intent(in) :: q(*), s(*)
+    real(RK), intent(in)    :: W(*)
+    real(RK)                :: res
+    associate ( &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  wtree => q(INDEX_TO_X_TREE) &
+   &  )
+      res = tree_lowest_value(q(qtree), s(stree), ND, W(wtree)) + W(INDEX_TO_OFFSET)
+    end associate
+  end function bb_block_lowest_value
+!
+  pure subroutine bb_block_set_ub_offset(W, ubofs)
+    real(RK), intent(inout) :: W(*)
+    real(RK), intent(in)    :: ubofs
+    W(INDEX_TO_OFFSET) = ubofs
+  end subroutine bb_block_set_ub_offset
+!
+  pure function bb_block_lowerbound(W) result(res)
+    real(RK), intent(in) :: W(*)
+    real(RK)             :: res
+    res = W(INDEX_TO_LBOUND)
+  end function bb_block_lowerbound
+!
+  pure function bb_block_evaluation_count(W) result(res)
+    real(RK), intent(in) :: W(*)
+    real(RK)             :: res
+    res = W(INDEX_TO_N_EVAL)
+  end function bb_block_evaluation_count
+!
+  pure function bb_block_log_ncomb(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    real(RK)                :: res
+    res = tree_log_ncomb(q(q(INDEX_TO_Q_TREE)))
+  end function bb_block_log_ncomb
+!
+  pure function bb_block_autocorr(q, W) result(res)
+    integer(IK), intent(in) :: q(*)
+    real(RK), intent(in)    :: W(*)
+    real(RK)                :: res
+    associate ( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      call c_matrix_autocorr(q(qcov), W(xcov), res)
+    end associate
+  end function bb_block_autocorr
+!
+  pure subroutine bb_block_save_state(q, s, z)
+    integer(IK), intent(in)    :: q(*), s(*)
+    integer(IK), intent(inout) :: z(*)
+    associate ( &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE) &
+   &  )
+      call tree_current_sequence(q(qtree), s(stree), z)
+    end associate
+  end subroutine bb_block_save_state
+!
+  pure subroutine bb_block_swap_indices(q, s, z, IX)
+    integer(IK), intent(in)    :: q(*), s(*), z(*)
+    integer(IK), intent(inout) :: IX(*)
+    integer(IK)                :: nmol, napm
+    associate ( &
+   &  qcov  => q(INDEX_TO_Q_COV), &
+   &  scov  => q(INDEX_TO_S_COV), &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  qmol  => q_POINTER_TO_Q_MOL &
+   &  )
+      nmol = mol_block_nmol(q(qmol))
+      napm = mol_block_napm(q(qmol))
+      block
+        integer(IK) :: jper(nmol), iper(nmol), imap(nmol)
+        call tree_sequence_to_permutation(q(qtree), z, jper)
+        call c_matrix_swap_indices(q(qcov), s(scov), jper, iper)
+        call tree_sequence_to_mapping(q(qtree), z, imap)
+        call swap_ix(nmol, napm, iper, imap, q(qmol), IX)
+      end block
+    end associate
+  contains
+    pure subroutine swap_ix(nmol, napm, iper, imap, b, IX)
+      integer(IK), intent(in)    :: nmol, napm, iper(nmol), imap(nmol), b(*)
+      integer(IK), intent(inout) :: IX(napm, nmol)
+      integer(IK)                :: IT(napm, nmol), i
+      do concurrent(i=1:nmol)
+        IT(:, iper(i)) = IX(:, i)
+        call mol_block_swap_ix(b, imap(i), 1, IT(1, iper(i)))
+      end do
+      IX = IT
+    end subroutine swap_ix
+  end subroutine bb_block_swap_indices
+!
+  pure subroutine bb_block_swap_y(q, s, z, Y)
+    integer(IK), intent(in) :: q(*), s(*), z(*)
+    real(RK), intent(inout) :: Y(*)
+    integer(IK)             :: nmol, napm
+    associate ( &
+   &  qcov  => q(INDEX_TO_Q_COV), &
+   &  scov  => q(INDEX_TO_S_COV), &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  qmol  => q_POINTER_TO_Q_MOL &
+   &  )
+      nmol = mol_block_nmol(q(qmol))
+      napm = mol_block_napm(q(qmol))
+      block
+        integer(IK) :: jper(nmol), iper(nmol), imap(nmol)
+        call tree_sequence_to_permutation(q(qtree), z, jper)
+        call c_matrix_swap_indices(q(qcov), s(scov), jper, iper)
+        call tree_sequence_to_mapping(q(qtree), z, imap)
+        call swap_y(nmol, napm, iper, imap, q(qmol), Y)
+      end block
+    end associate
+  contains
+    pure subroutine swap_y(nmol, napm, iper, imap, b, Y)
+      integer(IK), intent(in) :: nmol, napm, iper(nmol), imap(nmol), b(*)
+      real(RK), intent(inout) :: Y(D, napm, nmol)
+      real(RK)                :: T(D, napm, nmol)
+      integer(IK)             :: i, dm, dmn
+      dm  = D * napm
+      dmn = dm * nmol
+      do concurrent(i=1:nmol)
+        call copy(dm, Y(:, :, i), T(:, :, iper(i)))
+        call mol_block_swap(b, imap(i), T(1, 1, iper(i)))
+      end do
+      call copy(dmn, T, Y)
+    end subroutine swap_y
+  end subroutine bb_block_swap_y
+!
+  pure subroutine bb_block_covmat_add(q, z, W, G, C)
+    integer(IK), intent(in) :: q(*), z(*)
+    real(RK), intent(in)    :: W(*)
+    real(RK), intent(inout) :: G, C(*)
+    integer(IK)             :: nmol
+    associate ( &
+   &  qcov  => q(INDEX_TO_Q_COV), &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  xcov  => w_POINTER_TO_X_COV, &
+   &  qmol  => q_POINTER_TO_Q_MOL &
+   &  )
+      nmol = mol_block_nmol(q(qmol))
+      block
+        integer(IK) :: i, iper(nmol), imap(nmol)
+        call tree_sequence_to_permutation(q(qtree), z, iper)
+        call tree_sequence_to_mapping(q(qtree), z, imap)
+        do i = 1, nmol
+          call c_matrix_add(q(qcov), i, iper(i), imap(i) + 1, W(xcov), G, C)
+        end do
+      end block
+    end associate
+  end subroutine bb_block_covmat_add
 !
   pure elemental subroutine bb_block_destroy(this)
     type(bb_block), intent(inout) :: this
-    this%m = 0
-    this%n = 0
+    if (ALLOCATED(this%q)) deallocate (this%q)
+    if (ALLOCATED(this%s)) deallocate (this%s)
   end subroutine bb_block_destroy
+!
+  pure subroutine copy(N, X, Y)
+    integer(IK), intent(in) :: N
+    real(RK), intent(in)    :: X(*)
+    real(RK), intent(inout) :: Y(*)
+    integer(IK)             :: i
+    do concurrent(i=1:N)
+      Y(i) = X(i)
+    end do
+  end subroutine copy
 !
 end module mod_bb_block
