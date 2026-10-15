@@ -547,7 +547,8 @@ contains
       tmp_lam = lam(i)
       tmp_col = V(:, i)
       j = i - 1
-      do while (j >= 1 .and. lam(j) > tmp_lam)
+      do while (j >= 1)
+        if (lam(j) <= tmp_lam) exit
         lam(j + 1) = lam(j)
         V(:, j + 1) = V(:, j)
         j = j - 1

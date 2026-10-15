@@ -43,3 +43,7 @@ target_include_directories(mobbrmsd_so3_sp PUBLIC
   $<BUILD_INTERFACE:${MOD_DIR_SP}>
 )
 ADDOPTS(mobbrmsd_so3_sp 3d sp 32 0 0)
+
+if(CMAKE_BUILD_TYPE MATCHES "Debug")
+  add_subdirectory(test)
+endif()
