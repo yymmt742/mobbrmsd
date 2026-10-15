@@ -91,6 +91,6 @@ function(ADDTEST name dims prec int blas openmp moddir testarg)
 endfunction(ADDTEST)
 
 add_subdirectory( mobbrmsd_fortran )
-add_subdirectory( mobbrmsd )
 add_subdirectory( mobbrmsd_so3_fortran )
+add_subdirectory( mobbrmsd )
 

@@ -20,6 +20,8 @@ set(SO3_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/mod_bb_list.f90
   ${CMAKE_CURRENT_SOURCE_DIR}/mod_mobbrmsd_state.f90
   ${CMAKE_CURRENT_SOURCE_DIR}/mod_mobbrmsd.f90
+  ${FORTRAN_UTIL}/mod_mobbrmsd_batch_run.f90
+  ${FORTRAN_UTIL}/mod_mobbrmsd_mst.f90
 )
 
 # ── double-precision library ──────────────────────────────────────────────────

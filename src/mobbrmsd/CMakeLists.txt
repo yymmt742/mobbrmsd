@@ -105,6 +105,82 @@ if(SKBUILD)
     endforeach()
   endforeach()
 
+  function(F2PY_BUILD_SO3 prec)
+    set(dims "3d")
+    set(target ${PROJECT_NAME}_${dims}${prec}_so3_f2py)
+    set(sofile "${CMAKE_CURRENT_BINARY_DIR}/mobbrmsd_${dims}${prec}_so3${Python_EXT_SUFFIX}")
+    set(so3_src "${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_so3_fortran/python_driver_so3.f90")
+    set(so3_moddir "${CMAKE_CURRENT_BINARY_DIR}/../mobbrmsd_so3_fortran/mod_${prec}")
+
+    set(lomp)
+    set(fflags)
+
+    if(OpenMP_FOUND)
+      foreach(var IN ITEMS ${OpenMP_Fortran_LIB_NAMES})
+        list( APPEND lomp "-l${var}" )
+      endforeach()
+      list( APPEND fflags ${OpenMP_Fortran_FLAGS} )
+    endif()
+
+    string(JOIN " " fflags_str ${fflags}
+      $<$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","GNU">:-O3>
+      $<$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","GNU">:-cpp>
+      $<$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","GNU">:-std=f2008>
+      $<$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","GNU">:-fimplicit-none>
+      $<$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","GNU">:-fall-intrinsics>
+      $<$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","NVHPC">:-fast>
+      $<$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","NVHPC">:-cpp>
+      $<$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","NVHPC">:-Mnobackslash>
+      $<$<AND:$<BOOL:${UNIX}>,$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","IntelLLVM">>:-fast>
+      $<$<AND:$<BOOL:${UNIX}>,$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","IntelLLVM">>:-free>
+      $<$<AND:$<BOOL:${UNIX}>,$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","IntelLLVM">>:-fpp>
+      $<$<AND:$<BOOL:${UNIX}>,$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","Intel">>:-fast>
+      $<$<AND:$<BOOL:${UNIX}>,$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","Intel">>:-free>
+      $<$<AND:$<BOOL:${UNIX}>,$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","Intel">>:-fpp>
+      $<$<AND:$<BOOL:${WIN32}>,$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","IntelLLVM">>:/fast>
+      $<$<AND:$<BOOL:${WIN32}>,$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","IntelLLVM">>:/free>
+      $<$<AND:$<BOOL:${WIN32}>,$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","IntelLLVM">>:/fpp>
+      $<$<AND:$<BOOL:${WIN32}>,$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","Intel">>:/fast>
+      $<$<AND:$<BOOL:${WIN32}>,$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","Intel">>:/free>
+      $<$<AND:$<BOOL:${WIN32}>,$<STREQUAL:"${CMAKE_Fortran_COMPILER_ID}","Intel">>:/fpp>
+    )
+
+    message(STATUS "SO3 " ${dims} ${prec} ${sofile})
+    add_custom_command(
+      OUTPUT ${sofile}
+      COMMAND ${CMAKE_COMMAND} -E copy
+        "${CMAKE_CURRENT_SOURCE_DIR}/.f2py_f2cmap_${prec}"
+        "${CMAKE_CURRENT_BINARY_DIR}/.f2py_f2cmap"
+      COMMAND ${CMAKE_COMMAND} -E env "FFLAGS=${fflags_str}"
+        ${Python_EXECUTABLE} -m "numpy.f2py"
+          -c
+          -m mobbrmsd_${dims}${prec}_so3
+          $<$<CONFIG:Debug>:--debug-capi>
+          "${so3_src}"
+          -I${so3_moddir}
+          -L$<TARGET_FILE_DIR:mobbrmsd_so3_${prec}>
+          -lmobbrmsd_so3_${prec}
+          ${lomp}
+          $<$<CONFIG:Debug>:--debug>
+      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+      DEPENDS "mobbrmsd_so3_${prec}"
+              "${CMAKE_CURRENT_SOURCE_DIR}/.f2py_f2cmap_${prec}"
+              "${so3_src}"
+      )
+
+    add_custom_target(${target} ALL DEPENDS ${sofile})
+
+    install(FILES
+      ${sofile}
+      DESTINATION ${SKBUILD_PLATLIB_DIR}/mobbrmsd
+    )
+
+  endfunction(F2PY_BUILD_SO3)
+
+  foreach(prec IN ITEMS ${mobbrmsd_PRECISIONS})
+    F2PY_BUILD_SO3( ${prec} )
+  endforeach()
+
   set(preprocessor ${CMAKE_CURRENT_SOURCE_DIR}/../preprocessor.py)
 
   function(PREPROC_PYTHON list newlist py)
