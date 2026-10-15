@@ -136,6 +136,9 @@ def command_run(args) -> None:
         prms.setdefault("reference", args.reference)
     if getattr(args, "target", None):
         prms.setdefault("target", args.target)
+    if getattr(args, "so3", False):
+        prms["use_so3"] = True
+        prms["d_so3"] = getattr(args, "d_so3", 5)
     args.params = prms
 
     if getattr(args, "build", False):
@@ -331,6 +334,19 @@ def main():
             "Symmetry acceptance threshold as a fraction of mean bond length "
             "(unit-free, default 0.05). Applied with --sym-template."
         ),
+    )
+    parser_run.add_argument(
+        "--so3",
+        action="store_true",
+        default=False,
+        help="Use SO3 branch-and-bound for RMSD (3D only).",
+    )
+    parser_run.add_argument(
+        "--d-so3",
+        type=int,
+        default=5,
+        metavar="D",
+        help="SO3 B&B subdivision depth (1–30, default 5). Ignored unless --so3 is given.",
     )
     parser_run.set_defaults(handler=command_run)
 
