@@ -25,9 +25,11 @@ module mod_rotation
   ! ── SO3 constrained upper bound ──────────────────────────────────────────
   public :: build_K
   public :: eigh4
+  public :: eigh3
   public :: subregion_upper
   public :: constrained_upper
   public :: secular_roots
+  public :: secular_roots_newton
   public :: feasible
 
   ! ── constants (unconstrained rotation) ──────────────────────────────────
@@ -558,6 +560,89 @@ contains
     end do
   end subroutine sort_eig4
 
+!| 3x3 symmetric eigensystem by cyclic Jacobi sweeps; eigenvalues ascending.
+  pure subroutine eigh3(A, lam, V)
+    real(RK), intent(in)  :: A(3, 3)
+    real(RK), intent(out) :: lam(3), V(3, 3)
+    real(RK) :: B(3, 3), g, h, t, tau, c, s
+    integer(IK) :: i, p, q, sweep
+    do p = 1, 3
+      do q = 1, 3
+        B(p, q) = HALF * (A(p, q) + A(q, p))
+      end do
+    end do
+    V = ZERO
+    do i = 1, 3
+      V(i, i) = ONE
+    end do
+    do sweep = 1, MAX_SWEEP
+      g = ZERO
+      do p = 1, 2
+        do q = p + 1, 3
+          g = g + B(p, q)**2
+        end do
+      end do
+      if (g < JACOBI_EPS) exit
+      do p = 1, 2
+        do q = p + 1, 3
+          if (ABS(B(p, q)) < JACOBI_EPS * 0.01_RK) cycle
+          tau = (B(q, q) - B(p, p)) / (TWO * B(p, q))
+          if (tau >= ZERO) then
+            t = ONE / (tau + SQRT(ONE + tau**2))
+          else
+            t = -ONE / (-tau + SQRT(ONE + tau**2))
+          end if
+          c = ONE / SQRT(ONE + t**2)
+          s = t * c
+          tau = s / (ONE + c)
+          g = B(p, q)
+          B(p, p) = B(p, p) - t * g
+          B(q, q) = B(q, q) + t * g
+          B(p, q) = ZERO
+          B(q, p) = ZERO
+          do i = 1, 3
+            if (i == p .or. i == q) cycle
+            g = B(i, p)
+            h = B(i, q)
+            B(i, p) = g - s * (h + g * tau)
+            B(p, i) = B(i, p)
+            B(i, q) = h + s * (g - h * tau)
+            B(q, i) = B(i, q)
+          end do
+          do i = 1, 3
+            g = V(i, p)
+            h = V(i, q)
+            V(i, p) = g - s * (h + g * tau)
+            V(i, q) = h + s * (g - h * tau)
+          end do
+        end do
+      end do
+    end do
+    do i = 1, 3
+      lam(i) = B(i, i)
+    end do
+    call sort_eig3(lam, V)
+  end subroutine eigh3
+
+  pure subroutine sort_eig3(lam, V)
+    real(RK), intent(inout) :: lam(3), V(3, 3)
+    real(RK) :: tmp_lam, tmp_col(3)
+    integer(IK) :: i, j
+    do i = 2, 3
+      tmp_lam = lam(i)
+      tmp_col = V(:, i)
+      j = i - 1
+      do while (j >= 1)
+        if (lam(j) <= tmp_lam) exit
+        lam(j + 1) = lam(j)
+        V(:, j + 1) = V(:, j)
+        j = j - 1
+      end do
+      lam(j + 1) = tmp_lam
+      V(:, j + 1) = tmp_col
+    end do
+  end subroutine sort_eig3
+
 !| Half-space feasibility check: c_k^T q >= -tol for all k.
   pure subroutine feasible(q, constraints, n_cs, tol, ok)
     real(RK), intent(in)  :: q(4), constraints(4, *), tol
@@ -611,30 +696,127 @@ contains
     end do
   end subroutine secular_roots
 
-!| Upper bound of q^T K q on A ∩ S³ (Steps ①–④).
+!| Secular roots using clustered eigenvalues and safeguarded Newton iteration.
+  pure subroutine secular_roots_newton(lam, c_tilde, tol, roots, n_roots)
+    real(RK), intent(in)     :: lam(4), c_tilde(4), tol
+    real(RK), intent(out)    :: roots(3)
+    integer(IK), intent(out) :: n_roots
+    real(RK) :: mu(4), weight(4), scale, gap_tol, lo, hi, x, trial
+    real(RK) :: dscale, f, df, step, width
+    integer(IK) :: i, n_unique, r, iter
+    integer(IK), parameter :: MAX_ITER = 100_IK
+
+    roots = ZERO
+    n_roots = 0_IK
+    scale = max(ONE, maxval(abs(lam)))
+    gap_tol = 64.0_RK * epsilon(ONE) * scale
+
+    ! Collapse numerically identical eigenvalues and sum their squared
+    ! projections.  Zero-weight eigenspaces are not poles of the secular
+    ! function and therefore do not define root intervals.
+    n_unique = 0_IK
+    do i = 1, 4
+      if (n_unique == 0_IK) then
+        n_unique = 1_IK
+        mu(n_unique) = lam(i)
+        weight(n_unique) = c_tilde(i)**2
+      else if (abs(lam(i) - mu(n_unique)) <= gap_tol) then
+        weight(n_unique) = weight(n_unique) + c_tilde(i)**2
+      else
+        n_unique = n_unique + 1_IK
+        mu(n_unique) = lam(i)
+        weight(n_unique) = c_tilde(i)**2
+      end if
+    end do
+
+    ! Ignore poles whose residue is numerically zero.
+    do i = n_unique, 1, -1
+      if (weight(i) > tiny(ONE)) cycle
+      do r = i, n_unique - 1
+        mu(r) = mu(r + 1)
+        weight(r) = weight(r + 1)
+      end do
+      n_unique = n_unique - 1
+    end do
+    if (n_unique < 2_IK) return
+
+    do r = 1, n_unique - 1
+      lo = mu(r)
+      hi = mu(r + 1)
+      x = lo + HALF * (hi - lo)
+      do iter = 1, MAX_ITER
+        ! Evaluate f and f' after scaling all denominators by their largest
+        ! magnitude.  This keeps the sign and Newton step finite near poles.
+        dscale = ZERO
+        do i = 1, n_unique
+          dscale = max(dscale, abs(mu(i) - x))
+        end do
+        if (dscale <= ZERO) exit
+        f = ZERO
+        df = ZERO
+        do i = 1, n_unique
+          trial = dscale / (mu(i) - x)
+          f = f + weight(i) * trial
+          df = df + weight(i) * trial * trial
+        end do
+        if (f < ZERO) then
+          lo = x
+        else
+          hi = x
+        end if
+        width = hi - lo
+        if (width <= max(tol, 8.0_RK * epsilon(ONE) * max(ONE, abs(x)))) exit
+        if (df > ZERO) then
+          step = dscale * f / df
+          trial = x - step
+        else
+          trial = lo + HALF * width
+        end if
+        ! Newton is accepted only while it remains strictly inside the
+        ! current sign-changing bracket; otherwise take a bisection step.
+        if (trial <= lo .or. trial >= hi .or. trial /= trial) &
+          trial = lo + HALF * width
+        if (trial == x) trial = lo + HALF * width
+        if (trial == x) exit
+        x = trial
+      end do
+      n_roots = n_roots + 1_IK
+      roots(n_roots) = lo + HALF * (hi - lo)
+    end do
+  end subroutine secular_roots_newton
+
+!| Constrained upper bound using eigenproblems restricted to each face.
   pure subroutine constrained_upper(K, lam, V, constraints, n_cs, tol, ub)
     real(RK), intent(in)     :: K(4, 4), lam(4), V(4, 4)
     real(RK), intent(in)     :: constraints(4, *), tol
     integer(IK), intent(in)  :: n_cs
     real(RK), intent(out)    :: ub
-    real(RK)    :: c_tilde(4), diff(4), Kinvc(4), q(4), val
-    real(RK)    :: roots(3)
-    integer(IK) :: n_roots, i, j, jj, kk
+    real(RK) :: U(4, 3), B(3, 3), evals(3), evecs(3, 3), q(4)
+    integer(IK) :: i, j, jj, kk
+    logical :: ok
+
     ub = -huge(ub)
-    ! ① top eigenvector
+    if (n_cs == 0_IK) then
+      ub = lam(4)
+      return
+    end if
+    ! The unconstrained stationary point is still a candidate.
     call try_q(V(:, 4), K, constraints, n_cs, tol, ub)
-    ! ② secular equation on each constraint face
+
+    ! On face j, q=U*y with U spanning c_j^perp.  Stationary points
+    ! are the eigenvectors of U^T K U (embedded in a 4x4 matrix).
     do j = 1, n_cs
-      c_tilde = matmul(transpose(V), constraints(:, j))
-      call secular_roots(lam, c_tilde, tol, roots, n_roots)
-      do i = 1, n_roots
-        diff  = lam - roots(i)
-        Kinvc = matmul(V, c_tilde / diff)
-        val   = dot_product(Kinvc, Kinvc)
-        if (val > tol**2) call try_q(Kinvc / SQRT(val), K, constraints, n_cs, tol, ub)
+      call constraint_null_basis(constraints(:, j), tol, U, ok)
+      if (.not. ok) cycle
+      B = matmul(transpose(U), matmul(K, U))
+      call eigh3(B, evals, evecs)
+      do i = 1, 3
+        q = matmul(U, evecs(:, i))
+        call try_q(q, K, constraints, n_cs, tol, ub)
       end do
     end do
-    ! ③ sinusoidal max on each edge
+
+    ! Intersections of two faces (edges).
     if (n_cs >= 2) then
       do j = 1, n_cs - 1
         do kk = j + 1, n_cs
@@ -644,7 +826,8 @@ contains
         end do
       end do
     end if
-    ! ④ vertices (triple constraint intersections)
+
+    ! Intersections of three faces (vertices).
     if (n_cs >= 3) then
       do j = 1, n_cs - 2
         do jj = j + 1, n_cs - 1
@@ -658,6 +841,28 @@ contains
       end do
     end if
   end subroutine constrained_upper
+
+!| Orthonormal basis for the null space of one nonzero constraint vector.
+  pure subroutine constraint_null_basis(c, tol, U, ok)
+    real(RK), intent(in)  :: c(4), tol
+    real(RK), intent(out) :: U(4, 3)
+    logical, intent(out)  :: ok
+    real(RK) :: v(4), nrm, v2, sgn
+    integer(IK) :: j
+    nrm = sqrt(dot_product(c, c))
+    U = ZERO
+    ok = nrm > tol
+    if (.not. ok) return
+    v = c / nrm
+    sgn = ONE
+    if (v(1) < ZERO) sgn = -ONE
+    v(1) = v(1) + sgn
+    v2 = dot_product(v, v)
+    do j = 1, 3
+      U(j + 1, j) = ONE
+      U(:, j) = U(:, j) - (TWO * v(j + 1) / v2) * v
+    end do
+  end subroutine constraint_null_basis
 
   pure subroutine try_q(q_in, K, constraints, n_cs, tol, ub)
     real(RK), intent(in)     :: q_in(4), K(4, 4), constraints(4, *), tol
