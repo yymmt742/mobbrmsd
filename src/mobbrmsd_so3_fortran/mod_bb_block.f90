@@ -1,16 +1,9 @@
 !| SO3-extended branch-and-bound block.
 !
-!  Replaces estimate_rcmax with a SO3 region troll that restricts the rotation
-!  search to "alive" SO3 leaf regions (depth D_SO3 = 5, 2^5 = 32 leaves).
-!  A global alive_mask bitmask (one integer) is stored at the last slot of W.
-!  At each sigma B&B node the upper bound is max over alive leaves of
-!  constrained_upper(K, leaf_j).  A leaf is globally pruned when its bound
-!  plus the Hungarian residual F cannot beat the current best (UB_adj).
-!
-!  Note: global pruning via partial covariance is a heuristic.  The optimal
-!  R* lies in exactly one leaf j*; the implementation never prunes j* when
-!  constrained_upper(K_sigma*, S_{j*}) >= W1(1) - UB, which holds by
-!  construction at the optimal node.
+!  Replaces the standard rotation upper bound with a SO3 branch-and-bound
+!  that subdivides SO(3) into 2^D_SO3 leaf regions and computes the tight
+!  upper bound over all leaves via constrained_upper().  All leaves are
+!  evaluated at every sigma B&B node, guaranteeing an exact result.
 !
 module mod_bb_block
   use mod_params,            only: IK, RK, ONE => RONE, ZERO => RZERO, RHUGE
@@ -66,10 +59,12 @@ module mod_bb_block
   integer(IK), parameter :: INDEX_TO_W_FRE      = 7
   integer(IK), parameter :: INDEX_TO_S_COV      = 8
   integer(IK), parameter :: INDEX_TO_Q_D_SO3    = 9
+  integer(IK), parameter :: INDEX_TO_S_ALIVE    = 10   ! s-offset of alive_mask slots
   integer(IK), parameter :: bb_block_HEADER_FIXED_SIZE &
    & = SIZE([INDEX_TO_Q_COV,   INDEX_TO_Q_FRE,   INDEX_TO_Q_TREE, &
    &         INDEX_TO_X_FRE,   INDEX_TO_X_TREE,  INDEX_TO_W_COV, &
-   &         INDEX_TO_W_FRE,   INDEX_TO_S_COV,   INDEX_TO_Q_D_SO3])
+   &         INDEX_TO_W_FRE,   INDEX_TO_S_COV,   INDEX_TO_Q_D_SO3, &
+   &         INDEX_TO_S_ALIVE])
 !
   integer(IK), parameter :: q_POINTER_TO_Q_MOL  = bb_block_HEADER_FIXED_SIZE + 1
   integer(IK), parameter :: s_POINTER_TO_S_TREE = 1
@@ -113,39 +108,50 @@ contains
     type(f_matrix)                    :: f
     type(tree)                        :: t
     integer(IK)                       :: q(bb_block_HEADER_FIXED_SIZE)
+    integer(IK)                       :: n_mask, i
     associate ( &
-   &  qmol  => q_POINTER_TO_Q_MOL, &
-   &  qcov  => q(INDEX_TO_Q_COV), &
-   &  qfre  => q(INDEX_TO_Q_FRE), &
-   &  qtree => q(INDEX_TO_Q_TREE), &
-   &  xfre  => q(INDEX_TO_X_FRE), &
-   &  xtree => q(INDEX_TO_X_TREE), &
-   &  wcov  => q(INDEX_TO_W_COV), &
-   &  wfre  => q(INDEX_TO_W_FRE), &
-   &  scov  => q(INDEX_TO_S_COV), &
-   &  dso3  => q(INDEX_TO_Q_D_SO3), &
-   &  stree => s_POINTER_TO_S_TREE &
+   &  qmol   => q_POINTER_TO_Q_MOL, &
+   &  qcov   => q(INDEX_TO_Q_COV), &
+   &  qfre   => q(INDEX_TO_Q_FRE), &
+   &  qtree  => q(INDEX_TO_Q_TREE), &
+   &  xfre   => q(INDEX_TO_X_FRE), &
+   &  xtree  => q(INDEX_TO_X_TREE), &
+   &  wcov   => q(INDEX_TO_W_COV), &
+   &  wfre   => q(INDEX_TO_W_FRE), &
+   &  scov   => q(INDEX_TO_S_COV), &
+   &  dso3   => q(INDEX_TO_Q_D_SO3), &
+   &  salive => q(INDEX_TO_S_ALIVE), &
+   &  stree  => s_POINTER_TO_S_TREE &
    &  )
       b    = mol_block(n_apm, n_mol, sym)
       call c_matrix_init(c, b%q)
       call f_matrix_init(f, b%q)
       t    = tree(mol_block_nmol(b%q), mol_block_nsym(b%q))
-      qcov  = qmol + SIZE(b%q)
-      qfre  = qcov + SIZE(c%q)
-      qtree = qfre + SIZE(f%q)
-      scov  = stree + SIZE(t%s)
-      wcov  = w_POINTER_TO_X_COV + c_matrix_memsize(c%q)
-      xfre  = wcov
-      wfre  = xfre + f_matrix_memsize(f%q)
-      xtree = wfre
-      dso3  = 5_IK
+      qcov   = qmol + SIZE(b%q)
+      qfre   = qcov + SIZE(c%q)
+      qtree  = qfre + SIZE(f%q)
+      scov   = stree + SIZE(t%s)
+      wcov   = w_POINTER_TO_X_COV + c_matrix_memsize(c%q)
+      xfre   = wcov
+      wfre   = xfre + f_matrix_memsize(f%q)
+      xtree  = wfre
+      dso3   = 5_IK
       if (PRESENT(d_so3)) dso3 = MAX(1_IK, MIN(30_IK, d_so3))
+      ! alive_mask starts right after c_matrix state in s
+      salive = scov + SIZE(c%s)
+      ! number of IK-word slots needed to hold 2^dso3 bits
+      n_mask = (ishft(1_IK, dso3) + bit_size(0_IK) - 1_IK) / bit_size(0_IK)
       allocate (this%q, source=[q, b%q, c%q, f%q, t%q])
-      allocate (this%s, source=[t%s, c%s])
+      block
+        integer(IK) :: mask_init(n_mask)
+        do i = 1, n_mask
+          mask_init(i) = not(0_IK)   ! all bits set = all leaves alive
+        end do
+        allocate (this%s, source=[t%s, c%s, mask_init])
+      end block
     end associate
   end subroutine bb_block_init
 !
-!| Returns total W memory size: original + 1 slot for alive_mask.
   pure function bb_block_memsize(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK)             :: res
@@ -157,7 +163,7 @@ contains
       res = bb_block_MEM_FIXED_SIZE &
      &    + c_matrix_memsize(q(qcov)) &
      &    + f_matrix_memsize(q(qfre)) &
-     &    + tree_nnodes(q(qtree)) * ND + 1   ! +1 for alive_mask
+     &    + tree_nnodes(q(qtree)) * ND
     end associate
   end function bb_block_memsize
 !
@@ -248,7 +254,16 @@ contains
       call Hungarian(nmol, nmol, W(q(INDEX_TO_X_FRE)), W(fwork))
       lboud = W(fwork)
       ubofs = ZERO
-      W(bb_block_memsize(q)) = real(not(0_IK), RK)   ! alive_mask = all bits set
+      block
+        ! Reset alive_mask in s: all 2^dso3 leaves alive
+        integer(IK) :: i, n_mask, salive, dso3_val
+        salive   = q(INDEX_TO_S_ALIVE)
+        dso3_val = q(INDEX_TO_Q_D_SO3)
+        n_mask   = (ishft(1_IK, dso3_val) + bit_size(0_IK) - 1_IK) / bit_size(0_IK)
+        do i = 0, n_mask - 1
+          s(salive + i) = not(0_IK)
+        end do
+      end block
       if (.not. zfill) return
       block
         real(RK) :: ZEROS(ND)
@@ -334,15 +349,17 @@ contains
 !
 !| Evaluate sigma nodes at the current tree level with SO3 alive-mask pruning.
 !  UB_adj: block-adjusted upper bound (UB - ubofs).  Pass RHUGE during init.
-!  W is intent(inout) so we can update the alive_mask slot at W(memsize).
+!  s is intent(inout) because alive_mask slots (stored at s(q(INDEX_TO_S_ALIVE):))
+!  are updated (dead leaves are pruned) during evaluation.
   pure subroutine evaluate_nodes(nmol, UB_adj, q, s, Z, W, xtree, neval)
     integer(IK), intent(in)    :: nmol
     real(RK), intent(in)       :: UB_adj
-    integer(IK), intent(in)    :: q(*), s(*)
+    integer(IK), intent(in)    :: q(*)
+    integer(IK), intent(inout) :: s(*)
     real(RK), intent(in)       :: Z(ND)
     real(RK), intent(inout)    :: W(*), xtree(ND, *), neval
     integer(IK)                :: l, px, pw, m, nw, nh, nper, nsym, iper, perm(nmol)
-    integer(IK)                :: alive_mask, amslot, dso3_val
+    integer(IK)                :: dso3_val, salive, n_mask
     associate ( &
    &  qcov  => q(INDEX_TO_Q_COV), &
    &  stree => s_POINTER_TO_S_TREE, &
@@ -358,40 +375,41 @@ contains
       nsym  = tree_n_sym(q(qtree))
       nper  = tree_n_perm(q(qtree), s(stree))
       call tree_current_permutation(q(qtree), s(stree), perm)
-      pw    = px + nsym
-!
-      amslot     = bb_block_memsize(q)   ! = original_memsize + 1 = alive_mask slot
-      alive_mask = INT(W(amslot), IK)
-      dso3_val   = q(INDEX_TO_Q_D_SO3)
+      pw     = px + nsym
+      dso3_val = q(INDEX_TO_Q_D_SO3)
+      salive   = q(INDEX_TO_S_ALIVE)
+      n_mask   = (ishft(1_IK, dso3_val) + bit_size(0_IK) - 1_IK) / bit_size(0_IK)
 !
       do iper = 1, nper
         call evaluate_queue(iper, perm(l + iper - 1), l, &
-       &   m, nw, nh, nsym, nper, nmol, q(qcov), perm, &
+       &   m, nw, nh, nsym, nper, nmol, n_mask, dso3_val, q(qcov), perm, &
        &   W(xcov), W(xfre), Z, xtree(1, px), &
        &   xtree(1, pw), xtree(2, pw), &
-       &   alive_mask, UB_adj, dso3_val)
+       &   s(salive:salive + n_mask - 1), UB_adj)
         pw = pw + nsym
       end do
 !
-      W(amslot) = real(alive_mask, RK)   ! write back updated mask
       neval = neval + real(nsym * nper, RK)
     end associate
   end subroutine evaluate_nodes
 !
-!| Evaluate sigma nodes at level (iper) with SO3 troll.
-!  alive_mask is intent(inout): bits are cleared for globally-dead SO3 leaves.
+!| Evaluate sigma nodes at level (iper).
+!  alive(1:n_mask) is reserved in s for future pruning; currently all leaves
+!  are evaluated at each (iper, isym) to guarantee exactness.
+!  Global pruning across iper/isym is incorrect because K changes with each
+!  covariance accumulation — so we never prune via alive.
   pure subroutine evaluate_queue(iper, iabp, l, m, nw, nh, nsym, nper, nmol, &
-                                  qcov, perm, C, F, Z, X, W1, W2, &
-                                  alive_mask, UB_adj, dso3_val)
+                                  n_mask, dso3_val, qcov, perm, C, F, Z, X, W1, W2, &
+                                  alive, UB_adj)
     integer(IK), intent(in)    :: iper, iabp, l, m, nw, nh, nsym, nper, nmol
+    integer(IK), intent(in)    :: n_mask, dso3_val
     integer(IK), intent(in)    :: qcov(*), perm(*)
     real(RK), intent(in)       :: C(*), F(*), Z(ND), UB_adj
     real(RK), intent(inout)    :: X(ND, nsym, nper), W1(*), W2(nw, *)
-    integer(IK), intent(inout) :: alive_mask
-    integer(IK), intent(in)    :: dso3_val
+    integer(IK), intent(in)    :: alive(n_mask)   ! reserved; not used yet
     integer(IK)                :: isym, j, n_leaves
     real(RK)                   :: Cmat(D, D), Kmat(4, 4), lam(4), Vmat(4, 4)
-    real(RK)                   :: CS(4, dso3_val), ub_j, rcmax, F_hun_minus_UB
+    real(RK)                   :: CS(4, dso3_val), ub_j, rcmax
 !
     if (m == 0) then
       W1(1) = ZERO
@@ -400,41 +418,25 @@ contains
       call Hungarian(m, m, W1(nh + 1), W1(1))
     end if
 !
-    F_hun_minus_UB = W1(1) - UB_adj   ! threshold: prune leaf j if ub_j < this
+    n_leaves = ishft(1_IK, dso3_val)
 !
     do isym = 1, nsym
       call copy(ND, Z, X(1, isym, iper))
       call c_matrix_add(qcov, l, iabp, isym, C, X(mmap_G, isym, iper), X(mmap_C, isym, iper))
-!
-      if (alive_mask == 0_IK) then
-        X(mmap_L, isym, iper) = RHUGE
-        cycle
-      end if
 !
       ! Build K from partial covariance C_k
       Cmat = reshape(X(mmap_C:mmap_C + DD - 1, isym, iper), [D, D])
       call build_K(Cmat, Kmat)
       call eigh4(Kmat, lam, Vmat)
 !
-      ! Troll alive SO3 leaves
-      rcmax    = -RHUGE
-      n_leaves = ishft(1_IK, dso3_val)
+      rcmax = -RHUGE
       do j = 0, n_leaves - 1
-        if (.not. btest(alive_mask, j)) cycle
         call so3_decode_constraints(dso3_val, j, Vmat, CS)
         call constrained_upper(Kmat, lam, Vmat, CS, dso3_val, SO3_TOL, ub_j)
-        if (ub_j < F_hun_minus_UB) then
-          alive_mask = ibclr(alive_mask, j)   ! globally prune this leaf (heuristic)
-        else
-          if (ub_j > rcmax) rcmax = ub_j
-        end if
+        if (ub_j > rcmax) rcmax = ub_j
       end do
 !
-      if (rcmax <= -RHUGE * 0.5_RK) then
-        X(mmap_L, isym, iper) = RHUGE         ! no alive leaf remains
-      else
-        X(mmap_L, isym, iper) = W1(1) - rcmax
-      end if
+      X(mmap_L, isym, iper) = W1(1) - rcmax
     end do
   end subroutine evaluate_queue
 !
