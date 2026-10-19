@@ -353,49 +353,73 @@ contains
       pw       = px + nsym
       dso3_val = q(INDEX_TO_Q_D_SO3)
 !
-      block
-        integer(IK) :: iper2, j, k, cb_q, n_leaves
-        real(RK)    :: CS(4, max(1, dso3_val))
-        ! Fa_all(k, j, a): k=1..m+1 molecule rows, j=1..m position cols, a=1..n_leaves
-        real(RK)    :: Fa_all(max(1, m + 1), max(1, m), ishft(1_IK, dso3_val))
-        real(RK)    :: Fa_iper(max(1, m), max(1, m))
-        real(RK)    :: Wh(max(6, 2 * m + 6))
-        real(RK)    :: w1a(ishft(1_IK, dso3_val))
-!
-        n_leaves = ishft(1_IK, dso3_val)
-!
-        ! Precompute full (m+1)×m F^a for each leaf — shared across all iper
-        if (m > 0) then
-          cb_q = c_matrix_blocksize(q(qcov))
-          do j = 0, n_leaves - 1
-            call so3_decode_constraints(dso3_val, j, CS)
-            call build_fa_cache(l, nmol, perm, nsym, cb_q, W(xcov), &
-           &                    CS, dso3_val, Fa_all(1, 1, j + 1), m)
+      if (dso3_val == 0) then
+        ! D=0: traditional path — use stored global F matrix, one Hungarian per iper
+        block
+          integer(IK) :: iper2, xfre
+          real(RK)    :: Fsub(max(1, m), max(1, m)), Wh(max(6, 2 * m + 6))
+          real(RK)    :: w1a_0(1)
+          xfre = q(INDEX_TO_X_FRE)
+          do iper2 = 1, nper
+            if (m > 0) then
+              call subm(l, nmol, iper2, perm, W(xfre), Fsub)
+              call Hungarian(m, m, Fsub(1, 1), Wh(1))
+              w1a_0(1) = Wh(1)
+            else
+              w1a_0(1) = ZERO
+            end if
+            call evaluate_queue(iper2, perm(l + iper2 - 1), l, &
+           &   m, nw, nh, nsym, nper, nmol, 0_IK, q(qcov), perm, &
+           &   W(xcov), Z, xtree(1, px), xtree(1, pw), xtree(2, pw), UB_adj, w1a_0)
+            pw = pw + nsym
           end do
-        end if
+        end block
+      else
+        ! D>0: SO3 partitioned path — precompute Fa_all once per leaf, cache across iper
+        block
+          integer(IK) :: iper2, j, k, cb_q, n_leaves
+          real(RK)    :: CS(4, dso3_val)
+          ! Fa_all(k, j, a): k=1..m+1 molecule rows, j=1..m position cols, a=1..n_leaves
+          real(RK)    :: Fa_all(max(1, m + 1), max(1, m), ishft(1_IK, dso3_val))
+          real(RK)    :: Fa_iper(max(1, m), max(1, m))
+          real(RK)    :: Wh(max(6, 2 * m + 6))
+          real(RK)    :: w1a(ishft(1_IK, dso3_val))
 !
-        do iper2 = 1, nper
-          ! For each leaf, drop row iper2 from Fa_all to get the m×m assignment matrix
+          n_leaves = ishft(1_IK, dso3_val)
+!
+          ! Precompute full (m+1)×m F^a for each leaf — shared across all iper
           if (m > 0) then
+            cb_q = c_matrix_blocksize(q(qcov))
             do j = 0, n_leaves - 1
-              do k = 1, iper2 - 1
-                Fa_iper(k, 1:m) = Fa_all(k, 1:m, j + 1)
-              end do
-              do k = iper2, m
-                Fa_iper(k, 1:m) = Fa_all(k + 1, 1:m, j + 1)
-              end do
-              call Hungarian(m, m, Fa_iper(1, 1), Wh(1))
-              w1a(j + 1) = Wh(1)
+              call so3_decode_constraints(dso3_val, j, CS)
+              call build_fa_cache(l, nmol, perm, nsym, cb_q, W(xcov), &
+             &                    CS, dso3_val, Fa_all(1, 1, j + 1), m)
             end do
-          else
-            w1a = ZERO
           end if
-          call evaluate_queue(iper2, perm(l + iper2 - 1), l, &
-         &   m, nw, nh, nsym, nper, nmol, dso3_val, q(qcov), perm, &
-         &   W(xcov), Z, xtree(1, px), xtree(1, pw), xtree(2, pw), UB_adj, w1a)
-          pw = pw + nsym
-        end do
-      end block
+!
+          do iper2 = 1, nper
+            ! For each leaf, drop row iper2 from Fa_all to get the m×m matrix
+            if (m > 0) then
+              do j = 0, n_leaves - 1
+                do k = 1, iper2 - 1
+                  Fa_iper(k, 1:m) = Fa_all(k, 1:m, j + 1)
+                end do
+                do k = iper2, m
+                  Fa_iper(k, 1:m) = Fa_all(k + 1, 1:m, j + 1)
+                end do
+                call Hungarian(m, m, Fa_iper(1, 1), Wh(1))
+                w1a(j + 1) = Wh(1)
+              end do
+            else
+              w1a = ZERO
+            end if
+            call evaluate_queue(iper2, perm(l + iper2 - 1), l, &
+           &   m, nw, nh, nsym, nper, nmol, dso3_val, q(qcov), perm, &
+           &   W(xcov), Z, xtree(1, px), xtree(1, pw), xtree(2, pw), UB_adj, w1a)
+            pw = pw + nsym
+          end do
+        end block
+      end if
 !
       neval = neval + real(nsym * nper, RK)
     end associate
