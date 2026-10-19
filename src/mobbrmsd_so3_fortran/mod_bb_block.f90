@@ -59,10 +59,12 @@ module mod_bb_block
   integer(IK), parameter :: INDEX_TO_W_FRE      = 7
   integer(IK), parameter :: INDEX_TO_S_COV      = 8
   integer(IK), parameter :: INDEX_TO_Q_D_SO3    = 9
+  integer(IK), parameter :: INDEX_TO_X_SO3      = 10  ! pointer to precomputed SO3 F^a matrices
   integer(IK), parameter :: bb_block_HEADER_FIXED_SIZE &
    & = SIZE([INDEX_TO_Q_COV,   INDEX_TO_Q_FRE,   INDEX_TO_Q_TREE, &
    &         INDEX_TO_X_FRE,   INDEX_TO_X_TREE,  INDEX_TO_W_COV, &
-   &         INDEX_TO_W_FRE,   INDEX_TO_S_COV,   INDEX_TO_Q_D_SO3])
+   &         INDEX_TO_W_FRE,   INDEX_TO_S_COV,   INDEX_TO_Q_D_SO3, &
+   &         INDEX_TO_X_SO3])
 !
   integer(IK), parameter :: q_POINTER_TO_Q_MOL  = bb_block_HEADER_FIXED_SIZE + 1
   integer(IK), parameter :: s_POINTER_TO_S_TREE = 1
@@ -106,12 +108,14 @@ contains
     type(f_matrix)                    :: f
     type(tree)                        :: t
     integer(IK)                       :: q(bb_block_HEADER_FIXED_SIZE)
+    integer(IK)                       :: nmol_val, dso3_val
     associate ( &
    &  qmol   => q_POINTER_TO_Q_MOL, &
    &  qcov   => q(INDEX_TO_Q_COV), &
    &  qfre   => q(INDEX_TO_Q_FRE), &
    &  qtree  => q(INDEX_TO_Q_TREE), &
    &  xfre   => q(INDEX_TO_X_FRE), &
+   &  xso3   => q(INDEX_TO_X_SO3), &
    &  xtree  => q(INDEX_TO_X_TREE), &
    &  wcov   => q(INDEX_TO_W_COV), &
    &  wfre   => q(INDEX_TO_W_FRE), &
@@ -123,16 +127,20 @@ contains
       call c_matrix_init(c, b%q)
       call f_matrix_init(f, b%q)
       t    = tree(mol_block_nmol(b%q), mol_block_nsym(b%q))
+      dso3   = 0_IK
+      if (PRESENT(d_so3)) dso3 = MAX(0_IK, MIN(30_IK, d_so3))
+      nmol_val = mol_block_nmol(b%q)
+      dso3_val = dso3
       qcov   = qmol + SIZE(b%q)
       qfre   = qcov + SIZE(c%q)
       qtree  = qfre + SIZE(f%q)
       scov   = stree + SIZE(t%s)
       wcov   = w_POINTER_TO_X_COV + c_matrix_memsize(c%q)
       xfre   = wcov
-      wfre   = xfre + f_matrix_memsize(f%q)
+      ! SO3 F^a: n_leaves × nmol² reals, stored after global F, before tree
+      xso3   = xfre + f_matrix_memsize(f%q)
+      wfre   = xso3 + ishft(1_IK, dso3_val) * nmol_val * nmol_val
       xtree  = wfre
-      dso3   = 0_IK
-      if (PRESENT(d_so3)) dso3 = MAX(0_IK, MIN(30_IK, d_so3))
       allocate (this%q, source=[q, b%q, c%q, f%q, t%q])
       allocate (this%s, source=[t%s, c%s])
     end associate
@@ -142,6 +150,7 @@ contains
     integer(IK), intent(in) :: q(*)
     integer(IK)             :: res
     associate ( &
+   &  qmol  => q_POINTER_TO_Q_MOL, &
    &  qcov  => q(INDEX_TO_Q_COV), &
    &  qfre  => q(INDEX_TO_Q_FRE), &
    &  qtree => q(INDEX_TO_Q_TREE) &
@@ -149,6 +158,7 @@ contains
       res = bb_block_MEM_FIXED_SIZE &
      &    + c_matrix_memsize(q(qcov)) &
      &    + f_matrix_memsize(q(qfre)) &
+     &    + ishft(1_IK, q(INDEX_TO_Q_D_SO3)) * mol_block_nmol(q(qmol)) ** 2 &
      &    + tree_nnodes(q(qtree)) * ND
     end associate
   end function bb_block_memsize
@@ -240,6 +250,11 @@ contains
       call Hungarian(nmol, nmol, W(q(INDEX_TO_X_FRE)), W(fwork))
       lboud = W(fwork)
       ubofs = ZERO
+      ! Precompute SO3 F^a for all leaves once; evaluate_nodes reads these directly.
+      if (q(INDEX_TO_Q_D_SO3) > 0) then
+        call fa_matrices_eval(nmol, mol_block_nsym(q(qmol)), q(INDEX_TO_Q_D_SO3), &
+       &                      q(qcov), W(xcov), W(q(INDEX_TO_X_SO3)))
+      end if
       if (.not. zfill) return
       block
         real(RK) :: ZEROS(ND)
@@ -375,38 +390,21 @@ contains
           end do
         end block
       else
-        ! D>0: SO3 partitioned path — precompute Fa_all once per leaf, cache across iper
+        ! D>0: read precomputed F^a from W(xso3); n_leaves × nmol² column-major blocks.
+        ! Per evaluate_nodes: O(nper × n_leaves × m³) Hungarian — a constant factor vs D=0.
         block
-          integer(IK) :: iper2, j, k, cb_q, n_leaves
-          real(RK)    :: CS(4, dso3_val)
-          ! Fa_all(k, j, a): k=1..m+1 molecule rows, j=1..m position cols, a=1..n_leaves
-          real(RK)    :: Fa_all(max(1, m + 1), max(1, m), ishft(1_IK, dso3_val))
+          integer(IK) :: iper2, j, n_leaves, xso3
           real(RK)    :: Fa_iper(max(1, m), max(1, m))
           real(RK)    :: Wh(max(6, 2 * m + 6))
           real(RK)    :: w1a(ishft(1_IK, dso3_val))
 !
           n_leaves = ishft(1_IK, dso3_val)
-!
-          ! Precompute full (m+1)×m F^a for each leaf — shared across all iper
-          if (m > 0) then
-            cb_q = c_matrix_blocksize(q(qcov))
-            do j = 0, n_leaves - 1
-              call so3_decode_constraints(dso3_val, j, CS)
-              call build_fa_cache(l, nmol, perm, nsym, cb_q, W(xcov), &
-             &                    CS, dso3_val, Fa_all(1, 1, j + 1), m)
-            end do
-          end if
+          xso3     = q(INDEX_TO_X_SO3)
 !
           do iper2 = 1, nper
-            ! For each leaf, drop row iper2 from Fa_all to get the m×m matrix
             if (m > 0) then
               do j = 0, n_leaves - 1
-                do k = 1, iper2 - 1
-                  Fa_iper(k, 1:m) = Fa_all(k, 1:m, j + 1)
-                end do
-                do k = iper2, m
-                  Fa_iper(k, 1:m) = Fa_all(k + 1, 1:m, j + 1)
-                end do
+                call subm(l, nmol, iper2, perm, W(xso3 + j * nmol * nmol), Fa_iper)
                 call Hungarian(m, m, Fa_iper(1, 1), Wh(1))
                 w1a(j + 1) = Wh(1)
               end do
@@ -459,37 +457,38 @@ contains
     end do
   end subroutine evaluate_queue
 !
-!| Build the full (m+1) × m F^a matrix for one SO3 leaf constraint CS.
-!  Fa_full(k, j) = -max_s constrained_upper(K_{perm(l+k-1), l+j, s}, CS)
-!  for k=1..m+1 (all candidate molecules) and j=1..m (all remaining positions).
-!  The per-iper m×m Hungarian input is obtained by removing row k=iper from Fa_full.
-!  Note: c_matrix outer (slow) stride is J_pos, inner (fast) stride is I_mol.
-  pure subroutine build_fa_cache(l, nmol, perm, nsym, cb_q, C, CS, dso3_val, Fa_full, m)
-    integer(IK), intent(in) :: l, nmol, perm(*), nsym, cb_q, dso3_val, m
-    real(RK), intent(in)    :: C(*), CS(4, max(1, dso3_val))
-    real(RK), intent(out)   :: Fa_full(m + 1, m)
-    integer(IK)             :: k, j, I_mol, J_pos, s, k_base, cl_q
-    real(RK)                :: Kij(4, 4), lij(4), Vij(4, 4), Cij(D, D)
+!| Compute F^a for all SO3 leaves and store as n_leaves column-major nmol×nmol blocks.
+!  Fa_store(I_mol, J_pos, a+1) = -max_s constrained_upper(K_{I_mol,J_pos,s}, CS_a).
+!  Called once in bb_block_setup; evaluate_nodes reads via subm — no recomputation.
+!  c_matrix outer (slow) stride is J_pos, inner (fast) stride is I_mol.
+  pure subroutine fa_matrices_eval(nmol, nsym, dso3, qcov, C, Fa_store)
+    integer(IK), intent(in) :: nmol, nsym, dso3, qcov(*)
+    real(RK), intent(in)    :: C(*)
+    real(RK), intent(out)   :: Fa_store(nmol, nmol, ishft(1_IK, dso3))
+    integer(IK)             :: a, I_mol, J_pos, s, k_base, cb_q, cl_q
+    real(RK)                :: CS(4, max(1, dso3)), Kij(4, 4), lij(4), Vij(4, 4), Cij(D, D)
     real(RK)                :: ub_s, ub_max
 !
+    cb_q = c_matrix_blocksize(qcov)
     cl_q = cb_q * nmol
-    do j = 1, m
-      J_pos = l + j
-      do k = 1, m + 1
-        I_mol = perm(l + k - 1)
-        ub_max = -RHUGE
-        do s = 1, nsym
-          k_base = cl_q * (J_pos - 1) + cb_q * (I_mol - 1) + DD * (s - 1) + 2
-          call copy(DD, C(k_base), Cij(1, 1))
-          call build_K(Cij, Kij)
-          call eigh4(Kij, lij, Vij)
-          call constrained_upper(Kij, lij, Vij, CS, dso3_val, SO3_TOL, ub_s)
-          if (ub_s > ub_max) ub_max = ub_s
+    do a = 0, ishft(1_IK, dso3) - 1
+      call so3_decode_constraints(dso3, a, CS)
+      do J_pos = 1, nmol
+        do I_mol = 1, nmol
+          ub_max = -RHUGE
+          do s = 1, nsym
+            k_base = cl_q * (J_pos - 1) + cb_q * (I_mol - 1) + DD * (s - 1) + 2
+            call copy(DD, C(k_base), Cij(1, 1))
+            call build_K(Cij, Kij)
+            call eigh4(Kij, lij, Vij)
+            call constrained_upper(Kij, lij, Vij, CS, dso3, SO3_TOL, ub_s)
+            if (ub_s > ub_max) ub_max = ub_s
+          end do
+          Fa_store(I_mol, J_pos, a + 1) = -ub_max
         end do
-        Fa_full(k, j) = -ub_max
       end do
     end do
-  end subroutine build_fa_cache
+  end subroutine fa_matrices_eval
 !
 !| Decode leaf_id j (0-indexed, D_so3 bits) into FIXED standard-basis half-spaces.
 !  CS(:, i) = e_{axis_i} * sgn_i where axis_i = mod(i,4)+1, sgn from bit.
