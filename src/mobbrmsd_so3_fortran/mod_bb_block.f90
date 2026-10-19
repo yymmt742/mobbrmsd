@@ -59,12 +59,10 @@ module mod_bb_block
   integer(IK), parameter :: INDEX_TO_W_FRE      = 7
   integer(IK), parameter :: INDEX_TO_S_COV      = 8
   integer(IK), parameter :: INDEX_TO_Q_D_SO3    = 9
-  integer(IK), parameter :: INDEX_TO_S_ALIVE    = 10   ! s-offset of alive_mask slots
   integer(IK), parameter :: bb_block_HEADER_FIXED_SIZE &
    & = SIZE([INDEX_TO_Q_COV,   INDEX_TO_Q_FRE,   INDEX_TO_Q_TREE, &
    &         INDEX_TO_X_FRE,   INDEX_TO_X_TREE,  INDEX_TO_W_COV, &
-   &         INDEX_TO_W_FRE,   INDEX_TO_S_COV,   INDEX_TO_Q_D_SO3, &
-   &         INDEX_TO_S_ALIVE])
+   &         INDEX_TO_W_FRE,   INDEX_TO_S_COV,   INDEX_TO_Q_D_SO3])
 !
   integer(IK), parameter :: q_POINTER_TO_Q_MOL  = bb_block_HEADER_FIXED_SIZE + 1
   integer(IK), parameter :: s_POINTER_TO_S_TREE = 1
@@ -108,7 +106,6 @@ contains
     type(f_matrix)                    :: f
     type(tree)                        :: t
     integer(IK)                       :: q(bb_block_HEADER_FIXED_SIZE)
-    integer(IK)                       :: n_mask, i
     associate ( &
    &  qmol   => q_POINTER_TO_Q_MOL, &
    &  qcov   => q(INDEX_TO_Q_COV), &
@@ -120,7 +117,6 @@ contains
    &  wfre   => q(INDEX_TO_W_FRE), &
    &  scov   => q(INDEX_TO_S_COV), &
    &  dso3   => q(INDEX_TO_Q_D_SO3), &
-   &  salive => q(INDEX_TO_S_ALIVE), &
    &  stree  => s_POINTER_TO_S_TREE &
    &  )
       b    = mol_block(n_apm, n_mol, sym)
@@ -135,20 +131,10 @@ contains
       xfre   = wcov
       wfre   = xfre + f_matrix_memsize(f%q)
       xtree  = wfre
-      dso3   = 5_IK
-      if (PRESENT(d_so3)) dso3 = MAX(1_IK, MIN(30_IK, d_so3))
-      ! alive_mask starts right after c_matrix state in s
-      salive = scov + SIZE(c%s)
-      ! number of IK-word slots needed to hold 2^dso3 bits
-      n_mask = (ishft(1_IK, dso3) + bit_size(0_IK) - 1_IK) / bit_size(0_IK)
+      dso3   = 0_IK
+      if (PRESENT(d_so3)) dso3 = MAX(0_IK, MIN(30_IK, d_so3))
       allocate (this%q, source=[q, b%q, c%q, f%q, t%q])
-      block
-        integer(IK) :: mask_init(n_mask)
-        do i = 1, n_mask
-          mask_init(i) = not(0_IK)   ! all bits set = all leaves alive
-        end do
-        allocate (this%s, source=[t%s, c%s, mask_init])
-      end block
+      allocate (this%s, source=[t%s, c%s])
     end associate
   end subroutine bb_block_init
 !
@@ -254,16 +240,6 @@ contains
       call Hungarian(nmol, nmol, W(q(INDEX_TO_X_FRE)), W(fwork))
       lboud = W(fwork)
       ubofs = ZERO
-      block
-        ! Reset alive_mask in s: all 2^dso3 leaves alive
-        integer(IK) :: i, n_mask, salive, dso3_val
-        salive   = q(INDEX_TO_S_ALIVE)
-        dso3_val = q(INDEX_TO_Q_D_SO3)
-        n_mask   = (ishft(1_IK, dso3_val) + bit_size(0_IK) - 1_IK) / bit_size(0_IK)
-        do i = 0, n_mask - 1
-          s(salive + i) = not(0_IK)
-        end do
-      end block
       if (.not. zfill) return
       block
         real(RK) :: ZEROS(ND)
@@ -347,10 +323,10 @@ contains
     end associate
   end subroutine bb_block_ascend
 !
-!| Evaluate sigma nodes at the current tree level with SO3 alive-mask pruning.
+!| Evaluate sigma nodes at the current tree level.
 !  UB_adj: block-adjusted upper bound (UB - ubofs).  Pass RHUGE during init.
-!  s is intent(inout) because alive_mask slots (stored at s(q(INDEX_TO_S_ALIVE):))
-!  are updated (dead leaves are pruned) during evaluation.
+!  F^a matrices are precomputed once per leaf (shared across all iper iterations),
+!  then the per-iper m×m Hungarian input is assembled by dropping one row.
   pure subroutine evaluate_nodes(nmol, UB_adj, q, s, Z, W, xtree, neval)
     integer(IK), intent(in)    :: nmol
     real(RK), intent(in)       :: UB_adj
@@ -359,13 +335,12 @@ contains
     real(RK), intent(in)       :: Z(ND)
     real(RK), intent(inout)    :: W(*), xtree(ND, *), neval
     integer(IK)                :: l, px, pw, m, nw, nh, nper, nsym, iper, perm(nmol)
-    integer(IK)                :: dso3_val, salive, n_mask
+    integer(IK)                :: dso3_val
     associate ( &
    &  qcov  => q(INDEX_TO_Q_COV), &
    &  stree => s_POINTER_TO_S_TREE, &
    &  qtree => q(INDEX_TO_Q_TREE), &
-   &  xcov  => w_POINTER_TO_X_COV, &
-   &  xfre  => q(INDEX_TO_X_FRE) &
+   &  xcov  => w_POINTER_TO_X_COV &
    &  )
       l     = tree_current_level(s(stree))
       m     = nmol - l
@@ -375,86 +350,137 @@ contains
       nsym  = tree_n_sym(q(qtree))
       nper  = tree_n_perm(q(qtree), s(stree))
       call tree_current_permutation(q(qtree), s(stree), perm)
-      pw     = px + nsym
+      pw       = px + nsym
       dso3_val = q(INDEX_TO_Q_D_SO3)
-      salive   = q(INDEX_TO_S_ALIVE)
-      n_mask   = (ishft(1_IK, dso3_val) + bit_size(0_IK) - 1_IK) / bit_size(0_IK)
 !
-      do iper = 1, nper
-        call evaluate_queue(iper, perm(l + iper - 1), l, &
-       &   m, nw, nh, nsym, nper, nmol, n_mask, dso3_val, q(qcov), perm, &
-       &   W(xcov), W(xfre), Z, xtree(1, px), &
-       &   xtree(1, pw), xtree(2, pw), &
-       &   s(salive:salive + n_mask - 1), UB_adj)
-        pw = pw + nsym
-      end do
+      block
+        integer(IK) :: iper2, j, k, cb_q, n_leaves
+        real(RK)    :: CS(4, max(1, dso3_val))
+        ! Fa_all(k, j, a): k=1..m+1 molecule rows, j=1..m position cols, a=1..n_leaves
+        real(RK)    :: Fa_all(max(1, m + 1), max(1, m), ishft(1_IK, dso3_val))
+        real(RK)    :: Fa_iper(max(1, m), max(1, m))
+        real(RK)    :: Wh(max(6, 2 * m + 6))
+        real(RK)    :: w1a(ishft(1_IK, dso3_val))
+!
+        n_leaves = ishft(1_IK, dso3_val)
+!
+        ! Precompute full (m+1)×m F^a for each leaf — shared across all iper
+        if (m > 0) then
+          cb_q = c_matrix_blocksize(q(qcov))
+          do j = 0, n_leaves - 1
+            call so3_decode_constraints(dso3_val, j, CS)
+            call build_fa_cache(l, nmol, perm, nsym, cb_q, W(xcov), &
+           &                    CS, dso3_val, Fa_all(1, 1, j + 1), m)
+          end do
+        end if
+!
+        do iper2 = 1, nper
+          ! For each leaf, drop row iper2 from Fa_all to get the m×m assignment matrix
+          if (m > 0) then
+            do j = 0, n_leaves - 1
+              do k = 1, iper2 - 1
+                Fa_iper(k, 1:m) = Fa_all(k, 1:m, j + 1)
+              end do
+              do k = iper2, m
+                Fa_iper(k, 1:m) = Fa_all(k + 1, 1:m, j + 1)
+              end do
+              call Hungarian(m, m, Fa_iper(1, 1), Wh(1))
+              w1a(j + 1) = Wh(1)
+            end do
+          else
+            w1a = ZERO
+          end if
+          call evaluate_queue(iper2, perm(l + iper2 - 1), l, &
+         &   m, nw, nh, nsym, nper, nmol, dso3_val, q(qcov), perm, &
+         &   W(xcov), Z, xtree(1, px), xtree(1, pw), xtree(2, pw), UB_adj, w1a)
+          pw = pw + nsym
+        end do
+      end block
 !
       neval = neval + real(nsym * nper, RK)
     end associate
   end subroutine evaluate_nodes
 !
-!| Evaluate sigma nodes at level (iper).
-!  alive(1:n_mask) is reserved in s for future pruning; currently all leaves
-!  are evaluated at each (iper, isym) to guarantee exactness.
-!  Global pruning across iper/isym is incorrect because K changes with each
-!  covariance accumulation — so we never prune via alive.
+!| Evaluate sigma nodes at level (iper) with per-partition F^a bounds.
+!  w1a(a) = W1^a is precomputed by the caller (evaluate_nodes).
+!  X(mmap_L) = min_a(W1^a - ub_a) gives a tighter lower bound for sigma pruning.
   pure subroutine evaluate_queue(iper, iabp, l, m, nw, nh, nsym, nper, nmol, &
-                                  n_mask, dso3_val, qcov, perm, C, F, Z, X, W1, W2, &
-                                  alive, UB_adj)
+                                  dso3_val, qcov, perm, C, Z, X, W1, W2, UB_adj, w1a)
     integer(IK), intent(in)    :: iper, iabp, l, m, nw, nh, nsym, nper, nmol
-    integer(IK), intent(in)    :: n_mask, dso3_val
+    integer(IK), intent(in)    :: dso3_val
     integer(IK), intent(in)    :: qcov(*), perm(*)
-    real(RK), intent(in)       :: C(*), F(*), Z(ND), UB_adj
+    real(RK), intent(in)       :: C(*), Z(ND), UB_adj, w1a(*)
     real(RK), intent(inout)    :: X(ND, nsym, nper), W1(*), W2(nw, *)
-    integer(IK), intent(in)    :: alive(n_mask)   ! reserved; not used yet
     integer(IK)                :: isym, j, n_leaves
     real(RK)                   :: Cmat(D, D), Kmat(4, 4), lam(4), Vmat(4, 4)
-    real(RK)                   :: CS(4, dso3_val), ub_j, rcmax
-!
-    if (m == 0) then
-      W1(1) = ZERO
-    else
-      call subm(l, nmol, iper, perm, F, W1(nh + 1))
-      call Hungarian(m, m, W1(nh + 1), W1(1))
-    end if
+    real(RK)                   :: CS(4, max(1, dso3_val)), ub_j, xL, x_leaf
 !
     n_leaves = ishft(1_IK, dso3_val)
 !
     do isym = 1, nsym
       call copy(ND, Z, X(1, isym, iper))
       call c_matrix_add(qcov, l, iabp, isym, C, X(mmap_G, isym, iper), X(mmap_C, isym, iper))
-!
-      ! Build K from partial covariance C_k
       Cmat = reshape(X(mmap_C:mmap_C + DD - 1, isym, iper), [D, D])
       call build_K(Cmat, Kmat)
       call eigh4(Kmat, lam, Vmat)
 !
-      rcmax = -RHUGE
+      xL = RHUGE
       do j = 0, n_leaves - 1
-        call so3_decode_constraints(dso3_val, j, Vmat, CS)
+        call so3_decode_constraints(dso3_val, j, CS)
         call constrained_upper(Kmat, lam, Vmat, CS, dso3_val, SO3_TOL, ub_j)
-        if (ub_j > rcmax) rcmax = ub_j
+        x_leaf = w1a(j + 1) - ub_j
+        if (x_leaf < xL) xL = x_leaf
       end do
-!
-      X(mmap_L, isym, iper) = W1(1) - rcmax
+      X(mmap_L, isym, iper) = xL
     end do
   end subroutine evaluate_queue
 !
-!| Decode leaf_id j (0-indexed, D_so3 bits) into constraint half-spaces.
-!  CS(:, i) = sgn_i * V(:, axis_i) where axis_i = mod(i-1,4)+1, sgn from bit.
-  pure subroutine so3_decode_constraints(D_so3, leaf_id, V, CS)
+!| Build the full (m+1) × m F^a matrix for one SO3 leaf constraint CS.
+!  Fa_full(k, j) = -max_s constrained_upper(K_{perm(l+k-1), l+j, s}, CS)
+!  for k=1..m+1 (all candidate molecules) and j=1..m (all remaining positions).
+!  The per-iper m×m Hungarian input is obtained by removing row k=iper from Fa_full.
+!  Note: c_matrix outer (slow) stride is J_pos, inner (fast) stride is I_mol.
+  pure subroutine build_fa_cache(l, nmol, perm, nsym, cb_q, C, CS, dso3_val, Fa_full, m)
+    integer(IK), intent(in) :: l, nmol, perm(*), nsym, cb_q, dso3_val, m
+    real(RK), intent(in)    :: C(*), CS(4, max(1, dso3_val))
+    real(RK), intent(out)   :: Fa_full(m + 1, m)
+    integer(IK)             :: k, j, I_mol, J_pos, s, k_base, cl_q
+    real(RK)                :: Kij(4, 4), lij(4), Vij(4, 4), Cij(D, D)
+    real(RK)                :: ub_s, ub_max
+!
+    cl_q = cb_q * nmol
+    do j = 1, m
+      J_pos = l + j
+      do k = 1, m + 1
+        I_mol = perm(l + k - 1)
+        ub_max = -RHUGE
+        do s = 1, nsym
+          k_base = cl_q * (J_pos - 1) + cb_q * (I_mol - 1) + DD * (s - 1) + 2
+          call copy(DD, C(k_base), Cij(1, 1))
+          call build_K(Cij, Kij)
+          call eigh4(Kij, lij, Vij)
+          call constrained_upper(Kij, lij, Vij, CS, dso3_val, SO3_TOL, ub_s)
+          if (ub_s > ub_max) ub_max = ub_s
+        end do
+        Fa_full(k, j) = -ub_max
+      end do
+    end do
+  end subroutine build_fa_cache
+!
+!| Decode leaf_id j (0-indexed, D_so3 bits) into FIXED standard-basis half-spaces.
+!  CS(:, i) = e_{axis_i} * sgn_i where axis_i = mod(i,4)+1, sgn from bit.
+!  Using fixed axes (not eigenvectors) ensures distinct leaves give distinct
+!  constrained bounds, which is necessary for SO3 pruning to work.
+  pure subroutine so3_decode_constraints(D_so3, leaf_id, CS)
     integer(IK), intent(in) :: D_so3, leaf_id
-    real(RK), intent(in)    :: V(4, 4)
     real(RK), intent(out)   :: CS(4, D_so3)
     integer(IK)             :: i, axis
     real(RK)                :: sgn
+    CS = ZERO
     do i = 0, D_so3 - 1
-      axis   = mod(i, 4) + 1
-      sgn    = ONE - 2.0_RK * real(iand(ishft(leaf_id, -i), 1_IK), RK)
-      CS(1, i + 1) = sgn * V(1, axis)
-      CS(2, i + 1) = sgn * V(2, axis)
-      CS(3, i + 1) = sgn * V(3, axis)
-      CS(4, i + 1) = sgn * V(4, axis)
+      axis = mod(i, 4) + 1
+      sgn  = ONE - 2.0_RK * real(iand(ishft(leaf_id, -i), 1_IK), RK)
+      CS(axis, i + 1) = sgn   ! only the axis component is nonzero
     end do
   end subroutine so3_decode_constraints
 !
