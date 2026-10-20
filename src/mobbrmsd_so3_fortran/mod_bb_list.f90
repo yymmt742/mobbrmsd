@@ -24,6 +24,7 @@ module mod_bb_list
   public :: bb_list_INDEX_TO_LOWERBOUND
   public :: bb_list_INDEX_TO_N_EVAL
   public :: bb_list_INDEX_TO_LOG_N_COMB
+  public :: bb_list_run_so3bb
 !
   integer(IK), parameter :: header_size = 1
   integer(IK), parameter :: bb_list_NUMBER_OF_SPEACIES = 1 ! number of block
@@ -331,6 +332,8 @@ contains
           if (ub > cv) then
             ub = cv
             call save_state(pq, ps, q, s)
+            if (bb_block_dmax(q(pq(1))) > 0) &
+           &  call bb_list_so3_try_prune(ub, pq, pw, q, W)
           end if
         end block
       end if
@@ -356,6 +359,37 @@ contains
       end block
     end associate
   end subroutine run_bb
+!
+!| Globally prune SO3 leaves where W1G_k >= UB_adj for block 1.
+!  Uses block 1's W1G values (which encode the tightest per-block bound since
+!  UB_adj_1 = UB - sum(LB_2..n)).  Pruning is applied to all blocks simultaneously.
+  pure subroutine bb_list_so3_try_prune(ub, pq, pw, q, W)
+    real(RK), intent(in)    :: ub
+    integer(IK), intent(in) :: pq(*), pw(*), q(*)
+    real(RK), intent(inout) :: W(*)
+    integer(IK)             :: k, n_leaf, n_leaf_out, n, i
+    real(RK)                :: ub_adj_1
+!
+    if (bb_block_dmax(q(pq(1))) == 0) return  ! D=0, no SO3 partition
+    n_leaf = bb_block_n_leaf(q(pq(1)))
+    if (n_leaf == 0) return
+!
+    ub_adj_1 = bb_block_ub_adj(ub, W(pw(1)))
+    n = q(bb_list_NUMBER_OF_SPEACIES)
+!
+    block
+      real(RK) :: w1g_all(max(1, n_leaf))
+      call bb_block_get_w1g_all(q(pq(1)), W(pw(1)), n_leaf_out, w1g_all)
+      do k = 0, n_leaf - 1
+        if (w1g_all(k + 1) >= ub_adj_1) then
+          ! Leaf k is globally pruned — deactivate in all blocks
+          do i = 1, n
+            call bb_block_deactivate_leaf(q(pq(i)), W(pw(i)), k)
+          end do
+        end if
+      end do
+    end block
+  end subroutine bb_list_so3_try_prune
 !
   pure subroutine update_lowerbound(n, pq, ps, pw, q, s, W)
     integer(IK), intent(in)    :: n, pq(n), ps(n), pw(n)
@@ -536,6 +570,165 @@ contains
     type(bb_list), intent(inout) :: this
     if (ALLOCATED(this%q)) deallocate (this%q)
   end subroutine bb_list_destroy
+!
+!| Outer SO3 B&B with sigma candidate filtering.
+!  Phase 1: one greedy descent (maxeval=0) → tight UB and optimal path.
+!  Phase 2: DFS over SO3 binary tree; at each node (d,k) compute F^a once,
+!    evaluate surviving candidates → filter; 0 survivors prunes SO3 branch;
+!    ≤ CAND_THRESH survivors or d≥d_max triggers restricted sigma BB.
+!  Each restricted sigma BB starts fresh (s reset to template) but uses the
+!  current W(UB) for pruning — so the UB tightens monotonically across regions.
+!  Single-block (n_block=1) only.  Handles nsym=1 exactly; nsym>1 is conservative.
+  pure subroutine bb_list_run_so3bb(q, s, W, d_max_so3bb, cutoff, ub_cutoff, difflim, maxeval)
+    integer(IK), intent(in)           :: q(*)
+    integer(IK), intent(inout)        :: s(*)
+    real(RK), intent(inout)           :: W(*)
+    integer(IK), intent(in)           :: d_max_so3bb
+    real(RK), intent(in), optional    :: cutoff, ub_cutoff, difflim
+    integer(IK), intent(in), optional :: maxeval
+    integer(IK), parameter :: MAX_SO3_DEPTH = 64_IK
+    integer(IK), parameter :: CAND_THRESH   = 2_IK
+    ! s state: total size = q(ps) + 2*nmol = (nmol+2) + 2*nmol = 3*nmol+2 (for n=1 block)
+    integer(IK), parameter :: S_BUF = 3 * SO3BB_MAX_NMOL + 10
+    integer(IK) :: s_template(S_BUF), best_state(SO3BB_MAX_NMOL)
+    integer(IK) :: s_size
+    ! SO3 explicit stack
+    integer(IK) :: stk_d(MAX_SO3_DEPTH + 1), stk_k(MAX_SO3_DEPTH + 1)
+    integer(IK) :: stk_ns(MAX_SO3_DEPTH + 1)
+    logical     :: stk_alive(SO3BB_MAX_CAND, MAX_SO3_DEPTH + 1)
+    integer(IK) :: sp
+    ! Candidate data (from Phase 1 greedy path)
+    integer(IK) :: ncand
+    integer(IK) :: cand_l(SO3BB_MAX_CAND)
+    integer(IK) :: cand_mol(SO3BB_MAX_CAND)
+    real(RK)    :: cand_G_pref(SO3BB_MAX_CAND)
+    real(RK)    :: cand_Cmat_pref(DD, SO3BB_MAX_CAND)
+    integer(IK) :: cand_perm(SO3BB_MAX_NMOL, SO3BB_MAX_CAND)
+    ! Working variables
+    integer(IK) :: pq, ps, pw
+    integer(IK) :: nmol, dmax, n_leaf, ic, k, j
+    integer(IK) :: d_cur, k_cur, n_surv, new_nsurv, leaf_start, leaf_end
+    integer(IK) :: z_opt(SO3BB_MAX_NMOL)
+    logical     :: alive(SO3BB_MAX_CAND), new_alive(SO3BB_MAX_CAND)
+    real(RK)    :: UB_adj, UB_global, xL_cand
+    real(RK)    :: Fa_dk(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    real(RK)    :: act_saved(0:max(1, SO3BB_MAX_NMOL * SO3BB_MAX_NMOL) - 1)
+    associate (n => q(bb_list_NUMBER_OF_SPEACIES))
+      ! Fallback: multi-block → standard sigma BB
+      if (n /= 1) then
+        call bb_list_run(q, s, W, cutoff=cutoff, ub_cutoff=ub_cutoff, &
+       &                 difflim=difflim, maxeval=maxeval)
+        return
+      end if
+      pq   = q_pointer(q)
+      ps   = s_pointer(q)
+      pw   = w_pointer(q)
+      nmol = bb_block_nmol(q(q(pq)))
+      dmax = MIN(bb_block_dmax(q(q(pq))), d_max_so3bb)
+      n_leaf = merge(ishft(1_IK, dmax), 0_IK, dmax > 0)
+      ! s array size: header_sttsize + nstat + SIZE(blk%s)
+      ! = 1 + nmol + (nmol+1 tree + nmol c_matrix) = 3*nmol + 2
+      s_size = q(ps) + 2 * nmol   ! q(ps)=ps(1)=nmol+2; s_size=(nmol+2)+2*nmol=3*nmol+2
+      ! Save s template BEFORE Phase 1 so each restricted sigma BB starts from root
+      do j = 1, s_size; s_template(j) = s(j); end do
+      ! Phase 1: one greedy descent → tight UB
+      call bb_list_run(q, s, W, maxeval=0_IK)
+      if (bb_list_is_finished(q, s) .or. dmax == 0) then
+        call bb_list_run(q, s, W, cutoff=cutoff, ub_cutoff=ub_cutoff, &
+       &                 difflim=difflim, maxeval=maxeval)
+        return
+      end if
+      UB_global = W(bb_list_INDEX_TO_UPPERBOUND)
+      UB_adj    = bb_block_ub_adj(UB_global, W(q(pw)))
+      ! Save best state from Phase 1 (will track global best across regions)
+      do j = 1, nmol; best_state(j) = s(bb_list_INDEX_TO_BESTSTATE + j - 1); end do
+      ! Extract optimal sequence for candidate collection
+      do j = 1, nmol; z_opt(j) = best_state(j); end do
+      ! Collect M(M-1)/2 sigma candidates from the greedy descent path
+      call bb_block_collect_cands(q(q(pq)), W(q(pw)), z_opt, ncand, &
+                                    cand_l, cand_mol, cand_G_pref, cand_Cmat_pref, cand_perm)
+      if (ncand == 0) then
+        call bb_list_run(q, s, W, cutoff=cutoff, ub_cutoff=ub_cutoff, &
+       &                 difflim=difflim, maxeval=maxeval)
+        return
+      end if
+      ! Save activity flags
+      call bb_block_get_act_flags(q(q(pq)), W(q(pw)), n_leaf, act_saved)
+      ! SO3 DFS: root (d=0, k=0), all candidates alive
+      sp = 1
+      stk_d(sp) = 0_IK;  stk_k(sp) = 0_IK;  stk_ns(sp) = ncand
+      do ic = 1, ncand; stk_alive(ic, sp) = .true.; end do
+      do while (sp > 0)
+        d_cur  = stk_d(sp); k_cur = stk_k(sp); n_surv = stk_ns(sp)
+        do ic = 1, ncand; alive(ic) = stk_alive(ic, sp); end do
+        sp = sp - 1
+        if (n_surv == 0) cycle
+        ! Compute raw F^a for region (d_cur, k_cur)
+        call bb_block_fa_eval_region(q(q(pq)), W(q(pw)), d_cur, k_cur, Fa_dk)
+        ! Re-read UB (tightens monotonically as sigma BBS run in previous regions)
+        UB_adj = bb_block_ub_adj(W(bb_list_INDEX_TO_UPPERBOUND), W(q(pw)))
+        ! Filter candidates: prune those whose lower bound ≥ UB in this region
+        new_nsurv = 0; new_alive = .false.
+        do ic = 1, ncand
+          if (.not. alive(ic)) cycle
+          call bb_block_cand_xL(q(q(pq)), W(q(pw)), nmol, &
+         &                       cand_l(ic), cand_mol(ic), &
+         &                       cand_G_pref(ic), cand_Cmat_pref(1, ic), &
+         &                       cand_perm(1, ic), &
+         &                       d_cur, k_cur, Fa_dk, xL_cand)
+          if (xL_cand < UB_adj) then
+            new_nsurv = new_nsurv + 1
+            new_alive(ic) = .true.
+          end if
+        end do
+        if (new_nsurv == 0) cycle  ! all candidates pruned in this SO3 region
+        if (d_cur >= dmax .or. new_nsurv <= CAND_THRESH) then
+          ! Run fresh sigma BB restricted to SO3 region (d_cur, k_cur)
+          leaf_start = k_cur * ishft(1_IK, dmax - d_cur)
+          leaf_end   = leaf_start + ishft(1_IK, dmax - d_cur) - 1
+          do k = 0, n_leaf - 1
+            if (k >= leaf_start .and. k <= leaf_end) then
+              if (act_saved(k) > 0.5_RK) then
+                call bb_block_activate_leaf(q(q(pq)), W(q(pw)), k)
+              else
+                call bb_block_deactivate_leaf(q(q(pq)), W(q(pw)), k)
+              end if
+            else
+              call bb_block_deactivate_leaf(q(q(pq)), W(q(pw)), k)
+            end if
+          end do
+          ! Reset sigma state to template; W(UB) is unchanged (carries best so far)
+          do j = 1, s_size; s(j) = s_template(j); end do
+          call bb_list_run(q, s, W, cutoff=cutoff, ub_cutoff=ub_cutoff, &
+         &                 difflim=difflim, maxeval=maxeval)
+          ! Track global best across regions
+          if (W(bb_list_INDEX_TO_UPPERBOUND) < UB_global) then
+            UB_global = W(bb_list_INDEX_TO_UPPERBOUND)
+            do j = 1, nmol
+              best_state(j) = s(bb_list_INDEX_TO_BESTSTATE + j - 1)
+            end do
+          end if
+          ! Restore activity flags for next iteration
+          call bb_block_set_act_flags(q(q(pq)), W(q(pw)), n_leaf, act_saved)
+        else
+          ! Split: push right child first so left is processed first (DFS)
+          if (sp + 2 <= MAX_SO3_DEPTH) then
+            sp = sp + 1
+            stk_d(sp) = d_cur + 1; stk_k(sp) = 2 * k_cur + 1; stk_ns(sp) = new_nsurv
+            do ic = 1, ncand; stk_alive(ic, sp) = new_alive(ic); end do
+            sp = sp + 1
+            stk_d(sp) = d_cur + 1; stk_k(sp) = 2 * k_cur;     stk_ns(sp) = new_nsurv
+            do ic = 1, ncand; stk_alive(ic, sp) = new_alive(ic); end do
+          end if
+        end if
+      end do
+      ! Restore original activity flags and ensure s holds the global best state
+      call bb_block_set_act_flags(q(q(pq)), W(q(pw)), n_leaf, act_saved)
+      do j = 1, nmol
+        s(bb_list_INDEX_TO_BESTSTATE + j - 1) = best_state(j)
+      end do
+    end associate
+  end subroutine bb_list_run_so3bb
 !
 !  ---
 !

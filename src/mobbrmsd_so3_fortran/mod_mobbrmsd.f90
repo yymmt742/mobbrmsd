@@ -41,6 +41,7 @@ module mod_mobbrmsd
   public :: mobbrmsd_dump
   public :: mobbrmsd_load
   public :: mobbrmsd_destroy
+  public :: mobbrmsd_run_so3bb
 !
 !| mol_block_input (for python interface)
   type mol_block_input
@@ -369,6 +370,51 @@ contains
       if (mobbrmsd_state_has_rotation_matrix(state)) call bb_list_rotation_matrix(this%q, state%s, W, state%z(rt))
     end associate
   end subroutine mobbrmsd_restart
+!
+!| Full SO3 outer B&B with sigma candidate filtering.
+!  Calls bb_list_setup then bb_list_run_so3bb.  Results are stored in state.
+  pure subroutine mobbrmsd_run_so3bb( &
+ &                  this, state, X, Y, d_max_so3bb, &
+ &                  cutoff, ub_cutoff, difflim, maxeval, &
+ &                  remove_com, sort_by_g &
+ &                 )
+    type(mobbrmsd), intent(in)          :: this
+    type(mobbrmsd_state), intent(inout) :: state
+    real(RK), intent(in)                :: X(*), Y(*)
+    integer(IK), intent(in)             :: d_max_so3bb
+    real(RK), intent(in), optional      :: cutoff, ub_cutoff, difflim
+    integer(IK), intent(in), optional   :: maxeval
+    logical, intent(in), optional       :: remove_com, sort_by_g
+    integer(IK) :: ss
+    real(RK), allocatable :: T(:)
+    call mobbrmsd_state_init(state, 0_IK, mobbrmsd_n_atoms(this), this%s)
+    allocate(T(mobbrmsd_memsize(this)))
+    call bb_list_setup(this%q, state%s, X, Y, T, remove_com=remove_com, sort_by_g=sort_by_g)
+    call bb_list_run_so3bb(this%q, state%s, T, d_max_so3bb, &
+   &                       cutoff=cutoff, ub_cutoff=ub_cutoff, &
+   &                       difflim=difflim, maxeval=maxeval)
+    associate ( &
+   &   ac => state%z(mobbrmsd_state_INDEX_TO_AUTOCORR), &
+   &   ub => state%z(mobbrmsd_state_INDEX_TO_UPPERBOUND), &
+   &   lb => state%z(mobbrmsd_state_INDEX_TO_LOWERBOUND), &
+   &   ne => state%z(mobbrmsd_state_INDEX_TO_N_EVAL), &
+   &   lr => state%z(mobbrmsd_state_INDEX_TO_LOG_RATIO), &
+   &   bbac => T(bb_list_INDEX_TO_AUTOCORR), &
+   &   bbub => T(bb_list_INDEX_TO_UPPERBOUND), &
+   &   bblb => T(bb_list_INDEX_TO_LOWERBOUND), &
+   &   bbne => T(bb_list_INDEX_TO_N_EVAL), &
+   &   bbln => T(bb_list_INDEX_TO_LOG_N_COMB) &
+    )
+      ac = bbac; ub = bbub; lb = bblb; ne = bbne; lr = LOG(bbne) - bbln
+    end associate
+    ss = SIZE(state%s)
+    if (bb_list_is_finished(this%q, state%s)) then
+      state%s(ss) = mobbrmsd_state_IS_FINISHED_FLAG
+    else
+      state%s(ss) = mobbrmsd_state_ISNOT_FINISHED_FLAG
+    end if
+    deallocate(T)
+  end subroutine mobbrmsd_run_so3bb
 !
 !| Returns spatial dimension
   pure elemental function mobbrmsd_n_dims(this) result(res)

@@ -78,6 +78,8 @@ module mod_tree
   public :: tree_queue_is_unexplored
   public :: tree_queue_is_root
   public :: tree_queue_is_bottom
+  public :: tree_level_ptr
+  public :: tree_level_nnodes
 !
 !| Factorial tree.<br>
 !   @note
@@ -718,6 +720,21 @@ contains
     integer(IK)             :: res
     res = r(qn, i)
   end function queue_nnodes
+!
+!| Returns the pointer (index into the W tree array) for the first node of level p.
+!  Level p (1..M) has its nodes starting at W(tree_level_ptr(q,p)).
+  pure function tree_level_ptr(q, p) result(res)
+    integer(IK), intent(in) :: q(*), p
+    integer(IK)             :: res
+    res = q(qr + (p - 1) * queue_blocksize + qp - 1)
+  end function tree_level_ptr
+!
+!| Returns the total node count at level p: nsym × (M - p + 1).
+  pure function tree_level_nnodes(q, p) result(res)
+    integer(IK), intent(in) :: q(*), p
+    integer(IK)             :: res
+    res = q(qr + (p - 1) * queue_blocksize + qn - 1)
+  end function tree_level_nnodes
 !
 end module mod_tree
 
