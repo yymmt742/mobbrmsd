@@ -59,6 +59,8 @@ module mod_bb_block
   public :: bb_block_set_act_flags
   public :: bb_block_activate_leaf
   public :: bb_block_nsym
+  public :: bb_block_xL_root
+  public :: bb_block_leaf_eval
   public :: SO3BB_MAX_NMOL
   public :: SO3BB_MAX_CAND
 !
@@ -1129,5 +1131,98 @@ contains
       xL_out = w1a - max_ub
     end associate
   end subroutine bb_block_cand_xL
+!
+!| Full-sigma lower bound for SO3 region (d,k): Hungarian on the complete raw F^a matrix.
+!  xL_out = min_sigma sum_i Fa_dk(i, sigma(i))  [Fa(i,j) = -constrained_upper(K_ij, CS)]
+!  perm_out(i_mol) = j_pos (molecule i -> position j in optimal assignment; 0 if unassigned)
+!  Prunable from region when xL_out >= UB_adj.
+  pure subroutine bb_block_xL_root(nmol, Fa_dk, xL_out, perm_out)
+    integer(IK), intent(in)  :: nmol
+    real(RK), intent(in)     :: Fa_dk(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    real(RK), intent(out)    :: xL_out
+    integer(IK), intent(out) :: perm_out(SO3BB_MAX_NMOL)
+    integer(IK)              :: i, j
+    block
+      ! Wh layout: W(1)=cost, W(2..4)=work, W(5..n+4)=y(col potentials), W(n+5..)=work
+      real(RK) :: Fa_compact(nmol, nmol), Wh(max(6, 2 * nmol + 6))
+      real(RK) :: rc_min, rc_ij
+      logical   :: col_used(nmol)
+      do j = 1, nmol
+        do i = 1, nmol
+          Fa_compact(i, j) = Fa_dk(i, j)
+        end do
+      end do
+      call Hungarian(nmol, nmol, Fa_compact(1, 1), Wh(1))
+      xL_out = Wh(1)
+      ! Extract assignment using reduced-cost zeros.
+      ! Hungarian stores column potentials y(j) at Wh(4+j).
+      ! Reduced-cost rc(i,j) = Fa(i,j) - u(i) - y(j), where u(i) = min_j(Fa(i,j)-y(j)).
+      ! Optimal assignment (i->j): rc(i,j) = 0.
+      perm_out(1:nmol) = 0_IK
+      col_used(1:nmol) = .false.
+      do i = 1, nmol
+        rc_min = RHUGE
+        do j = 1, nmol
+          rc_ij = Fa_compact(i, j) - Wh(4 + j)
+          if (rc_ij < rc_min) rc_min = rc_ij
+        end do
+        do j = 1, nmol
+          if (.not. col_used(j)) then
+            rc_ij = Fa_compact(i, j) - Wh(4 + j) - rc_min
+            if (rc_ij < 1.0e-8_RK) then
+              perm_out(i) = j
+              col_used(j) = .true.
+              exit
+            end if
+          end if
+        end do
+      end do
+    end block
+  end subroutine bb_block_xL_root
+!
+!| Leaf evaluation: given assignment perm (i_mol -> j_pos), compute
+!  neg_ub_out = -constrained_upper(K_combined, CS_{d,k}).
+!  Constrained CU keeps xL and W(UB) in the same comparison space, enabling SO3 branch pruning.
+  pure subroutine bb_block_leaf_eval(q, W, nmol, d_so3, k_so3, perm, neg_ub_out)
+    integer(IK), intent(in)  :: q(*), nmol, d_so3, k_so3
+    real(RK), intent(in)     :: W(*)
+    integer(IK), intent(in)  :: perm(SO3BB_MAX_NMOL)
+    real(RK), intent(out)    :: neg_ub_out
+    integer(IK)              :: i_mol, j_pos, s, nsym, best_s
+    real(RK)                 :: G_leaf, Cmat_leaf(DD), G_tmp, Cmat_tmp(DD)
+    real(RK)                 :: Kmat(4, 4), lam(4), Vmat(4, 4), ub_cur, ub_best, ub_leaf
+    real(RK)                 :: CS(4, max(1, d_so3 + 1))
+    associate ( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nsym   = mol_block_nsym(q(qmol))
+      call so3_decode_constraints(d_so3, k_so3, CS)
+      G_leaf = ZERO
+      Cmat_leaf = ZERO
+      do i_mol = 1, nmol
+        j_pos = perm(i_mol)
+        if (j_pos < 1 .or. j_pos > nmol) cycle
+        best_s = 1
+        if (nsym > 1) then
+          ub_best = -RHUGE
+          do s = 1, nsym
+            G_tmp = ZERO; Cmat_tmp = ZERO
+            call c_matrix_add(q(qcov), j_pos, i_mol, s, W(xcov), G_tmp, Cmat_tmp)
+            call build_K(reshape(Cmat_tmp, [D, D]), Kmat)
+            call eigh4(Kmat, lam, Vmat)
+            call constrained_upper(Kmat, lam, Vmat, CS, d_so3 + 1, SO3_TOL, ub_cur)
+            if (ub_cur > ub_best) then; ub_best = ub_cur; best_s = s; end if
+          end do
+        end if
+        call c_matrix_add(q(qcov), j_pos, i_mol, best_s, W(xcov), G_leaf, Cmat_leaf)
+      end do
+      call build_K(reshape(Cmat_leaf, [D, D]), Kmat)
+      call eigh4(Kmat, lam, Vmat)
+      call constrained_upper(Kmat, lam, Vmat, CS, d_so3 + 1, SO3_TOL, ub_leaf)
+      neg_ub_out = -ub_leaf
+    end associate
+  end subroutine bb_block_leaf_eval
 !
 end module mod_bb_block

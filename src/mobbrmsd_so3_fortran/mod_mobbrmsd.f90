@@ -371,17 +371,17 @@ contains
     end associate
   end subroutine mobbrmsd_restart
 !
-!| Full SO3 outer B&B with sigma candidate filtering.
+!| SO3 outer B&B using full-sigma Hungarian lower bound for SO3 pruning.
+!  SO3 tree depth is taken from the block config (set via dso3 at mobbrmsd_init).
 !  Calls bb_list_setup then bb_list_run_so3bb.  Results are stored in state.
   pure subroutine mobbrmsd_run_so3bb( &
- &                  this, state, X, Y, d_max_so3bb, &
+ &                  this, state, X, Y, &
  &                  cutoff, ub_cutoff, difflim, maxeval, &
  &                  remove_com, sort_by_g &
  &                 )
     type(mobbrmsd), intent(in)          :: this
     type(mobbrmsd_state), intent(inout) :: state
     real(RK), intent(in)                :: X(*), Y(*)
-    integer(IK), intent(in)             :: d_max_so3bb
     real(RK), intent(in), optional      :: cutoff, ub_cutoff, difflim
     integer(IK), intent(in), optional   :: maxeval
     logical, intent(in), optional       :: remove_com, sort_by_g
@@ -390,7 +390,7 @@ contains
     call mobbrmsd_state_init(state, 0_IK, mobbrmsd_n_atoms(this), this%s)
     allocate(T(mobbrmsd_memsize(this)))
     call bb_list_setup(this%q, state%s, X, Y, T, remove_com=remove_com, sort_by_g=sort_by_g)
-    call bb_list_run_so3bb(this%q, state%s, T, d_max_so3bb, &
+    call bb_list_run_so3bb(this%q, state%s, T, &
    &                       cutoff=cutoff, ub_cutoff=ub_cutoff, &
    &                       difflim=difflim, maxeval=maxeval)
     associate ( &
