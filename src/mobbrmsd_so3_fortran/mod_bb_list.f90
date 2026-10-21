@@ -571,16 +571,14 @@ contains
     if (ALLOCATED(this%q)) deallocate (this%q)
   end subroutine bb_list_destroy
 !
-!| Outer SO3 B&B using full-sigma Hungarian lower bound.
-!  Phase 1: one greedy descent (maxeval=0) → tight UB.
-!  Phase 2: DFS over the SO3 binary tree to depth bb_block_dmax(q).
-!    At each internal node (d,k): compute raw F^a, run full Hungarian → xL.
-!    xL >= UB_adj → prune SO3 branch (no sigma in this SO3 region can improve).
-!    At leaf (d == dmax): restrict sigma BB to this SO3 leaf and run to completion.
-!    On-the-fly SO3 DFS with full-sigma Hungarian pruning.  No pre-allocated SO3 leaves
-!    needed (dso3=0 at init).  At convergence leaves (d >= D_CONV), the best assignment
-!    from Hungarian is evaluated via unconstrained Kabsch; W(UB) is updated if improved.
-!    SO3 node count is written to W(bb_list_INDEX_TO_N_EVAL) for scaling analysis.
+!| Outer SO3 B&B: DFS over adaptive binary partition of SO3 space.
+!  Phase 1: greedy descent → tight initial UB (unconstrained).
+!  Phase 2: DFS with explicit CS matrix stored per stack entry.
+!    depth 0-2: split along q2, q3, q4 to fix the octant sign.
+!    depth >= 3: split along octant-adaptive diagonals (6-cycle based on oct signs).
+!    Total: 2^D_CONV genuine SO3 regions (no integer overflow, no repeated axes).
+!    Each node: F^a from constrained_upper, Hungarian → xL; xL >= UB → prune.
+!    At leaf: σ_H evaluated in unconstrained space (same as Phase 1 UB).
 !  Single-block (n_block=1) only; falls back to standard sigma BB otherwise.
   pure subroutine bb_list_run_so3bb(q, s, W, cutoff, ub_cutoff, difflim, maxeval)
     integer(IK), intent(in)           :: q(*)
@@ -588,67 +586,168 @@ contains
     real(RK), intent(inout)           :: W(*)
     real(RK), intent(in), optional    :: cutoff, ub_cutoff, difflim
     integer(IK), intent(in), optional :: maxeval
-    ! SO3 convergence depth (internal, not user-visible)
-    integer(IK), parameter :: D_CONV = 6_IK
-    integer(IK), parameter :: MAX_SO3_DEPTH = D_CONV + 2
-    ! DFS stack
-    integer(IK) :: stk_d(MAX_SO3_DEPTH + 1), stk_k(MAX_SO3_DEPTH + 1), sp
-    ! Working variables
-    integer(IK) :: pq, ps, pw, nmol, j, d_cur, k_cur, n_so3
-    integer(IK) :: perm_star(SO3BB_MAX_NMOL)
-    real(RK)    :: UB_adj, xL, neg_lmax_leaf
-    real(RK)    :: Fa_dk(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    integer(IK), parameter :: D_CONV   = 9_IK
+    integer(IK), parameter :: MAX_NCS  = D_CONV + 2   ! canonical + D_CONV half-space constraints + spare
+    integer(IK), parameter :: STK_SIZE = D_CONV + 3   ! max DFS stack depth
+    ! DFS stack: each entry stores the full constraint set for a pending SO3 node.
+    real(RK)    :: stk_CS(4, MAX_NCS, STK_SIZE)
+    integer(IK) :: stk_ncs(STK_SIZE), stk_depth(STK_SIZE), stk_oct(3, STK_SIZE)
+    integer(IK) :: sp
+    integer(IK) :: pq, pw, nmol, j, n_so3, iter
+    integer(IK) :: d_cur, ncs_cur, oct_cur(3), oct_child(3), kk
+    real(RK)    :: CS_cur(4, MAX_NCS), axis(4)
+    integer(IK) :: perm_star(SO3BB_MAX_NMOL), perm_best(SO3BB_MAX_NMOL)
+    integer(IK) :: perm_iter(SO3BB_MAX_NMOL)
+    real(RK)    :: UB_adj, xL
+    real(RK)    :: Fa_cs(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    real(RK)    :: Cij_iter(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    real(RK)    :: q_iter(4), xL_iter, neg_lmax_iter
+    logical     :: found_any
     associate (n => q(bb_list_NUMBER_OF_SPEACIES))
-      ! Fallback: multi-block → standard sigma BB
       if (n /= 1) then
         call bb_list_run(q, s, W, cutoff=cutoff, ub_cutoff=ub_cutoff, &
        &                 difflim=difflim, maxeval=maxeval)
         return
       end if
       pq   = q_pointer(q)
-      ps   = s_pointer(q)
       pw   = w_pointer(q)
       nmol = bb_block_nmol(q(q(pq)))
-      ! Phase 1: one greedy descent → tight initial UB
       call bb_list_run(q, s, W, maxeval=0_IK)
       if (bb_list_is_finished(q, s)) then
         call bb_list_run(q, s, W, cutoff=cutoff, ub_cutoff=ub_cutoff, &
        &                 difflim=difflim, maxeval=maxeval)
         return
       end if
-      ! SO3 DFS: push root, count all nodes visited
+      found_any = .false.
+      perm_best(1:nmol) = 0
       n_so3 = 0_IK
-      sp = 1; stk_d(sp) = 0_IK; stk_k(sp) = 0_IK
+      ! Push root: canonical q1 >= 0 only
+      sp               = 1
+      stk_ncs(sp)      = 1
+      stk_CS(:, 1, sp) = ZERO
+      stk_CS(1, 1, sp) = ONE
+      stk_depth(sp)    = 0
+      stk_oct(:, sp)   = 0
       do while (sp > 0)
-        d_cur = stk_d(sp); k_cur = stk_k(sp); sp = sp - 1
-        ! Compute raw F^a on-the-fly for this SO3 region
-        call bb_block_fa_eval_region(q(q(pq)), W(q(pw)), d_cur, k_cur, Fa_dk)
-        ! Full-sigma lower bound + extract optimal assignment
-        call bb_block_xL_root(nmol, Fa_dk, xL, perm_star)
+        d_cur                        = stk_depth(sp)
+        ncs_cur                      = stk_ncs(sp)
+        CS_cur(:, 1:ncs_cur)         = stk_CS(:, 1:ncs_cur, sp)
+        oct_cur                      = stk_oct(:, sp)
+        sp = sp - 1
+        call bb_block_fa_eval_cs(q(q(pq)), W(q(pw)), ncs_cur, CS_cur(:, 1:ncs_cur), Fa_cs)
+        call bb_block_xL_root(nmol, Fa_cs, xL, perm_star)
         UB_adj = bb_block_ub_adj(W(bb_list_INDEX_TO_UPPERBOUND), W(q(pw)))
         n_so3 = n_so3 + 1
-        if (xL >= UB_adj) cycle   ! SO3 branch pruned
+        if (xL >= UB_adj) cycle
         if (d_cur >= D_CONV) then
-          ! Convergence leaf: evaluate sigma* via constrained_upper for exact leaf RMSD
-          call bb_block_leaf_eval(q(q(pq)), W(q(pw)), nmol, d_cur, k_cur, perm_star, neg_lmax_leaf)
-          if (neg_lmax_leaf < W(bb_list_INDEX_TO_UPPERBOUND)) then
-            W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_leaf
-            ! Store inverse perm as best_state (j_pos -> i_mol)
+          ! Phase A: evaluate σ_H (from F^a Hungarian) and get its optimal quaternion q_H.
+          call bb_block_unconstrained_eval_q(q(q(pq)), W(q(pw)), nmol, perm_star, neg_lmax_iter, q_iter)
+          if (neg_lmax_iter < W(bb_list_INDEX_TO_UPPERBOUND)) then
+            W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_iter
+            perm_best(1:nmol) = perm_star(1:nmol)
+            found_any = .true.
             do j = 1, nmol
               if (perm_star(j) >= 1 .and. perm_star(j) <= nmol) then
                 s(bb_list_INDEX_TO_BESTSTATE + perm_star(j) - 1) = j
               end if
             end do
           end if
+          ! Phase B1: alternating optimization from q_H (optimal for σ_H).
+          ! If σ_H = σ*, q_H = R* → each iteration stays at σ* (fast convergence).
+          perm_iter(1:nmol) = perm_star(1:nmol)
+          do iter = 1, 4
+            call bb_block_cij_at_q(q(q(pq)), W(q(pw)), q_iter, Cij_iter)
+            Cij_iter = -Cij_iter
+            call bb_block_xL_root(nmol, Cij_iter, xL_iter, perm_iter)
+            call bb_block_unconstrained_eval_q(q(q(pq)), W(q(pw)), nmol, perm_iter, neg_lmax_iter, q_iter)
+            if (neg_lmax_iter < W(bb_list_INDEX_TO_UPPERBOUND)) then
+              W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_iter
+              perm_best(1:nmol) = perm_iter(1:nmol)
+              found_any = .true.
+              do j = 1, nmol
+                if (perm_iter(j) >= 1 .and. perm_iter(j) <= nmol) then
+                  s(bb_list_INDEX_TO_BESTSTATE + perm_iter(j) - 1) = j
+                end if
+              end do
+            end if
+          end do
+          ! Phase B2: alternating optimization from leaf-centroid quaternion (independent start).
+          q_iter = ZERO
+          do kk = 1, ncs_cur
+            q_iter = q_iter + CS_cur(:, kk)
+          end do
+          q_iter = q_iter / max(sqrt(dot_product(q_iter, q_iter)), 1.0E-30_RK)
+          if (q_iter(1) < ZERO) q_iter = -q_iter
+          do iter = 1, 4
+            call bb_block_cij_at_q(q(q(pq)), W(q(pw)), q_iter, Cij_iter)
+            Cij_iter = -Cij_iter
+            call bb_block_xL_root(nmol, Cij_iter, xL_iter, perm_iter)
+            call bb_block_unconstrained_eval_q(q(q(pq)), W(q(pw)), nmol, perm_iter, neg_lmax_iter, q_iter)
+            if (neg_lmax_iter < W(bb_list_INDEX_TO_UPPERBOUND)) then
+              W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_iter
+              perm_best(1:nmol) = perm_iter(1:nmol)
+              found_any = .true.
+              do j = 1, nmol
+                if (perm_iter(j) >= 1 .and. perm_iter(j) <= nmol) then
+                  s(bb_list_INDEX_TO_BESTSTATE + perm_iter(j) - 1) = j
+                end if
+              end do
+            end if
+          end do
+          ! Phase C: constrained sigma BB — provably exact within this leaf's CS region.
+          ! Uses Fa_cs (pre-computed F^a for this leaf) for Hungarian pruning bounds.
+          block
+            real(RK) :: neg_cu_leaf
+            integer(IK) :: perm_cu(SO3BB_MAX_NMOL)
+            call bb_block_leaf_sigma_bb_cs(q(q(pq)), W(q(pw)), nmol, ncs_cur, &
+           &                               CS_cur(:, 1:ncs_cur), Fa_cs, neg_cu_leaf, perm_cu)
+            if (neg_cu_leaf < RHUGE) then
+              call bb_block_unconstrained_eval(q(q(pq)), W(q(pw)), nmol, perm_cu, neg_lmax_iter)
+              if (neg_lmax_iter < W(bb_list_INDEX_TO_UPPERBOUND)) then
+                W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_iter
+                perm_best(1:nmol) = perm_cu(1:nmol)
+                found_any = .true.
+                do j = 1, nmol
+                  if (perm_cu(j) >= 1 .and. perm_cu(j) <= nmol) then
+                    s(bb_list_INDEX_TO_BESTSTATE + perm_cu(j) - 1) = j
+                  end if
+                end do
+              end if
+            end if
+          end block
         else
-          ! Internal node: split (push right child first for DFS left-first order)
-          if (sp + 2 <= MAX_SO3_DEPTH) then
-            sp = sp + 1; stk_d(sp) = d_cur + 1; stk_k(sp) = 2 * k_cur + 1
-            sp = sp + 1; stk_d(sp) = d_cur + 1; stk_k(sp) = 2 * k_cur
+          if (sp + 2 <= STK_SIZE) then
+            call so3_next_axis(d_cur, oct_cur, axis)
+            ! Right child: -(axis) >= 0 (pushed first → processed last)
+            sp = sp + 1
+            stk_depth(sp)              = d_cur + 1
+            stk_ncs(sp)                = ncs_cur + 1
+            stk_CS(:, 1:ncs_cur, sp)   = CS_cur(:, 1:ncs_cur)
+            stk_CS(:, ncs_cur + 1, sp) = -axis
+            oct_child = oct_cur
+            if (d_cur < 3) oct_child(d_cur + 1) = -1_IK
+            stk_oct(:, sp) = oct_child
+            ! Left child: +(axis) >= 0 (pushed last → processed first)
+            sp = sp + 1
+            stk_depth(sp)              = d_cur + 1
+            stk_ncs(sp)                = ncs_cur + 1
+            stk_CS(:, 1:ncs_cur, sp)   = CS_cur(:, 1:ncs_cur)
+            stk_CS(:, ncs_cur + 1, sp) = axis
+            oct_child = oct_cur
+            if (d_cur < 3) oct_child(d_cur + 1) = +1_IK
+            stk_oct(:, sp) = oct_child
           end if
         end if
       end do
-      ! Report SO3 node count as n_eval for scaling analysis
+      if (found_any) then
+        block
+          real(RK) :: neg_lmax_final
+          call bb_block_unconstrained_eval(q(q(pq)), W(q(pw)), nmol, perm_best, neg_lmax_final)
+          if (neg_lmax_final < W(bb_list_INDEX_TO_UPPERBOUND)) then
+            W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_final
+          end if
+        end block
+      end if
       W(bb_list_INDEX_TO_N_EVAL) = real(max(1_IK, n_so3), RK)
     end associate
   end subroutine bb_list_run_so3bb
@@ -684,6 +783,39 @@ contains
     integer(IK)             :: res
     res = header_size + 1
   end function q_pointer
+!
+!| Splitting half-space axis for SO3 adaptive binary tree at given depth and octant signs.
+!  depth 0: e2 = (0,1,0,0), depth 1: e3, depth 2: e4.
+!  depth >= 3: octant-adaptive diagonal, 6-cycle:
+!    sd=0: (0, ε2, -ε3, 0)         sd=3: (0, ε2,  ε3, -ε4)
+!    sd=1: (0, ε2,  0, -ε4)        sd=4: (0, ε2, -ε3,  ε4)
+!    sd=2: (0,  0, ε3, -ε4)        sd=5: (0,-ε2,  ε3,  ε4)
+!  oct(1..3) = signs of q2, q3, q4 (set at depths 0, 1, 2 respectively; ±1 at depth >= 3).
+  pure subroutine so3_next_axis(depth, oct, axis)
+    integer(IK), intent(in) :: depth, oct(3)
+    real(RK), intent(out)   :: axis(4)
+    integer(IK)             :: sd
+    axis = ZERO
+    if (depth < 3) then
+      axis(depth + 2) = ONE
+    else
+      sd = mod(depth - 3_IK, 6_IK)
+      select case (sd)
+      case (0)
+        axis(2) =  real(oct(1), RK);  axis(3) = -real(oct(2), RK)
+      case (1)
+        axis(2) =  real(oct(1), RK);  axis(4) = -real(oct(3), RK)
+      case (2)
+        axis(3) =  real(oct(2), RK);  axis(4) = -real(oct(3), RK)
+      case (3)
+        axis(2) =  real(oct(1), RK);  axis(3) =  real(oct(2), RK);  axis(4) = -real(oct(3), RK)
+      case (4)
+        axis(2) =  real(oct(1), RK);  axis(3) = -real(oct(2), RK);  axis(4) =  real(oct(3), RK)
+      case (5)
+        axis(2) = -real(oct(1), RK);  axis(3) =  real(oct(2), RK);  axis(4) =  real(oct(3), RK)
+      end select
+    end if
+  end subroutine so3_next_axis
 !
 end module mod_bb_list
 

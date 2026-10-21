@@ -55,12 +55,18 @@ module mod_bb_block
   public :: bb_block_collect_cands
   public :: bb_block_cand_xL
   public :: bb_block_fa_eval_region
+  public :: bb_block_fa_eval_cs
+  public :: bb_block_cij_at_q
+  public :: bb_block_unconstrained_eval_q
+  public :: bb_block_leaf_sigma_bb_cs
   public :: bb_block_get_act_flags
   public :: bb_block_set_act_flags
   public :: bb_block_activate_leaf
   public :: bb_block_nsym
   public :: bb_block_xL_root
   public :: bb_block_leaf_eval
+  public :: bb_block_leaf_sigma_bb
+  public :: bb_block_unconstrained_eval
   public :: SO3BB_MAX_NMOL
   public :: SO3BB_MAX_CAND
 !
@@ -666,22 +672,44 @@ contains
   end function bb_block_ub_adj
 !
 !| Decode leaf_id j (0-indexed, D_so3 bits) into half-space constraint matrix CS(4, D_so3+1).
-!  Column 1 is always q[1]>=0 (canonical quaternion representative, not a partition boundary).
-!  Columns 2..D_so3+1 partition within the canonical form using axes 2,3,4 cyclically.
-!  Because q and -q represent the same rotation, the canonical constraint is required so
-!  that try_q (which tries both signs) picks the unique canonical representative, making
-!  the partition constraints actually divide SO3 into distinct regions.
+!  Column 1: canonical q[1]>=0.  Columns 2..D_so3+1: partition half-spaces q^T dir_i >= 0.
+!  Direction table (18 base vectors in q-space, first component always 0):
+!    Levels 0-2:  axis-aligned (q2, q3, q4)           — 8 octant regions
+!    Levels 3-8:  face-diagonal (q2+q3, q2+q4, q3+q4, q2-q3, q2-q4, q3-q4) — 64 regions
+!    Levels 9-17: body-diagonal and further combinations — 512+ regions
+!  Each new level genuinely halves the existing SO3 regions; no redundancy up to level 17.
   pure subroutine so3_decode_constraints(D_so3, leaf_id, CS)
     integer(IK), intent(in) :: D_so3, leaf_id
     real(RK), intent(out)   :: CS(4, D_so3 + 1)
-    integer(IK)             :: i, axis
-    real(RK)                :: sgn
+    integer(IK) :: i
+    real(RK)    :: sgn
+    ! 18-entry direction table; dir(j,i) is the j-th quaternion component of direction i (0-based).
+    ! Only components 2,3,4 (Fortran indices) are non-zero — component 1 handled by canonical constraint.
+    real(RK), parameter :: DIRS(4, 0:17) = reshape([ &
+      ZERO,  ONE,  ZERO,  ZERO, &  ! 0: q2
+      ZERO,  ZERO,  ONE,  ZERO, &  ! 1: q3
+      ZERO,  ZERO,  ZERO,  ONE, &  ! 2: q4
+      ZERO,  ONE,  ONE,  ZERO, &   ! 3: q2+q3
+      ZERO,  ONE,  ZERO,  ONE, &   ! 4: q2+q4
+      ZERO,  ZERO,  ONE,  ONE, &   ! 5: q3+q4
+      ZERO,  ONE, -ONE,  ZERO, &   ! 6: q2-q3
+      ZERO,  ONE,  ZERO, -ONE, &   ! 7: q2-q4
+      ZERO,  ZERO,  ONE, -ONE, &   ! 8: q3-q4
+      ZERO,  ONE,  ONE,  ONE, &    ! 9: q2+q3+q4
+      ZERO,  ONE,  ONE, -ONE, &    ! 10: q2+q3-q4
+      ZERO,  ONE, -ONE,  ONE, &    ! 11: q2-q3+q4
+      ZERO, -ONE,  ONE,  ONE, &    ! 12: -q2+q3+q4
+      ZERO,  2.0_RK,  ONE,  ZERO, &   ! 13: 2q2+q3
+      ZERO,  2.0_RK,  ZERO,  ONE, &   ! 14: 2q2+q4
+      ZERO,  ONE,  2.0_RK,  ZERO, &   ! 15: q2+2q3
+      ZERO,  ZERO,  2.0_RK,  ONE, &   ! 16: 2q3+q4
+      ZERO,  ONE,  ZERO,  2.0_RK  &   ! 17: q2+2q4
+    ], [4, 18])
     CS = ZERO
-    CS(1, 1) = ONE                        ! canonical: q[1] >= 0
-    do i = 0, min(D_so3, 3_IK) - 1
-      axis = mod(i, 3) + 2               ! axes 2,3,4 (only 3 usable; d>3 is redundant)
-      sgn  = ONE - 2.0_RK * real(iand(ishft(leaf_id, -i), 1_IK), RK)
-      CS(axis, i + 2) = sgn
+    CS(1, 1) = ONE   ! canonical: q[1] >= 0
+    do i = 0, D_so3 - 1
+      sgn = ONE - 2.0_RK * real(iand(ishft(leaf_id, -i), 1_IK), RK)
+      CS(:, i + 2) = sgn * DIRS(:, mod(i, 18_IK))
     end do
   end subroutine so3_decode_constraints
 !
@@ -980,6 +1008,206 @@ contains
     end associate
   end subroutine bb_block_fa_eval_region
 !
+!| Compute raw F^a for a given CS (constraint matrix) directly, into Fa_out.
+!  CS(4, ncs): ncs half-space constraints.  Fa_out(i,j) = -max_s CU(K_{i,j,s}, CS).
+  pure subroutine bb_block_fa_eval_cs(q, W, ncs, CS, Fa_out)
+    integer(IK), intent(in)  :: q(*), ncs
+    real(RK), intent(in)     :: W(*), CS(4, ncs)
+    real(RK), intent(out)    :: Fa_out(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    integer(IK)              :: nmol, nsym, i, j, s, k_base, cb_q, cl_q, I_mol, J_pos
+    real(RK)                 :: Kij(4, 4), lij(4), Vij(4, 4), Cij(D, D)
+    real(RK)                 :: ub_s, ub_max
+    associate ( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nmol   = mol_block_nmol(q(qmol))
+      nsym   = mol_block_nsym(q(qmol))
+      cb_q   = c_matrix_blocksize(q(qcov))
+      cl_q   = cb_q * nmol
+      do J_pos = 1, nmol
+        do I_mol = 1, nmol
+          ub_max = -RHUGE
+          do s = 1, nsym
+            k_base = cl_q * (J_pos - 1) + cb_q * (I_mol - 1) + DD * (s - 1) + 2
+            call copy(DD, W(xcov + k_base - 1), Cij(1, 1))
+            call build_K(Cij, Kij)
+            call eigh4(Kij, lij, Vij)
+            call constrained_upper(Kij, lij, Vij, CS, ncs, SO3_TOL, ub_s)
+            if (ub_s > ub_max) ub_max = ub_s
+          end do
+          Fa_out(I_mol, J_pos) = -ub_max
+        end do
+      end do
+    end associate
+  end subroutine bb_block_fa_eval_cs
+!
+!| C_{ij} = max_s Tr(R q_rot K_{i,j,s}) — direct quadratic form at a specific quaternion.
+!  No eigendecomposition; ~100× cheaper than bb_block_fa_eval_cs.
+!  Use at SO3-BB leaves so all pairs share the same R (eliminates Weyl gap in assignment).
+  pure subroutine bb_block_cij_at_q(q, W, q_rot, Cij_out)
+    integer(IK), intent(in) :: q(*)
+    real(RK), intent(in)    :: W(*), q_rot(4)
+    real(RK), intent(out)   :: Cij_out(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    integer(IK) :: nmol, nsym, s, k_base, cb_q, cl_q, I_mol, J_pos
+    real(RK)    :: Kij(4, 4), Cij_mat(D, D), val, val_max
+    associate ( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nmol = mol_block_nmol(q(qmol))
+      nsym = mol_block_nsym(q(qmol))
+      cb_q = c_matrix_blocksize(q(qcov))
+      cl_q = cb_q * nmol
+      do J_pos = 1, nmol
+        do I_mol = 1, nmol
+          val_max = -RHUGE
+          do s = 1, nsym
+            k_base = cl_q * (J_pos - 1) + cb_q * (I_mol - 1) + DD * (s - 1) + 2
+            call copy(DD, W(xcov + k_base - 1), Cij_mat(1, 1))
+            call build_K(Cij_mat, Kij)
+            val = dot_product(q_rot, matmul(Kij, q_rot))
+            if (val > val_max) val_max = val
+          end do
+          Cij_out(I_mol, J_pos) = val_max
+        end do
+      end do
+    end associate
+  end subroutine bb_block_cij_at_q
+!
+!| Mini sigma B&B at an SO3 leaf with explicit CS matrix (ncs half-space constraints).
+!  Finds sigma* = argmax_sigma CU(K(sigma), CS) and returns its -CU value.
+!  Fa_cs(i,j) = -max_s CU(K_{i,j,s}, CS): pre-computed individual-pair bounds for pruning.
+!  Returns: neg_cu_out = -CU(K(sigma*), CS), perm_out = sigma*.
+  pure subroutine bb_block_leaf_sigma_bb_cs(q, W, nmol, ncs, CS, Fa_cs, neg_cu_out, perm_out)
+    integer(IK), intent(in)  :: q(*), nmol, ncs
+    real(RK), intent(in)     :: W(*), CS(4, ncs), Fa_cs(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    real(RK), intent(out)    :: neg_cu_out
+    integer(IK), intent(out) :: perm_out(SO3BB_MAX_NMOL)
+    integer(IK), parameter   :: MXSTK = 2 * SO3BB_MAX_NMOL + 4
+    integer(IK) :: stk_l(MXSTK), stk_j(MXSTK), sp
+    integer(IK) :: l, j, m, s_var, nsym, best_s
+    integer(IK) :: perm(SO3BB_MAX_NMOL)
+    logical     :: used_pos(SO3BB_MAX_NMOL)
+    real(RK)    :: G_stk(0:SO3BB_MAX_NMOL), Cmat_stk(DD, 0:SO3BB_MAX_NMOL)
+    real(RK)    :: fa_stk(0:SO3BB_MAX_NMOL)
+    real(RK)    :: G_tmp, Cmat_tmp(DD), ub_s, ub_best, cu_val, lb
+    real(RK)    :: Kmat(4, 4), lam(4), Vmat(4, 4)
+    associate( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nsym = mol_block_nsym(q(qmol))
+      neg_cu_out = RHUGE
+      perm_out(1:nmol) = 0
+      G_stk(0) = ZERO; Cmat_stk(:, 0) = ZERO; fa_stk(0) = ZERO
+      perm(1:nmol) = 0; used_pos(1:nmol) = .false.
+      sp = 1; stk_l(1) = 1; stk_j(1) = 1
+      do while (sp > 0)
+        l = stk_l(sp); j = stk_j(sp); sp = sp - 1
+        if (perm(l) /= 0) then
+          used_pos(perm(l)) = .false.; perm(l) = 0
+        end if
+        do while (j <= nmol .and. used_pos(j)); j = j + 1; end do
+        if (j > nmol) cycle
+        perm(l) = j; used_pos(j) = .true.
+        if (sp < MXSTK) then; sp = sp + 1; stk_l(sp) = l; stk_j(sp) = j + 1; end if
+        G_stk(l) = G_stk(l - 1); Cmat_stk(:, l) = Cmat_stk(:, l - 1)
+        best_s = 1
+        if (nsym > 1) then
+          ub_best = -RHUGE
+          do s_var = 1, nsym
+            G_tmp = ZERO; Cmat_tmp = ZERO
+            call c_matrix_add(q(qcov), j, l, s_var, W(xcov), G_tmp, Cmat_tmp)
+            call build_K(reshape(Cmat_tmp, [D, D]), Kmat)
+            call eigh4(Kmat, lam, Vmat)
+            call constrained_upper(Kmat, lam, Vmat, CS, ncs, SO3_TOL, ub_s)
+            if (ub_s > ub_best) then; ub_best = ub_s; best_s = s_var; end if
+          end do
+        end if
+        call c_matrix_add(q(qcov), j, l, best_s, W(xcov), G_stk(l), Cmat_stk(:, l))
+        fa_stk(l) = fa_stk(l - 1) + Fa_cs(l, j)
+        m = nmol - l
+        if (m > 0) then
+          block
+            real(RK)    :: Fa_sub(max(1, m), max(1, m)), Wh(max(6, 2 * m + 6))
+            integer(IK) :: ia, ib, av(SO3BB_MAX_NMOL), nv
+            nv = 0
+            do ib = 1, nmol
+              if (.not. used_pos(ib)) then; nv = nv + 1; av(nv) = ib; end if
+            end do
+            do ib = 1, m
+              do ia = 1, m; Fa_sub(ia, ib) = Fa_cs(l + ia, av(ib)); end do
+            end do
+            call Hungarian(m, m, Fa_sub(1, 1), Wh(1))
+            lb = fa_stk(l) + Wh(1)
+          end block
+        else
+          lb = fa_stk(l)
+        end if
+        if (.false.) then  ! DEBUG: brute-force — disable Phase C pruning
+          used_pos(j) = .false.; perm(l) = 0; cycle
+        end if
+        if (l == nmol) then
+          call build_K(reshape(Cmat_stk(:, l), [D, D]), Kmat)
+          call eigh4(Kmat, lam, Vmat)
+          call constrained_upper(Kmat, lam, Vmat, CS, ncs, SO3_TOL, cu_val)
+          if (-cu_val < neg_cu_out) then
+            neg_cu_out = -cu_val; perm_out(1:nmol) = perm(1:nmol)
+          end if
+        else
+          if (sp < MXSTK) then; sp = sp + 1; stk_l(sp) = l + 1; stk_j(sp) = 1; end if
+        end if
+      end do
+    end associate
+  end subroutine bb_block_leaf_sigma_bb_cs
+!
+!| Like bb_block_unconstrained_eval but also returns the optimal unit quaternion q_opt.
+  pure subroutine bb_block_unconstrained_eval_q(q, W, nmol, perm, neg_lmax_out, q_opt)
+    integer(IK), intent(in)  :: q(*), nmol
+    real(RK), intent(in)     :: W(*)
+    integer(IK), intent(in)  :: perm(SO3BB_MAX_NMOL)
+    real(RK), intent(out)    :: neg_lmax_out, q_opt(4)
+    integer(IK)              :: i_mol, j_pos, s_var, nsym, best_s
+    real(RK)                 :: G_leaf, Cmat_leaf(DD), G_tmp, Cmat_tmp(DD)
+    real(RK)                 :: Kmat(4, 4), lam(4), Vmat(4, 4)
+    associate( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nsym = mol_block_nsym(q(qmol))
+      G_leaf = ZERO; Cmat_leaf = ZERO
+      do i_mol = 1, nmol
+        j_pos = perm(i_mol)
+        if (j_pos < 1 .or. j_pos > nmol) cycle
+        best_s = 1
+        if (nsym > 1) then
+          block
+            real(RK) :: lam_best
+            lam_best = -RHUGE
+            do s_var = 1, nsym
+              G_tmp = ZERO; Cmat_tmp = ZERO
+              call c_matrix_add(q(qcov), j_pos, i_mol, s_var, W(xcov), G_tmp, Cmat_tmp)
+              call build_K(reshape(Cmat_tmp, [D, D]), Kmat)
+              call eigh4(Kmat, lam, Vmat)
+              if (lam(4) > lam_best) then; lam_best = lam(4); best_s = s_var; end if
+            end do
+          end block
+        end if
+        call c_matrix_add(q(qcov), j_pos, i_mol, best_s, W(xcov), G_leaf, Cmat_leaf)
+      end do
+      call build_K(reshape(Cmat_leaf, [D, D]), Kmat)
+      call eigh4(Kmat, lam, Vmat)
+      neg_lmax_out = -lam(4)
+      q_opt = Vmat(:, 4)
+      if (q_opt(1) < ZERO) q_opt = -q_opt
+    end associate
+  end subroutine bb_block_unconstrained_eval_q
+!
 !| Copy activity flags into flags(0:n_leaf-1) for saving.
   pure subroutine bb_block_get_act_flags(q, W, n_leaf, flags)
     integer(IK), intent(in)  :: q(*), n_leaf
@@ -1177,6 +1405,25 @@ contains
           end if
         end do
       end do
+      ! Fallback: degenerate reduced-cost ties can leave some rows unassigned.
+      ! Complete the permutation by assigning remaining unclaimed columns to
+      ! unassigned rows (arbitrary choice — avoids partial-C-matrix λmax bug).
+      block
+        integer(IK) :: j_free
+        j_free = 1
+        do i = 1, nmol
+          if (perm_out(i) == 0) then
+            do while (j_free <= nmol)
+              if (.not. col_used(j_free)) exit
+              j_free = j_free + 1
+            end do
+            if (j_free <= nmol) then
+              perm_out(i) = j_free
+              col_used(j_free) = .true.
+            end if
+          end if
+        end do
+      end block
     end block
   end subroutine bb_block_xL_root
 !
@@ -1224,5 +1471,160 @@ contains
       neg_ub_out = -ub_leaf
     end associate
   end subroutine bb_block_leaf_eval
+!
+!| Mini sigma B&B at a single SO3 leaf: find sigma* = argmax_sigma constrained_upper(K(sigma), CS_{d,k}).
+!  Uses Fa_dk (raw, non-Hungarian-reduced) for Hungarian lower bounds on partial assignments.
+!  Returns the best permutation perm_out (mol->pos) and its -constrained_upper value neg_cu_out.
+!  When D_CONV is large enough that R* lies interior to the leaf containing R*, constrained_upper = lambda_max exactly.
+  pure subroutine bb_block_leaf_sigma_bb(q, W, nmol, d_so3, k_so3, Fa_dk, neg_cu_out, perm_out)
+    integer(IK), intent(in)  :: q(*), nmol, d_so3, k_so3
+    real(RK), intent(in)     :: W(*), Fa_dk(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    real(RK), intent(out)    :: neg_cu_out
+    integer(IK), intent(out) :: perm_out(SO3BB_MAX_NMOL)
+    integer(IK), parameter   :: MXSTK = 2 * SO3BB_MAX_NMOL + 4
+    integer(IK) :: stk_l(MXSTK), stk_j(MXSTK), sp
+    integer(IK) :: l, j, m, s_var, nsym, best_s
+    integer(IK) :: perm(SO3BB_MAX_NMOL)
+    logical     :: used_pos(SO3BB_MAX_NMOL)
+    real(RK)    :: G_stk(0:SO3BB_MAX_NMOL), Cmat_stk(DD, 0:SO3BB_MAX_NMOL)
+    real(RK)    :: fa_stk(0:SO3BB_MAX_NMOL)
+    real(RK)    :: G_tmp, Cmat_tmp(DD), ub_s, ub_best, cu_val, lb
+    real(RK)    :: Kmat(4, 4), lam(4), Vmat(4, 4)
+    real(RK)    :: CS(4, max(1, d_so3 + 1))
+    associate( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nsym = mol_block_nsym(q(qmol))
+      call so3_decode_constraints(d_so3, k_so3, CS)
+      neg_cu_out = RHUGE
+      perm_out(1:nmol) = 0
+      G_stk(0) = ZERO; Cmat_stk(:, 0) = ZERO; fa_stk(0) = ZERO
+      perm(1:nmol) = 0; used_pos(1:nmol) = .false.
+      ! Push root: level 1, try position 1 first
+      sp = 1; stk_l(1) = 1; stk_j(1) = 1
+      do while (sp > 0)
+        l = stk_l(sp); j = stk_j(sp); sp = sp - 1
+        ! Clear previous assignment at level l
+        if (perm(l) /= 0) then
+          used_pos(perm(l)) = .false.
+          perm(l) = 0
+        end if
+        ! Advance j to next unused position
+        do while (j <= nmol .and. used_pos(j))
+          j = j + 1
+        end do
+        if (j > nmol) cycle  ! no positions left at this level — backtrack
+        ! Assign molecule l to position j
+        perm(l) = j; used_pos(j) = .true.
+        ! Push continuation (try j+1 at same level on return)
+        if (sp < MXSTK) then
+          sp = sp + 1; stk_l(sp) = l; stk_j(sp) = j + 1
+        end if
+        ! Accumulate prefix K for level l: choose symmetry maximising constrained_upper(K_{l,j,s}, CS)
+        G_stk(l) = G_stk(l - 1); Cmat_stk(:, l) = Cmat_stk(:, l - 1)
+        best_s = 1
+        if (nsym > 1) then
+          ub_best = -RHUGE
+          do s_var = 1, nsym
+            G_tmp = ZERO; Cmat_tmp = ZERO
+            call c_matrix_add(q(qcov), j, l, s_var, W(xcov), G_tmp, Cmat_tmp)
+            call build_K(reshape(Cmat_tmp, [D, D]), Kmat)
+            call eigh4(Kmat, lam, Vmat)
+            call constrained_upper(Kmat, lam, Vmat, CS, d_so3 + 1, SO3_TOL, ub_s)
+            if (ub_s > ub_best) then; ub_best = ub_s; best_s = s_var; end if
+          end do
+        end if
+        call c_matrix_add(q(qcov), j, l, best_s, W(xcov), G_stk(l), Cmat_stk(:, l))
+        fa_stk(l) = fa_stk(l - 1) + Fa_dk(l, j)
+        ! Lower bound: prefix Fa cost + Hungarian on remaining sub-matrix
+        m = nmol - l
+        if (m > 0) then
+          block
+            real(RK)    :: Fa_sub(max(1, m), max(1, m)), Wh(max(6, 2 * m + 6))
+            integer(IK) :: ia, ib, av(SO3BB_MAX_NMOL), nv
+            nv = 0
+            do ib = 1, nmol
+              if (.not. used_pos(ib)) then; nv = nv + 1; av(nv) = ib; end if
+            end do
+            do ib = 1, m
+              do ia = 1, m
+                Fa_sub(ia, ib) = Fa_dk(l + ia, av(ib))
+              end do
+            end do
+            call Hungarian(m, m, Fa_sub(1, 1), Wh(1))
+            lb = fa_stk(l) + Wh(1)
+          end block
+        else
+          lb = fa_stk(l)
+        end if
+        ! Prune if lower bound cannot improve current best
+        if (lb >= neg_cu_out) then
+          used_pos(j) = .false.; perm(l) = 0
+          sp = sp - 1  ! remove continuation pushed above
+          cycle
+        end if
+        if (l == nmol) then
+          ! Complete assignment: evaluate constrained_upper(K_combined, CS)
+          call build_K(reshape(Cmat_stk(:, l), [D, D]), Kmat)
+          call eigh4(Kmat, lam, Vmat)
+          call constrained_upper(Kmat, lam, Vmat, CS, d_so3 + 1, SO3_TOL, cu_val)
+          if (-cu_val < neg_cu_out) then
+            neg_cu_out = -cu_val
+            perm_out(1:nmol) = perm(1:nmol)
+          end if
+          ! Continuation on stack will try j+1 at this level
+        else
+          ! Descend to level l+1
+          if (sp < MXSTK) then
+            sp = sp + 1; stk_l(sp) = l + 1; stk_j(sp) = 1
+          end if
+        end if
+      end do
+    end associate
+  end subroutine bb_block_leaf_sigma_bb
+!
+!| Compute unconstrained -lambda_max(K_combined(perm)) for exact RMSD verification.
+!  perm(i_mol) = j_pos (molecule -> position mapping).
+  pure subroutine bb_block_unconstrained_eval(q, W, nmol, perm, neg_lmax_out)
+    integer(IK), intent(in)  :: q(*), nmol
+    real(RK), intent(in)     :: W(*)
+    integer(IK), intent(in)  :: perm(SO3BB_MAX_NMOL)
+    real(RK), intent(out)    :: neg_lmax_out
+    integer(IK)              :: i_mol, j_pos, s_var, nsym, best_s
+    real(RK)                 :: G_leaf, Cmat_leaf(DD), G_tmp, Cmat_tmp(DD)
+    real(RK)                 :: Kmat(4, 4), lam(4), Vmat(4, 4)
+    associate( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nsym = mol_block_nsym(q(qmol))
+      G_leaf = ZERO; Cmat_leaf = ZERO
+      do i_mol = 1, nmol
+        j_pos = perm(i_mol)
+        if (j_pos < 1 .or. j_pos > nmol) cycle
+        best_s = 1
+        if (nsym > 1) then
+          block
+            real(RK) :: lam_best
+            lam_best = -RHUGE
+            do s_var = 1, nsym
+              G_tmp = ZERO; Cmat_tmp = ZERO
+              call c_matrix_add(q(qcov), j_pos, i_mol, s_var, W(xcov), G_tmp, Cmat_tmp)
+              call build_K(reshape(Cmat_tmp, [D, D]), Kmat)
+              call eigh4(Kmat, lam, Vmat)
+              if (lam(4) > lam_best) then; lam_best = lam(4); best_s = s_var; end if
+            end do
+          end block
+        end if
+        call c_matrix_add(q(qcov), j_pos, i_mol, best_s, W(xcov), G_leaf, Cmat_leaf)
+      end do
+      call build_K(reshape(Cmat_leaf, [D, D]), Kmat)
+      call eigh4(Kmat, lam, Vmat)
+      neg_lmax_out = -lam(4)
+    end associate
+  end subroutine bb_block_unconstrained_eval
 !
 end module mod_bb_block
