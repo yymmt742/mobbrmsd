@@ -67,6 +67,7 @@ module mod_bb_block
   public :: bb_block_leaf_eval
   public :: bb_block_leaf_sigma_bb
   public :: bb_block_unconstrained_eval
+  public :: bb_block_fa_eval_unconstrained
   public :: bb_block_cmat_add_perm
   public :: bb_block_eval_cmat
   public :: SO3BB_MAX_NMOL
@@ -1630,6 +1631,41 @@ contains
       neg_lmax_out = -lam(4)
     end associate
   end subroutine bb_block_unconstrained_eval
+!
+!| Unconstrained F^a: Fa_out(i,j) = -max_s λ_max(K_{i,j,s}). No CS constraint needed.
+!  Same inner loop as bb_block_fa_eval_cs but skips constrained_upper (cheap, ~100x faster).
+  pure subroutine bb_block_fa_eval_unconstrained(q, W, Fa_out)
+    integer(IK), intent(in) :: q(*)
+    real(RK), intent(in)    :: W(*)
+    real(RK), intent(out)   :: Fa_out(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    integer(IK) :: nmol, nsym, s, k_base, cb_q, cl_q, I_mol, J_pos
+    real(RK)    :: Kij(4, 4), lij(4), Vij(4, 4), Cij(D, D)
+    real(RK)    :: ub_s, ub_max
+    associate ( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nmol   = mol_block_nmol(q(qmol))
+      nsym   = mol_block_nsym(q(qmol))
+      cb_q   = c_matrix_blocksize(q(qcov))
+      cl_q   = cb_q * nmol
+      do J_pos = 1, nmol
+        do I_mol = 1, nmol
+          ub_max = -RHUGE
+          do s = 1, nsym
+            k_base = cl_q * (J_pos - 1) + cb_q * (I_mol - 1) + DD * (s - 1) + 2
+            call copy(DD, W(xcov + k_base - 1), Cij(1, 1))
+            call build_K(Cij, Kij)
+            call eigh4(Kij, lij, Vij)
+            ub_s = lij(4)
+            if (ub_s > ub_max) ub_max = ub_s
+          end do
+          Fa_out(I_mol, J_pos) = -ub_max
+        end do
+      end do
+    end associate
+  end subroutine bb_block_fa_eval_unconstrained
 !
 !| Accumulate covariance-matrix contribution from one block's permutation.
 !  G_inout and Cmat_inout must be initialized to zero before the first call across blocks.

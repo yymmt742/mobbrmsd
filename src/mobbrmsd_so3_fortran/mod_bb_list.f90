@@ -603,6 +603,9 @@ contains
     integer(IK) :: perm_iters(SO3BB_MAX_NMOL, SO3BB_MAX_NBLOCK)
     real(RK)    :: Fa_all(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL, SO3BB_MAX_NBLOCK)
     real(RK)    :: Cij_scratch(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    ! Unconstrained F^a (precomputed once; node-independent cheap lower bound)
+    real(RK)    :: Fa_uncstr(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL, SO3BB_MAX_NBLOCK)
+    real(RK)    :: xL_uncstr, xL_uncstr_ib
     ! Combined eval buffers
     real(RK)    :: Cmat_comb(DD), G_comb
     real(RK)    :: xL, xL_ib, q_iter(4), neg_lmax_iter
@@ -625,6 +628,16 @@ contains
        &                 difflim=difflim, maxeval=maxeval)
         return
       end if
+      ! Pre-compute unconstrained Fa once (no CS, node-independent cheap lower bound).
+      ! xL_uncstr = Σ_k Hungarian(-λ_max(K_k)): global early-termination threshold.
+      xL_uncstr = ZERO
+      do ib = 0, n_block - 1
+        call bb_block_fa_eval_unconstrained(q(q(pq + ib)), W(q(pw + ib)), &
+       &                                     Fa_uncstr(:, :, ib + 1))
+        call bb_block_xL_root(nmols(ib + 1), Fa_uncstr(:, :, ib + 1), &
+       &                       xL_uncstr_ib, perm_stars(:, ib + 1))
+        xL_uncstr = xL_uncstr + xL_uncstr_ib
+      end do
       found_any = .false.
       perm_bests = 0
       n_so3 = 0_IK
@@ -641,8 +654,11 @@ contains
         CS_cur(:, 1:ncs_cur) = stk_CS(:, 1:ncs_cur, sp)
         oct_cur              = stk_oct(:, sp)
         sp = sp - 1
-        ! Compute F^a and Hungarian lower bound for each block; sum xL_k across blocks.
-        ! Σ_k xL_k is a valid (though conservative) lower bound on -λ_max of the combined K.
+        n_so3 = n_so3 + 1
+        ! Tier 1 (cheap, node-independent): prune when global unconstrained lb >= UB.
+        ! xL_uncstr = Σ_k Hungarian(-λ_max) is constant; serves as early-termination trigger.
+        if (xL_uncstr >= W(bb_list_INDEX_TO_UPPERBOUND)) cycle
+        ! Tier 2 (full CU): compute Fa_cs with constrained_upper (fast when v_max in CS).
         xL = ZERO
         do ib = 0, n_block - 1
           call bb_block_fa_eval_cs(q(q(pq + ib)), W(q(pw + ib)), ncs_cur, &
@@ -651,7 +667,6 @@ contains
          &                       perm_stars(:, ib + 1))
           xL = xL + xL_ib
         end do
-        n_so3 = n_so3 + 1
         if (xL >= W(bb_list_INDEX_TO_UPPERBOUND)) cycle
         if (d_cur >= D_CONV) then
           ! -- Phase A: evaluate combined K(σ_H_1,...,σ_H_n) and get optimal q_H. --
@@ -732,11 +747,15 @@ contains
             end if
           end do
           ! -- Phase C: per-block constrained sigma B&B, then combined unconstrained eval. --
+          ! Skipped when UB − xL < 4·eps·|UB|: gap is below machine-precision and Phase C
+          ! cannot find a numerically significant improvement.
           ! For n_block>1, per-block Phase C is independent; post-C alternating refinement
           ! corrects cases where independent optima do not combine to the joint optimum.
-          block
+          phase_c: block
             real(RK)    :: neg_cu_k
             integer(IK) :: perm_cu_k(SO3BB_MAX_NMOL)
+            if (W(bb_list_INDEX_TO_UPPERBOUND) - xL < &
+           &    4.0_RK * epsilon(ONE) * abs(W(bb_list_INDEX_TO_UPPERBOUND))) exit phase_c
             Cmat_comb = ZERO; G_comb = ZERO
             do ib = 0, n_block - 1
               call bb_block_leaf_sigma_bb_cs(q(q(pq + ib)), W(q(pw + ib)), nmols(ib + 1), &
@@ -791,7 +810,7 @@ contains
                 end if
               end do
             end if
-          end block
+          end block phase_c
         else
           if (sp + 2 <= STK_SIZE) then
             call so3_next_axis(d_cur, oct_cur, axis)

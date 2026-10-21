@@ -802,6 +802,8 @@ contains
     end if
     ! The unconstrained stationary point is still a candidate.
     call try_q(V(:, 4), K, constraints, n_cs, tol, ub)
+    ! If the unconstrained optimum is feasible in CS, CU = λ_max: skip face/edge/vertex search.
+    if (ub >= lam(4) - tol) return
 
     ! On face j, q=U*y with U spanning c_j^perp.  Stationary points
     ! are the eigenvectors of U^T K U (embedded in a 4x4 matrix).
