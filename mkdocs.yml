@@ -81,6 +81,7 @@ nav:
   - Theory:
       - Overview: theory/index.md
       - mobbRMSD: theory/mobbrmsd.md
+      - SO3 Branch-and-Bound: theory/so3bb.md
 
   - Benchmark: benchmark/index.md
 
