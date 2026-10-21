@@ -1148,7 +1148,7 @@ contains
         else
           lb = fa_stk(l)
         end if
-        if (.false.) then  ! DEBUG: brute-force — disable Phase C pruning
+        if (lb >= neg_cu_out) then
           used_pos(j) = .false.; perm(l) = 0; cycle
         end if
         if (l == nmol) then
