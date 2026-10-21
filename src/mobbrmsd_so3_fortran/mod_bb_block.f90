@@ -67,11 +67,15 @@ module mod_bb_block
   public :: bb_block_leaf_eval
   public :: bb_block_leaf_sigma_bb
   public :: bb_block_unconstrained_eval
+  public :: bb_block_cmat_add_perm
+  public :: bb_block_eval_cmat
   public :: SO3BB_MAX_NMOL
+  public :: SO3BB_MAX_NBLOCK
   public :: SO3BB_MAX_CAND
 !
-  integer(IK), parameter :: SO3BB_MAX_NMOL = 20_IK
-  integer(IK), parameter :: SO3BB_MAX_CAND = SO3BB_MAX_NMOL * (SO3BB_MAX_NMOL - 1) / 2
+  integer(IK), parameter :: SO3BB_MAX_NMOL   = 20_IK
+  integer(IK), parameter :: SO3BB_MAX_NBLOCK = 16_IK
+  integer(IK), parameter :: SO3BB_MAX_CAND   = SO3BB_MAX_NMOL * (SO3BB_MAX_NMOL - 1) / 2
 !
   integer(IK), parameter :: mmap_L = 1
   integer(IK), parameter :: mmap_G = 2
@@ -1626,5 +1630,55 @@ contains
       neg_lmax_out = -lam(4)
     end associate
   end subroutine bb_block_unconstrained_eval
+!
+!| Accumulate covariance-matrix contribution from one block's permutation.
+!  G_inout and Cmat_inout must be initialized to zero before the first call across blocks.
+  pure subroutine bb_block_cmat_add_perm(q, W, nmol, perm, G_inout, Cmat_inout)
+    integer(IK), intent(in)    :: q(*), nmol
+    real(RK), intent(in)       :: W(*)
+    integer(IK), intent(in)    :: perm(SO3BB_MAX_NMOL)
+    real(RK), intent(inout)    :: G_inout, Cmat_inout(DD)
+    integer(IK) :: i_mol, j_pos, s_var, nsym, best_s
+    real(RK)    :: G_tmp, Cmat_tmp(DD)
+    real(RK)    :: Kmat(4, 4), lam(4), Vmat(4, 4)
+    associate( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nsym = mol_block_nsym(q(qmol))
+      do i_mol = 1, nmol
+        j_pos = perm(i_mol)
+        if (j_pos < 1 .or. j_pos > nmol) cycle
+        best_s = 1
+        if (nsym > 1) then
+          block
+            real(RK) :: lam_best
+            lam_best = -RHUGE
+            do s_var = 1, nsym
+              G_tmp = ZERO; Cmat_tmp = ZERO
+              call c_matrix_add(q(qcov), j_pos, i_mol, s_var, W(xcov), G_tmp, Cmat_tmp)
+              call build_K(reshape(Cmat_tmp, [D, D]), Kmat)
+              call eigh4(Kmat, lam, Vmat)
+              if (lam(4) > lam_best) then; lam_best = lam(4); best_s = s_var; end if
+            end do
+          end block
+        end if
+        call c_matrix_add(q(qcov), j_pos, i_mol, best_s, W(xcov), G_inout, Cmat_inout)
+      end do
+    end associate
+  end subroutine bb_block_cmat_add_perm
+!
+!| Compute -lambda_max and optimal quaternion from a pre-combined covariance-matrix vector.
+  pure subroutine bb_block_eval_cmat(Cmat, neg_lmax_out, q_opt)
+    real(RK), intent(in)  :: Cmat(DD)
+    real(RK), intent(out) :: neg_lmax_out, q_opt(4)
+    real(RK) :: Kmat(4, 4), lam(4), Vmat(4, 4)
+    call build_K(reshape(Cmat, [D, D]), Kmat)
+    call eigh4(Kmat, lam, Vmat)
+    neg_lmax_out = -lam(4)
+    q_opt = Vmat(:, 4)
+    if (q_opt(1) < ZERO) q_opt = -q_opt
+  end subroutine bb_block_eval_cmat
 !
 end module mod_bb_block

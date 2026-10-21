@@ -578,8 +578,8 @@ contains
 !    depth >= 3: split along octant-adaptive diagonals (6-cycle based on oct signs).
 !    Total: 2^D_CONV genuine SO3 regions (no integer overflow, no repeated axes).
 !    Each node: F^a from constrained_upper, Hungarian → xL; xL >= UB → prune.
-!    At leaf: σ_H evaluated in unconstrained space (same as Phase 1 UB).
-!  Single-block (n_block=1) only; falls back to standard sigma BB otherwise.
+!    At leaf: Phases A/B/C attempt to tighten the upper bound.
+!  Handles n_block species sharing the same rotation; falls back to sigma BB when n > SO3BB_MAX_NBLOCK.
   pure subroutine bb_list_run_so3bb(q, s, W, cutoff, ub_cutoff, difflim, maxeval)
     integer(IK), intent(in)           :: q(*)
     integer(IK), intent(inout)        :: s(*)
@@ -587,31 +587,38 @@ contains
     real(RK), intent(in), optional    :: cutoff, ub_cutoff, difflim
     integer(IK), intent(in), optional :: maxeval
     integer(IK), parameter :: D_CONV   = 9_IK
-    integer(IK), parameter :: MAX_NCS  = D_CONV + 2   ! canonical + D_CONV half-space constraints + spare
-    integer(IK), parameter :: STK_SIZE = D_CONV + 3   ! max DFS stack depth
-    ! DFS stack: each entry stores the full constraint set for a pending SO3 node.
+    integer(IK), parameter :: MAX_NCS  = D_CONV + 2
+    integer(IK), parameter :: STK_SIZE = D_CONV + 3
+    ! DFS stack
     real(RK)    :: stk_CS(4, MAX_NCS, STK_SIZE)
     integer(IK) :: stk_ncs(STK_SIZE), stk_depth(STK_SIZE), stk_oct(3, STK_SIZE)
     integer(IK) :: sp
-    integer(IK) :: pq, pw, nmol, j, n_so3, iter
+    integer(IK) :: pq, pw, n_block, ib, j, sb_off, n_so3, iter
     integer(IK) :: d_cur, ncs_cur, oct_cur(3), oct_child(3), kk
     real(RK)    :: CS_cur(4, MAX_NCS), axis(4)
-    integer(IK) :: perm_star(SO3BB_MAX_NMOL), perm_best(SO3BB_MAX_NMOL)
-    integer(IK) :: perm_iter(SO3BB_MAX_NMOL)
-    real(RK)    :: UB_adj, xL
-    real(RK)    :: Fa_cs(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
-    real(RK)    :: Cij_iter(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
-    real(RK)    :: q_iter(4), xL_iter, neg_lmax_iter
+    ! Per-block data (sized to maximums; only 1:n_block slices are used)
+    integer(IK) :: nmols(SO3BB_MAX_NBLOCK)
+    integer(IK) :: perm_stars(SO3BB_MAX_NMOL, SO3BB_MAX_NBLOCK)
+    integer(IK) :: perm_bests(SO3BB_MAX_NMOL, SO3BB_MAX_NBLOCK)
+    integer(IK) :: perm_iters(SO3BB_MAX_NMOL, SO3BB_MAX_NBLOCK)
+    real(RK)    :: Fa_all(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL, SO3BB_MAX_NBLOCK)
+    real(RK)    :: Cij_scratch(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    ! Combined eval buffers
+    real(RK)    :: Cmat_comb(DD), G_comb
+    real(RK)    :: xL, xL_ib, q_iter(4), neg_lmax_iter
     logical     :: found_any
     associate (n => q(bb_list_NUMBER_OF_SPEACIES))
-      if (n /= 1) then
+      if (n > SO3BB_MAX_NBLOCK) then
         call bb_list_run(q, s, W, cutoff=cutoff, ub_cutoff=ub_cutoff, &
        &                 difflim=difflim, maxeval=maxeval)
         return
       end if
-      pq   = q_pointer(q)
-      pw   = w_pointer(q)
-      nmol = bb_block_nmol(q(q(pq)))
+      pq      = q_pointer(q)
+      pw      = w_pointer(q)
+      n_block = n
+      do ib = 0, n_block - 1
+        nmols(ib + 1) = bb_block_nmol(q(q(pq + ib)))
+      end do
       call bb_list_run(q, s, W, maxeval=0_IK)
       if (bb_list_is_finished(q, s)) then
         call bb_list_run(q, s, W, cutoff=cutoff, ub_cutoff=ub_cutoff, &
@@ -619,7 +626,7 @@ contains
         return
       end if
       found_any = .false.
-      perm_best(1:nmol) = 0
+      perm_bests = 0
       n_so3 = 0_IK
       ! Push root: canonical q1 >= 0 only
       sp               = 1
@@ -629,49 +636,71 @@ contains
       stk_depth(sp)    = 0
       stk_oct(:, sp)   = 0
       do while (sp > 0)
-        d_cur                        = stk_depth(sp)
-        ncs_cur                      = stk_ncs(sp)
-        CS_cur(:, 1:ncs_cur)         = stk_CS(:, 1:ncs_cur, sp)
-        oct_cur                      = stk_oct(:, sp)
+        d_cur                = stk_depth(sp)
+        ncs_cur              = stk_ncs(sp)
+        CS_cur(:, 1:ncs_cur) = stk_CS(:, 1:ncs_cur, sp)
+        oct_cur              = stk_oct(:, sp)
         sp = sp - 1
-        call bb_block_fa_eval_cs(q(q(pq)), W(q(pw)), ncs_cur, CS_cur(:, 1:ncs_cur), Fa_cs)
-        call bb_block_xL_root(nmol, Fa_cs, xL, perm_star)
-        UB_adj = bb_block_ub_adj(W(bb_list_INDEX_TO_UPPERBOUND), W(q(pw)))
+        ! Compute F^a and Hungarian lower bound for each block; sum xL_k across blocks.
+        ! Σ_k xL_k is a valid (though conservative) lower bound on -λ_max of the combined K.
+        xL = ZERO
+        do ib = 0, n_block - 1
+          call bb_block_fa_eval_cs(q(q(pq + ib)), W(q(pw + ib)), ncs_cur, &
+         &                          CS_cur(:, 1:ncs_cur), Fa_all(:, :, ib + 1))
+          call bb_block_xL_root(nmols(ib + 1), Fa_all(:, :, ib + 1), xL_ib, &
+         &                       perm_stars(:, ib + 1))
+          xL = xL + xL_ib
+        end do
         n_so3 = n_so3 + 1
-        if (xL >= UB_adj) cycle
+        if (xL >= W(bb_list_INDEX_TO_UPPERBOUND)) cycle
         if (d_cur >= D_CONV) then
-          ! Phase A: evaluate σ_H (from F^a Hungarian) and get its optimal quaternion q_H.
-          call bb_block_unconstrained_eval_q(q(q(pq)), W(q(pw)), nmol, perm_star, neg_lmax_iter, q_iter)
+          ! -- Phase A: evaluate combined K(σ_H_1,...,σ_H_n) and get optimal q_H. --
+          Cmat_comb = ZERO; G_comb = ZERO
+          do ib = 0, n_block - 1
+            call bb_block_cmat_add_perm(q(q(pq + ib)), W(q(pw + ib)), nmols(ib + 1), &
+           &                             perm_stars(:, ib + 1), G_comb, Cmat_comb)
+          end do
+          call bb_block_eval_cmat(Cmat_comb, neg_lmax_iter, q_iter)
           if (neg_lmax_iter < W(bb_list_INDEX_TO_UPPERBOUND)) then
             W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_iter
-            perm_best(1:nmol) = perm_star(1:nmol)
+            perm_bests = perm_stars
             found_any = .true.
-            do j = 1, nmol
-              if (perm_star(j) >= 1 .and. perm_star(j) <= nmol) then
-                s(bb_list_INDEX_TO_BESTSTATE + perm_star(j) - 1) = j
-              end if
+            sb_off = bb_list_INDEX_TO_BESTSTATE
+            do ib = 0, n_block - 1
+              do j = 1, nmols(ib + 1)
+                if (perm_stars(j, ib + 1) >= 1 .and. perm_stars(j, ib + 1) <= nmols(ib + 1)) &
+                  s(sb_off + perm_stars(j, ib + 1) - 1) = j
+              end do
+              sb_off = sb_off + nmols(ib + 1)
             end do
           end if
-          ! Phase B1: alternating optimization from q_H (optimal for σ_H).
-          ! If σ_H = σ*, q_H = R* → each iteration stays at σ* (fast convergence).
-          perm_iter(1:nmol) = perm_star(1:nmol)
+          ! -- Phase B1: alternating optimization from q_H (4 iterations). --
+          perm_iters = perm_stars
           do iter = 1, 4
-            call bb_block_cij_at_q(q(q(pq)), W(q(pw)), q_iter, Cij_iter)
-            Cij_iter = -Cij_iter
-            call bb_block_xL_root(nmol, Cij_iter, xL_iter, perm_iter)
-            call bb_block_unconstrained_eval_q(q(q(pq)), W(q(pw)), nmol, perm_iter, neg_lmax_iter, q_iter)
+            Cmat_comb = ZERO; G_comb = ZERO
+            do ib = 0, n_block - 1
+              call bb_block_cij_at_q(q(q(pq + ib)), W(q(pw + ib)), q_iter, Cij_scratch)
+              Cij_scratch = -Cij_scratch
+              call bb_block_xL_root(nmols(ib + 1), Cij_scratch, xL_ib, perm_iters(:, ib + 1))
+              call bb_block_cmat_add_perm(q(q(pq + ib)), W(q(pw + ib)), nmols(ib + 1), &
+             &                             perm_iters(:, ib + 1), G_comb, Cmat_comb)
+            end do
+            call bb_block_eval_cmat(Cmat_comb, neg_lmax_iter, q_iter)
             if (neg_lmax_iter < W(bb_list_INDEX_TO_UPPERBOUND)) then
               W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_iter
-              perm_best(1:nmol) = perm_iter(1:nmol)
+              perm_bests = perm_iters
               found_any = .true.
-              do j = 1, nmol
-                if (perm_iter(j) >= 1 .and. perm_iter(j) <= nmol) then
-                  s(bb_list_INDEX_TO_BESTSTATE + perm_iter(j) - 1) = j
-                end if
+              sb_off = bb_list_INDEX_TO_BESTSTATE
+              do ib = 0, n_block - 1
+                do j = 1, nmols(ib + 1)
+                  if (perm_iters(j, ib + 1) >= 1 .and. perm_iters(j, ib + 1) <= nmols(ib + 1)) &
+                    s(sb_off + perm_iters(j, ib + 1) - 1) = j
+                end do
+                sb_off = sb_off + nmols(ib + 1)
               end do
             end if
           end do
-          ! Phase B2: alternating optimization from leaf-centroid quaternion (independent start).
+          ! -- Phase B2: alternating optimization from leaf-centroid quaternion (4 iterations). --
           q_iter = ZERO
           do kk = 1, ncs_cur
             q_iter = q_iter + CS_cur(:, kk)
@@ -679,40 +708,88 @@ contains
           q_iter = q_iter / max(sqrt(dot_product(q_iter, q_iter)), 1.0E-30_RK)
           if (q_iter(1) < ZERO) q_iter = -q_iter
           do iter = 1, 4
-            call bb_block_cij_at_q(q(q(pq)), W(q(pw)), q_iter, Cij_iter)
-            Cij_iter = -Cij_iter
-            call bb_block_xL_root(nmol, Cij_iter, xL_iter, perm_iter)
-            call bb_block_unconstrained_eval_q(q(q(pq)), W(q(pw)), nmol, perm_iter, neg_lmax_iter, q_iter)
+            Cmat_comb = ZERO; G_comb = ZERO
+            do ib = 0, n_block - 1
+              call bb_block_cij_at_q(q(q(pq + ib)), W(q(pw + ib)), q_iter, Cij_scratch)
+              Cij_scratch = -Cij_scratch
+              call bb_block_xL_root(nmols(ib + 1), Cij_scratch, xL_ib, perm_iters(:, ib + 1))
+              call bb_block_cmat_add_perm(q(q(pq + ib)), W(q(pw + ib)), nmols(ib + 1), &
+             &                             perm_iters(:, ib + 1), G_comb, Cmat_comb)
+            end do
+            call bb_block_eval_cmat(Cmat_comb, neg_lmax_iter, q_iter)
             if (neg_lmax_iter < W(bb_list_INDEX_TO_UPPERBOUND)) then
               W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_iter
-              perm_best(1:nmol) = perm_iter(1:nmol)
+              perm_bests = perm_iters
               found_any = .true.
-              do j = 1, nmol
-                if (perm_iter(j) >= 1 .and. perm_iter(j) <= nmol) then
-                  s(bb_list_INDEX_TO_BESTSTATE + perm_iter(j) - 1) = j
-                end if
+              sb_off = bb_list_INDEX_TO_BESTSTATE
+              do ib = 0, n_block - 1
+                do j = 1, nmols(ib + 1)
+                  if (perm_iters(j, ib + 1) >= 1 .and. perm_iters(j, ib + 1) <= nmols(ib + 1)) &
+                    s(sb_off + perm_iters(j, ib + 1) - 1) = j
+                end do
+                sb_off = sb_off + nmols(ib + 1)
               end do
             end if
           end do
-          ! Phase C: constrained sigma BB — provably exact within this leaf's CS region.
-          ! Uses Fa_cs (pre-computed F^a for this leaf) for Hungarian pruning bounds.
+          ! -- Phase C: per-block constrained sigma B&B, then combined unconstrained eval. --
+          ! For n_block>1, per-block Phase C is independent; post-C alternating refinement
+          ! corrects cases where independent optima do not combine to the joint optimum.
           block
-            real(RK) :: neg_cu_leaf
-            integer(IK) :: perm_cu(SO3BB_MAX_NMOL)
-            call bb_block_leaf_sigma_bb_cs(q(q(pq)), W(q(pw)), nmol, ncs_cur, &
-           &                               CS_cur(:, 1:ncs_cur), Fa_cs, neg_cu_leaf, perm_cu)
-            if (neg_cu_leaf < RHUGE) then
-              call bb_block_unconstrained_eval(q(q(pq)), W(q(pw)), nmol, perm_cu, neg_lmax_iter)
-              if (neg_lmax_iter < W(bb_list_INDEX_TO_UPPERBOUND)) then
-                W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_iter
-                perm_best(1:nmol) = perm_cu(1:nmol)
-                found_any = .true.
-                do j = 1, nmol
-                  if (perm_cu(j) >= 1 .and. perm_cu(j) <= nmol) then
-                    s(bb_list_INDEX_TO_BESTSTATE + perm_cu(j) - 1) = j
-                  end if
-                end do
+            real(RK)    :: neg_cu_k
+            integer(IK) :: perm_cu_k(SO3BB_MAX_NMOL)
+            Cmat_comb = ZERO; G_comb = ZERO
+            do ib = 0, n_block - 1
+              call bb_block_leaf_sigma_bb_cs(q(q(pq + ib)), W(q(pw + ib)), nmols(ib + 1), &
+             &                               ncs_cur, CS_cur(:, 1:ncs_cur), &
+             &                               Fa_all(:, :, ib + 1), neg_cu_k, perm_cu_k)
+              if (neg_cu_k < RHUGE) then
+                perm_iters(:, ib + 1) = perm_cu_k
+              else
+                perm_iters(:, ib + 1) = perm_stars(:, ib + 1)
               end if
+              call bb_block_cmat_add_perm(q(q(pq + ib)), W(q(pw + ib)), nmols(ib + 1), &
+             &                             perm_iters(:, ib + 1), G_comb, Cmat_comb)
+            end do
+            call bb_block_eval_cmat(Cmat_comb, neg_lmax_iter, q_iter)
+            if (neg_lmax_iter < W(bb_list_INDEX_TO_UPPERBOUND)) then
+              W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_iter
+              perm_bests = perm_iters
+              found_any = .true.
+              sb_off = bb_list_INDEX_TO_BESTSTATE
+              do ib = 0, n_block - 1
+                do j = 1, nmols(ib + 1)
+                  if (perm_iters(j, ib + 1) >= 1 .and. perm_iters(j, ib + 1) <= nmols(ib + 1)) &
+                    s(sb_off + perm_iters(j, ib + 1) - 1) = j
+                end do
+                sb_off = sb_off + nmols(ib + 1)
+              end do
+            end if
+            ! Post-C alternating refinement (only meaningful when n_block > 1).
+            if (n_block > 1) then
+              do iter = 1, 4
+                Cmat_comb = ZERO; G_comb = ZERO
+                do ib = 0, n_block - 1
+                  call bb_block_cij_at_q(q(q(pq + ib)), W(q(pw + ib)), q_iter, Cij_scratch)
+                  Cij_scratch = -Cij_scratch
+                  call bb_block_xL_root(nmols(ib + 1), Cij_scratch, xL_ib, perm_iters(:, ib + 1))
+                  call bb_block_cmat_add_perm(q(q(pq + ib)), W(q(pw + ib)), nmols(ib + 1), &
+                 &                             perm_iters(:, ib + 1), G_comb, Cmat_comb)
+                end do
+                call bb_block_eval_cmat(Cmat_comb, neg_lmax_iter, q_iter)
+                if (neg_lmax_iter < W(bb_list_INDEX_TO_UPPERBOUND)) then
+                  W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_iter
+                  perm_bests = perm_iters
+                  found_any = .true.
+                  sb_off = bb_list_INDEX_TO_BESTSTATE
+                  do ib = 0, n_block - 1
+                    do j = 1, nmols(ib + 1)
+                      if (perm_iters(j, ib + 1) >= 1 .and. perm_iters(j, ib + 1) <= nmols(ib + 1)) &
+                        s(sb_off + perm_iters(j, ib + 1) - 1) = j
+                    end do
+                    sb_off = sb_off + nmols(ib + 1)
+                  end do
+                end if
+              end do
             end if
           end block
         else
@@ -741,11 +818,15 @@ contains
       end do
       if (found_any) then
         block
-          real(RK) :: neg_lmax_final
-          call bb_block_unconstrained_eval(q(q(pq)), W(q(pw)), nmol, perm_best, neg_lmax_final)
-          if (neg_lmax_final < W(bb_list_INDEX_TO_UPPERBOUND)) then
+          real(RK) :: neg_lmax_final, q_dummy(4)
+          Cmat_comb = ZERO; G_comb = ZERO
+          do ib = 0, n_block - 1
+            call bb_block_cmat_add_perm(q(q(pq + ib)), W(q(pw + ib)), nmols(ib + 1), &
+           &                             perm_bests(:, ib + 1), G_comb, Cmat_comb)
+          end do
+          call bb_block_eval_cmat(Cmat_comb, neg_lmax_final, q_dummy)
+          if (neg_lmax_final < W(bb_list_INDEX_TO_UPPERBOUND)) &
             W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_final
-          end if
         end block
       end if
       W(bb_list_INDEX_TO_N_EVAL) = real(max(1_IK, n_so3), RK)
