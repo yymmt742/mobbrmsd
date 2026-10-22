@@ -26,6 +26,8 @@ module mod_bb_list
   public :: bb_list_INDEX_TO_LOG_N_COMB
   public :: bb_list_run_so3bb
   public :: bb_list_run_sigma_so3bb_hybrid
+  public :: bb_list_run_swap_so3bb_analyze
+  public :: bb_list_run_exact_so3bb
 !
   integer(IK), parameter :: header_size = 1
   integer(IK), parameter :: bb_list_NUMBER_OF_SPEACIES = 1 ! number of block
@@ -978,6 +980,196 @@ contains
       W(bb_list_INDEX_TO_N_EVAL) = ONE
     end associate
   end subroutine bb_list_run_sigma_so3bb_hybrid
+!
+!| Swap-neighborhood SO3BB analysis for a single-block system.
+!  1. Runs sigma BB to get σ* and UB_sigma.
+!  2. For each of nmol*(nmol-1)/2 pairwise swaps of σ*:
+!       Phase A: prune if neg_lmax_O3(swap) >= UB_so3.
+!       Else: run fixed-permutation SO3 tree (bb_block_cmat_so3bb).
+!  Returns UB_sigma (O3-optimal), UB_swap (best SO3 neg_lmax found),
+!  n_cand, n_pruned_A, n_leaves_total.
+!  UB_so3 is initialized to UB_sigma (O3 bound) before the swap loop,
+!  so Phase A prunes swaps whose O3 bound alone can't improve the sigma result.
+  pure subroutine bb_list_run_swap_so3bb_analyze(q, s, W, &
+ &    UB_sigma_out, UB_swap_out, n_cand, n_pruned_A, n_leaves_sigma, n_leaves_swaps)
+    integer(IK), intent(in)    :: q(*)
+    integer(IK), intent(inout) :: s(*)
+    real(RK), intent(inout)    :: W(*)
+    real(RK), intent(out)      :: UB_sigma_out, UB_swap_out
+    integer(IK), intent(out)   :: n_cand, n_pruned_A
+    integer(IK), intent(out)   :: n_leaves_sigma   ! SO3 leaves from σ_greedy fixed-perm search
+    integer(IK), intent(out)   :: n_leaves_swaps   ! SO3 leaves from surviving swap searches
+    integer(IK) :: pq, pw, nmol, i_mol, j_mol, n_leaves_ij
+    integer(IK) :: perm_sigma(SO3BB_MAX_NMOL), perm_swap(SO3BB_MAX_NMOL)
+    real(RK)    :: Fa_uncstr(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL), xL_greedy
+    real(RK)    :: Cmat_swap(DD), G_swap, neg_lmax_O3, neg_lmax_so3_ij, UB_so3
+    real(RK)    :: q_dum(4)
+
+    n_cand = 0;  n_pruned_A = 0;  n_leaves_sigma = 0;  n_leaves_swaps = 0
+    UB_sigma_out = RHUGE;  UB_swap_out = RHUGE
+
+    associate (n => q(bb_list_NUMBER_OF_SPEACIES))
+      if (n /= 1) return
+      pq   = q_pointer(q)
+      pw   = w_pointer(q)
+      nmol = bb_block_nmol(q(q(pq)))
+      if (nmol <= 1) return
+
+      ! Step 1: get greedy permutation σ_greedy via Hungarian on pairwise O3 matrix.
+      ! bb_list_setup must have been called beforehand (sets up W(xcov) = C-matrix data).
+      call bb_block_fa_eval_unconstrained(q(q(pq)), W(q(pw)), Fa_uncstr)
+      call bb_block_xL_root(nmol, Fa_uncstr, xL_greedy, perm_sigma)
+      ! perm_sigma(mol) = pos: the greedy molecule→position mapping.
+      ! Compute actual neg_lmax_O3(σ_greedy) = UB_sigma for comparison.
+      Cmat_swap = ZERO;  G_swap = ZERO
+      call bb_block_cmat_add_perm(q(q(pq)), W(q(pw)), nmol, perm_sigma, G_swap, Cmat_swap)
+      call bb_block_eval_cmat(Cmat_swap, neg_lmax_O3, q_dum)
+      UB_sigma_out = neg_lmax_O3
+
+      ! Process σ_greedy: fixed-perm SO3BB with RHUGE initial UB (always runs).
+      Cmat_swap = ZERO;  G_swap = ZERO
+      call bb_block_cmat_add_perm(q(q(pq)), W(q(pw)), nmol, perm_sigma, G_swap, Cmat_swap)
+      UB_so3 = RHUGE
+      call bb_block_cmat_so3bb(Cmat_swap, UB_so3, neg_lmax_so3_ij, n_leaves_ij)
+      n_leaves_sigma = n_leaves_ij
+      if (neg_lmax_so3_ij < UB_so3) UB_so3 = neg_lmax_so3_ij
+
+      ! Step 2: all M(M-1)/2 swap neighbors, pruned by Phase A vs UB_so3=neg_lmax_SO3(σ_greedy).
+      n_cand = nmol * (nmol - 1) / 2
+      do i_mol = 1, nmol - 1
+        do j_mol = i_mol + 1, nmol
+          perm_swap(1:nmol)  = perm_sigma(1:nmol)
+          perm_swap(i_mol)   = perm_sigma(j_mol)
+          perm_swap(j_mol)   = perm_sigma(i_mol)
+
+          Cmat_swap = ZERO;  G_swap = ZERO
+          call bb_block_cmat_add_perm(q(q(pq)), W(q(pw)), nmol, perm_swap, G_swap, Cmat_swap)
+          call bb_block_eval_cmat(Cmat_swap, neg_lmax_O3, q_dum)
+
+          if (neg_lmax_O3 >= UB_so3) then
+            n_pruned_A = n_pruned_A + 1
+            cycle
+          end if
+          call bb_block_cmat_so3bb(Cmat_swap, UB_so3, neg_lmax_so3_ij, n_leaves_ij)
+          n_leaves_swaps = n_leaves_swaps + n_leaves_ij
+          if (neg_lmax_so3_ij < UB_so3) UB_so3 = neg_lmax_so3_ij
+        end do
+      end do
+      UB_swap_out = UB_so3
+    end associate
+  end subroutine bb_list_run_swap_so3bb_analyze
+!
+!| Exact SO3BB via sigma BB tree traversal.
+!  Runs the sigma BB DFS but evaluates each leaf permutation with fixed-permutation SO3BB
+!  (bb_block_cmat_so3bb) instead of O3. Uses UB_SO3 (not UB_O3) for sigma BB pruning,
+!  so the result is the exact SO3BB optimum.
+!
+!  Correctness: any pruned branch has O3 LB > UB_SO3. Since neg_lmax_SO3(sigma) >=
+!  neg_lmax_O3(sigma) >= O3 LB > UB_SO3 for all sigma in the branch, pruning is safe.
+!| One DFS step of sigma BB with fixed-permutation SO3BB at each leaf.
+!  Mirrors run_bb but replaces the O3 leaf evaluation with SO3BB.
+  pure subroutine run_bb_exact_so3(UB_so3, n_ls, n_lso3, pq, ps, pw, q, s, W)
+    real(RK), intent(inout)    :: UB_so3
+    integer(IK), intent(inout) :: n_ls, n_lso3
+    integer(IK), intent(in)    :: pq(*), ps(*), pw(*), q(*)
+    integer(IK), intent(inout) :: s(*)
+    real(RK), intent(inout)    :: W(*)
+    associate ( &
+   &  n => q(bb_list_NUMBER_OF_SPEACIES), &
+   &  b => s(bb_list_INDEX_TO_SPEACIES), &
+   &  ub => W(bb_list_INDEX_TO_UPPERBOUND), &
+   &  nv => W(bb_list_INDEX_TO_N_EVAL) &
+   &  )
+!     Descent: same as run_bb but uses UB_so3 for pruning
+      do
+        call bb_block_descend(UB_so3, q(pq(b)), s(ps(b)), W(pw(b)))
+        if (b == n .or. bb_block_tree_is_empty(q(pq(b)), s(ps(b)))) exit
+        b = b + 1
+        call bb_block_inheritance(q(pq(b)), s(ps(b)), W(pw(b)), &
+       &                          q(pq(b - 1)), s(ps(b - 1)), W(pw(b - 1)))
+      end do
+!     Leaf evaluation: SO3BB instead of O3
+      if (bb_block_is_bottom(q(pq(b)), s(ps(b))) .and. b == n) then
+        block
+          real(RK)    :: cv, Cmat(DD), G, neg_so3
+          integer(IK) :: perm(SO3BB_MAX_NMOL), nmol, n_lv
+          n_ls = n_ls + 1
+          nmol = bb_block_nmol(q(pq(b)))
+          cv = bb_block_current_value(q(pq(b)), s(ps(b)), W(pw(b)))
+          if (cv < UB_so3) then
+            call bb_block_current_perm(q(pq(b)), s(ps(b)), nmol, perm)
+            G = ZERO; Cmat = ZERO
+            call bb_block_cmat_add_perm(q(pq(b)), W(pw(b)), nmol, perm, G, Cmat)
+            call bb_block_cmat_so3bb(Cmat, UB_so3, neg_so3, n_lv)
+            n_lso3 = n_lso3 + n_lv
+            if (neg_so3 < UB_so3) then
+              UB_so3 = neg_so3
+              ub = UB_so3
+              call save_state(pq, ps, q, s)
+            end if
+          end if
+        end block
+      end if
+!     LB update
+      call update_lowerbound(b, pq, ps, pw, q, s, W)
+!     Ascent: same as run_bb
+      do
+        call bb_block_ascend(UB_so3, q(pq(b)), s(ps(b)), W(pw(b)))
+        if (b == 1 .or. bb_block_is_left(UB_so3, q(pq(b)), s(ps(b)), W(pw(b)))) exit
+        b = b - 1
+      end do
+      block
+        integer(IK) :: i
+        nv = ZERO
+        do i = 1, n
+          nv = nv + bb_block_evaluation_count(W(pw(i)))
+        end do
+      end block
+    end associate
+  end subroutine run_bb_exact_so3
+!
+!| Exact SO3BB via sigma BB tree traversal.
+!  Runs the sigma BB DFS, evaluating each leaf permutation with fixed-permutation SO3BB.
+!  Uses UB_SO3 for sigma BB pruning, giving the exact SO3BB optimum.
+!  Correctness: any pruned branch has O3 LB > UB_SO3; since neg_lmax_SO3 >= neg_lmax_O3,
+!  pruning is safe.
+  pure subroutine bb_list_run_exact_so3bb(q, s, W, &
+ &    UB_so3_out, n_leaves_sigma, n_leaves_so3)
+    integer(IK), intent(in)    :: q(*)
+    integer(IK), intent(inout) :: s(*)
+    real(RK), intent(inout)    :: W(*)
+    real(RK), intent(out)      :: UB_so3_out
+    integer(IK), intent(out)   :: n_leaves_sigma, n_leaves_so3
+    integer(IK) :: pq, ps, pw
+    real(RK)    :: UB_so3
+
+    UB_so3_out = RHUGE; n_leaves_sigma = 0; n_leaves_so3 = 0
+
+    associate ( &
+ &    n => q(bb_list_NUMBER_OF_SPEACIES), &
+ &    b => s(bb_list_INDEX_TO_SPEACIES), &
+ &    ub => W(bb_list_INDEX_TO_UPPERBOUND), &
+ &    lb => W(bb_list_INDEX_TO_LOWERBOUND) &
+ &    )
+      b = MAX(b, 1)
+      pq = q_pointer(q); ps = s_pointer(q); pw = w_pointer(q)
+
+      UB_so3 = RHUGE
+      ub = UB_so3
+      call update_lowerbound(b, q(pq), q(ps), q(pw), q, s, W)
+
+      do
+        call run_bb_exact_so3(UB_so3, n_leaves_sigma, n_leaves_so3, &
+       &                      q(pq), q(ps), q(pw), q, s, W)
+        if (bb_list_is_finished(q, s)) exit
+        ub = UB_so3
+        call update_lowerbound(b, q(pq), q(ps), q(pw), q, s, W)
+        if (lb >= UB_so3) exit
+      end do
+
+      UB_so3_out = UB_so3
+    end associate
+  end subroutine bb_list_run_exact_so3bb
 !
 end module mod_bb_list
 

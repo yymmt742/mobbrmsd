@@ -43,6 +43,8 @@ module mod_mobbrmsd
   public :: mobbrmsd_destroy
   public :: mobbrmsd_run_so3bb
   public :: mobbrmsd_run_hybrid
+  public :: mobbrmsd_run_swap_so3bb_analyze
+  public :: mobbrmsd_run_exact_so3bb
 !
 !| mol_block_input (for python interface)
   type mol_block_input
@@ -460,6 +462,72 @@ contains
     end if
     deallocate(T)
   end subroutine mobbrmsd_run_hybrid
+!
+!| Swap-neighborhood SO3BB analysis (single-block only).
+!  Runs sigma BB, then fixed-permutation SO3BB for σ* and all M(M-1)/2 swap neighbors.
+!  Returns UB_sigma (O3-optimal from sigma BB), UB_swap (best SO3 neg_lmax found),
+!  n_cand (M(M-1)/2), n_pruned_A (Phase A prune count), n_leaves_total (SO3 leaves visited).
+  pure subroutine mobbrmsd_run_swap_so3bb_analyze( &
+ &    this, state, X, Y, UB_sigma_out, UB_swap_out, n_cand, n_pruned_A, n_leaves_sigma, n_leaves_swaps)
+    type(mobbrmsd), intent(in)          :: this
+    type(mobbrmsd_state), intent(inout) :: state
+    real(RK), intent(in)                :: X(*), Y(*)
+    real(RK), intent(out)               :: UB_sigma_out, UB_swap_out
+    integer(IK), intent(out)            :: n_cand, n_pruned_A, n_leaves_sigma, n_leaves_swaps
+    real(RK), allocatable :: T(:)
+    call mobbrmsd_state_init(state, 0_IK, mobbrmsd_n_atoms(this), this%s)
+    allocate(T(mobbrmsd_memsize(this)))
+    call bb_list_setup(this%q, state%s, X, Y, T)
+    call bb_list_run_swap_so3bb_analyze(this%q, state%s, T, &
+   &    UB_sigma_out, UB_swap_out, n_cand, n_pruned_A, n_leaves_sigma, n_leaves_swaps)
+    associate ( &
+   &   ac => state%z(mobbrmsd_state_INDEX_TO_AUTOCORR), &
+   &   ub => state%z(mobbrmsd_state_INDEX_TO_UPPERBOUND), &
+   &   lb => state%z(mobbrmsd_state_INDEX_TO_LOWERBOUND), &
+   &   ne => state%z(mobbrmsd_state_INDEX_TO_N_EVAL), &
+   &   lr => state%z(mobbrmsd_state_INDEX_TO_LOG_RATIO), &
+   &   bbac => T(bb_list_INDEX_TO_AUTOCORR), &
+   &   bbub => T(bb_list_INDEX_TO_UPPERBOUND), &
+   &   bblb => T(bb_list_INDEX_TO_LOWERBOUND), &
+   &   bbne => T(bb_list_INDEX_TO_N_EVAL), &
+   &   bbln => T(bb_list_INDEX_TO_LOG_N_COMB) &
+    )
+      ac = bbac;  ub = UB_swap_out;  lb = bblb;  ne = bbne;  lr = LOG(bbne) - bbln
+    end associate
+    deallocate(T)
+  end subroutine mobbrmsd_run_swap_so3bb_analyze
+!
+!| Exact SO3BB via sigma BB tree traversal.
+!  Traverses the sigma BB tree and evaluates each leaf permutation with fixed-perm SO3BB.
+!  Guaranteed to return the exact SO3BB optimal (same as mobbrmsd_run with dso3=9).
+  pure subroutine mobbrmsd_run_exact_so3bb( &
+ &    this, state, X, Y, UB_so3_out, n_leaves_sigma, n_leaves_so3)
+    type(mobbrmsd), intent(in)          :: this
+    type(mobbrmsd_state), intent(inout) :: state
+    real(RK), intent(in)                :: X(*), Y(*)
+    real(RK), intent(out)               :: UB_so3_out
+    integer(IK), intent(out)            :: n_leaves_sigma, n_leaves_so3
+    real(RK), allocatable :: T(:)
+    call mobbrmsd_state_init(state, 0_IK, mobbrmsd_n_atoms(this), this%s)
+    allocate(T(mobbrmsd_memsize(this)))
+    call bb_list_setup(this%q, state%s, X, Y, T)
+    call bb_list_run_exact_so3bb(this%q, state%s, T, &
+   &    UB_so3_out, n_leaves_sigma, n_leaves_so3)
+    associate ( &
+ &     ac => state%z(mobbrmsd_state_INDEX_TO_AUTOCORR), &
+ &     ub => state%z(mobbrmsd_state_INDEX_TO_UPPERBOUND), &
+ &     lb => state%z(mobbrmsd_state_INDEX_TO_LOWERBOUND), &
+ &     ne => state%z(mobbrmsd_state_INDEX_TO_N_EVAL), &
+ &     lr => state%z(mobbrmsd_state_INDEX_TO_LOG_RATIO), &
+ &     bbac => T(bb_list_INDEX_TO_AUTOCORR), &
+ &     bblb => T(bb_list_INDEX_TO_LOWERBOUND), &
+ &     bbne => T(bb_list_INDEX_TO_N_EVAL), &
+ &     bbln => T(bb_list_INDEX_TO_LOG_N_COMB) &
+    )
+      ac = bbac;  ub = UB_so3_out;  lb = bblb;  ne = bbne;  lr = LOG(bbne) - bbln
+    end associate
+    deallocate(T)
+  end subroutine mobbrmsd_run_exact_so3bb
 !
 !| Returns spatial dimension
   pure elemental function mobbrmsd_n_dims(this) result(res)

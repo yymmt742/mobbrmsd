@@ -73,6 +73,8 @@ module mod_bb_block
   public :: bb_block_fa_eval_cs_rem
   public :: bb_block_sigma_bb_cs_rem_koffset
   public :: bb_block_sigma_so3bb_hybrid
+  public :: bb_block_cmat_so3bb
+  public :: bb_block_current_perm
   public :: SO3BB_MAX_NMOL
   public :: SO3BB_MAX_NBLOCK
   public :: SO3BB_MAX_CAND
@@ -868,6 +870,25 @@ contains
       call tree_current_sequence(q(qtree), s(stree), z)
     end associate
   end subroutine bb_block_save_state
+!
+!| Get the current leaf permutation from the live block state.
+!  Returns perm_mol2pos(mol) = pos (the mol->pos mapping expected by bb_block_cmat_add_perm).
+  pure subroutine bb_block_current_perm(q, s, nmol, perm_mol2pos)
+    integer(IK), intent(in)  :: q(*), s(*), nmol
+    integer(IK), intent(out) :: perm_mol2pos(SO3BB_MAX_NMOL)
+    integer(IK)              :: pos2mol(SO3BB_MAX_NMOL), ii
+    associate ( &
+ &    stree => s_POINTER_TO_S_TREE, &
+ &    qtree => q(INDEX_TO_Q_TREE) &
+ &    )
+      call tree_current_permutation(q(qtree), s(stree), pos2mol)
+      perm_mol2pos = 0
+      do ii = 1, nmol
+        if (pos2mol(ii) >= 1 .and. pos2mol(ii) <= nmol) &
+          perm_mol2pos(pos2mol(ii)) = ii
+      end do
+    end associate
+  end subroutine bb_block_current_perm
 !
   pure subroutine bb_block_swap_indices(q, s, z, IX)
     integer(IK), intent(in)    :: q(*), s(*), z(*)
@@ -2067,6 +2088,71 @@ contains
       end do outer_dfs
     end associate
   end subroutine bb_block_sigma_so3bb_hybrid
+!
+!| Fixed-permutation SO3BB: given a pre-combined C matrix (flattened D×D), find
+!  neg_lmax_SO3 = -max_{R∈SO3} tr[RC] via the 512-leaf SO3 binary tree.
+!  Phase A (unconstrained) + Phase B/C (constrained CU) pruning.
+  pure subroutine bb_block_cmat_so3bb(Cmat, UB, neg_lmax_so3, n_leaves)
+    real(RK), intent(in)     :: Cmat(DD), UB
+    real(RK), intent(out)    :: neg_lmax_so3
+    integer(IK), intent(out) :: n_leaves
+    integer(IK), parameter :: D_CONV   = 9_IK
+    integer(IK), parameter :: MAX_NCS  = D_CONV + 2
+    integer(IK), parameter :: STK_SIZE = D_CONV + 3
+    real(RK)    :: Kmat(4, 4), lam(4), Vmat(4, 4)
+    real(RK)    :: stk_CS(4, MAX_NCS, STK_SIZE)
+    integer(IK) :: stk_ncs(STK_SIZE), stk_depth(STK_SIZE), stk_oct(3, STK_SIZE)
+    real(RK)    :: CS_cur(4, MAX_NCS), axis(4), cu_val
+    integer(IK) :: sp, d_cur, ncs_cur, oct_cur(3), oct_child(3)
+    real(RK)    :: UB_loc
+
+    n_leaves     = 0
+    UB_loc       = UB
+    neg_lmax_so3 = UB
+
+    call build_K(reshape(Cmat, [D, D]), Kmat)
+    call eigh4(Kmat, lam, Vmat)
+    if (-lam(4) >= UB_loc) return  ! Phase A prune
+
+    sp = 1
+    stk_ncs(sp) = 1;  stk_CS(:, :, sp) = ZERO;  stk_CS(1, 1, sp) = ONE
+    stk_depth(sp) = 0;  stk_oct(:, sp) = 0
+
+    so3_tree: do while (sp > 0)
+      d_cur   = stk_depth(sp);  ncs_cur = stk_ncs(sp)
+      CS_cur(:, 1:ncs_cur) = stk_CS(:, 1:ncs_cur, sp)
+      oct_cur = stk_oct(:, sp)
+      sp = sp - 1
+
+      call constrained_upper(Kmat, lam, Vmat, CS_cur, ncs_cur, SO3_TOL, cu_val)
+      if (-cu_val >= UB_loc) cycle so3_tree
+
+      if (d_cur >= D_CONV) then
+        n_leaves = n_leaves + 1
+        if (-cu_val < UB_loc) then;  UB_loc = -cu_val;  neg_lmax_so3 = UB_loc;  end if
+      else
+        if (sp + 2 <= STK_SIZE) then
+          call so3_next_axis_blk(d_cur, oct_cur, axis)
+          ! Right child (-axis)
+          sp = sp + 1
+          stk_depth(sp) = d_cur + 1;  stk_ncs(sp) = ncs_cur + 1
+          stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+          stk_CS(:, ncs_cur + 1, sp) = -axis
+          oct_child = oct_cur
+          if (d_cur < 3) oct_child(d_cur + 1) = -1_IK
+          stk_oct(:, sp) = oct_child
+          ! Left child (+axis)
+          sp = sp + 1
+          stk_depth(sp) = d_cur + 1;  stk_ncs(sp) = ncs_cur + 1
+          stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+          stk_CS(:, ncs_cur + 1, sp) = axis
+          oct_child = oct_cur
+          if (d_cur < 3) oct_child(d_cur + 1) = 1_IK
+          stk_oct(:, sp) = oct_child
+        end if
+      end if
+    end do so3_tree
+  end subroutine bb_block_cmat_so3bb
 !
 ! Private helper: compute SO3 split axis from tree depth and octant (mirrors so3_next_axis in mod_bb_list).
   pure subroutine so3_next_axis_blk(depth, oct, axis)
