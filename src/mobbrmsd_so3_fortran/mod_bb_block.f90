@@ -70,6 +70,9 @@ module mod_bb_block
   public :: bb_block_fa_eval_unconstrained
   public :: bb_block_cmat_add_perm
   public :: bb_block_eval_cmat
+  public :: bb_block_fa_eval_cs_rem
+  public :: bb_block_sigma_bb_cs_rem_koffset
+  public :: bb_block_sigma_so3bb_hybrid
   public :: SO3BB_MAX_NMOL
   public :: SO3BB_MAX_NBLOCK
   public :: SO3BB_MAX_CAND
@@ -1716,5 +1719,380 @@ contains
     q_opt = Vmat(:, 4)
     if (q_opt(1) < ZERO) q_opt = -q_opt
   end subroutine bb_block_eval_cmat
+!
+!| Fa for a subset of (mol, pos) pairs at a given CS: Fa_out(ia, ib) = -max_s CU(K_{rem_pos(ib), rem_mols(ia), s}, CS).
+!  mol->pos: ia indexes molecules (rem_mols), ib indexes positions (rem_pos).
+!  No K_partial offset; use the result as the "truly remaining" Hungarian bound in the hybrid algorithm.
+  pure subroutine bb_block_fa_eval_cs_rem(q, W, nmol_rem, rem_mols, rem_pos, ncs, CS, Fa_out)
+    integer(IK), intent(in)  :: q(*), nmol_rem, rem_mols(nmol_rem), rem_pos(nmol_rem), ncs
+    real(RK), intent(in)     :: W(*), CS(4, ncs)
+    real(RK), intent(out)    :: Fa_out(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    integer(IK) :: nmol_tot, nsym, s, k_base, cb_q, cl_q, ia, ib
+    real(RK)    :: Kij(4, 4), lij(4), Vij(4, 4), Cij(D, D)
+    real(RK)    :: ub_s, ub_max
+    associate ( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nmol_tot = mol_block_nmol(q(qmol))
+      nsym     = mol_block_nsym(q(qmol))
+      cb_q     = c_matrix_blocksize(q(qcov))
+      cl_q     = cb_q * nmol_tot
+      do ib = 1, nmol_rem
+        do ia = 1, nmol_rem
+          ub_max = -RHUGE
+          do s = 1, nsym
+            k_base = cl_q * (rem_pos(ib) - 1) + cb_q * (rem_mols(ia) - 1) + DD * (s - 1) + 2
+            call copy(DD, W(xcov + k_base - 1), Cij(1, 1))
+            call build_K(Cij, Kij)
+            call eigh4(Kij, lij, Vij)
+            call constrained_upper(Kij, lij, Vij, CS, ncs, SO3_TOL, ub_s)
+            if (ub_s > ub_max) ub_max = ub_s
+          end do
+          Fa_out(ia, ib) = -ub_max
+        end do
+      end do
+    end associate
+  end subroutine bb_block_fa_eval_cs_rem
+!
+!| Sigma BB for remaining molecules with K_partial offset for tight CU bounds.
+!  rem_mols(ia): molecule indices in full block (1-indexed, outer-DFS ordering).
+!  rem_pos(ib): position indices in full block (1-indexed, available positions).
+!  K_partial(4,4): K from already-fixed assignments; added to accumulated K at each level.
+!  Fa_rem(ia,ib): precomputed Fa WITHOUT K_partial (from bb_block_fa_eval_cs_rem).
+!  neg_cu_out (inout): caller sets RHUGE; updated when -CU(K_partial+K_rem_full) improves.
+!  perm_rem_out(ia) = ib: rem_mols(ia) gets rem_pos(ib) in best assignment.
+  pure subroutine bb_block_sigma_bb_cs_rem_koffset(q, W, nmol_rem, rem_mols, rem_pos, &
+ &                                                   ncs, CS, K_partial, Fa_rem, &
+ &                                                   neg_cu_out, perm_rem_out)
+    integer(IK), intent(in)   :: q(*), nmol_rem, rem_mols(nmol_rem), rem_pos(nmol_rem), ncs
+    real(RK), intent(in)      :: W(*), CS(4, ncs), K_partial(4, 4)
+    real(RK), intent(in)      :: Fa_rem(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    real(RK), intent(inout)   :: neg_cu_out
+    integer(IK), intent(out)  :: perm_rem_out(SO3BB_MAX_NMOL)
+    integer(IK), parameter    :: MXSTK = 2 * SO3BB_MAX_NMOL + 4
+    integer(IK) :: stk_l(MXSTK), stk_j(MXSTK), sp
+    integer(IK) :: l, j, m, s_var, nsym, best_s
+    integer(IK) :: perm_rem(SO3BB_MAX_NMOL)
+    logical     :: used_j(SO3BB_MAX_NMOL)
+    real(RK)    :: G_stk(0:SO3BB_MAX_NMOL), Cmat_stk(DD, 0:SO3BB_MAX_NMOL)
+    real(RK)    :: G_tmp, Cmat_tmp(DD), ub_s, ub_best, cu_val, lb
+    real(RK)    :: Kmat(4, 4), lam(4), Vmat(4, 4)
+    associate( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nsym = mol_block_nsym(q(qmol))
+      perm_rem_out(1:nmol_rem) = 0
+      G_stk(0) = ZERO; Cmat_stk(:, 0) = ZERO
+      perm_rem(1:nmol_rem) = 0; used_j(1:nmol_rem) = .false.
+      sp = 1; stk_l(1) = 1; stk_j(1) = 1
+      do while (sp > 0)
+        l = stk_l(sp); j = stk_j(sp); sp = sp - 1
+        if (perm_rem(l) /= 0) then
+          used_j(perm_rem(l)) = .false.; perm_rem(l) = 0
+        end if
+        do while (j <= nmol_rem .and. used_j(j)); j = j + 1; end do
+        if (j > nmol_rem) cycle
+        perm_rem(l) = j; used_j(j) = .true.
+        if (sp < MXSTK) then; sp = sp + 1; stk_l(sp) = l; stk_j(sp) = j + 1; end if
+        G_stk(l) = G_stk(l - 1); Cmat_stk(:, l) = Cmat_stk(:, l - 1)
+        best_s = 1
+        if (nsym > 1) then
+          ub_best = -RHUGE
+          do s_var = 1, nsym
+            G_tmp = ZERO; Cmat_tmp = ZERO
+            call c_matrix_add(q(qcov), rem_pos(j), rem_mols(l), s_var, W(xcov), G_tmp, Cmat_tmp)
+            call build_K(reshape(Cmat_tmp, [D, D]), Kmat)
+            Kmat = Kmat + K_partial
+            call eigh4(Kmat, lam, Vmat)
+            call constrained_upper(Kmat, lam, Vmat, CS, ncs, SO3_TOL, ub_s)
+            if (ub_s > ub_best) then; ub_best = ub_s; best_s = s_var; end if
+          end do
+        end if
+        call c_matrix_add(q(qcov), rem_pos(j), rem_mols(l), best_s, W(xcov), G_stk(l), Cmat_stk(:, l))
+        call build_K(reshape(Cmat_stk(:, l), [D, D]), Kmat)
+        Kmat = Kmat + K_partial
+        call eigh4(Kmat, lam, Vmat)
+        call constrained_upper(Kmat, lam, Vmat, CS, ncs, SO3_TOL, cu_val)
+        m = nmol_rem - l
+        if (m > 0) then
+          block
+            real(RK)    :: Fa_sub(max(1, m), max(1, m)), Wh(max(6, 2 * m + 6))
+            integer(IK) :: ia, ib, av(SO3BB_MAX_NMOL), nv
+            nv = 0
+            do ib = 1, nmol_rem
+              if (.not. used_j(ib)) then; nv = nv + 1; av(nv) = ib; end if
+            end do
+            do ib = 1, m
+              do ia = 1, m; Fa_sub(ia, ib) = Fa_rem(l + ia, av(ib)); end do
+            end do
+            call Hungarian(m, m, Fa_sub(1, 1), Wh(1))
+            lb = -cu_val + Wh(1)
+          end block
+        else
+          lb = -cu_val
+        end if
+        if (lb >= neg_cu_out) then
+          used_j(j) = .false.; perm_rem(l) = 0; cycle
+        end if
+        if (l == nmol_rem) then
+          if (-cu_val < neg_cu_out) then
+            neg_cu_out = -cu_val
+            perm_rem_out(1:nmol_rem) = perm_rem(1:nmol_rem)
+          end if
+        else
+          if (sp < MXSTK) then; sp = sp + 1; stk_l(sp) = l + 1; stk_j(sp) = 1; end if
+        end if
+      end do
+    end associate
+  end subroutine bb_block_sigma_bb_cs_rem_koffset
+!
+!| Hybrid sigma-SO3 B&B: outer sigma DFS to depth l_stop, inner SO3 DFS for remaining.
+!  Outer sigma assigns mol 1..l_stop to positions (prune with unconstrained lb).
+!  At depth l_stop: K_partial = K(C_{outer}); inner SO3 DFS with CU(K_partial+K_rem) bound.
+!  At SO3 leaves: sigma BB via bb_block_sigma_bb_cs_rem_koffset; evaluate true neg_lmax.
+!  UB_inout: global best neg_lmax (inout); perm_out(mol)=pos on improvement.
+  pure subroutine bb_block_sigma_so3bb_hybrid(q, W, nmol, l_stop, Fa_uncstr, UB_inout, perm_out, found_out)
+    integer(IK), intent(in)   :: q(*), nmol, l_stop
+    real(RK), intent(in)      :: W(*), Fa_uncstr(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    real(RK), intent(inout)   :: UB_inout
+    integer(IK), intent(out)  :: perm_out(SO3BB_MAX_NMOL)
+    logical, intent(out)      :: found_out
+    integer(IK), parameter    :: D_CONV      = 9_IK
+    integer(IK), parameter    :: MAX_NCS     = D_CONV + 2
+    integer(IK), parameter    :: STK_SIZE    = D_CONV + 3
+    integer(IK), parameter    :: MXSTK_OUTER = 2 * SO3BB_MAX_NMOL + 4
+    ! Outer sigma DFS
+    integer(IK) :: stk_l_out(MXSTK_OUTER), stk_j_out(MXSTK_OUTER), sp_out
+    integer(IK) :: perm_outer(SO3BB_MAX_NMOL), l_out, j_out, best_s_out, s_var, l_k
+    logical     :: used_pos_outer(SO3BB_MAX_NMOL)
+    real(RK)    :: Cmat_outer(DD, 0:SO3BB_MAX_NMOL), G_outer(0:SO3BB_MAX_NMOL)
+    real(RK)    :: G_tmp, Cmat_tmp(DD), Kmat(4, 4), lam(4), Vmat(4, 4), lb_outer
+    ! Inner SO3 DFS
+    real(RK)    :: stk_CS(4, MAX_NCS, STK_SIZE)
+    integer(IK) :: stk_ncs(STK_SIZE), stk_depth(STK_SIZE), stk_oct(3, STK_SIZE), sp_in
+    integer(IK) :: d_cur, ncs_cur, oct_cur(3), oct_child(3)
+    real(RK)    :: CS_cur(4, MAX_NCS), axis(4), xL, xL_tier1, cu_partial
+    ! Remaining molecules/positions
+    integer(IK) :: nmol_rem, rem_mols(SO3BB_MAX_NMOL), rem_pos(SO3BB_MAX_NMOL), nrem
+    integer(IK) :: ia, ib
+    ! K_partial (precomputed once per outer partial assignment)
+    real(RK)    :: K_partial(4, 4), lam_partial(4), V_partial(4, 4)
+    ! Fa_rem and sigma BB results
+    real(RK)    :: Fa_rem(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    real(RK)    :: neg_cu_leaf, H_rem_uncstr
+    integer(IK) :: perm_rem(SO3BB_MAX_NMOL)
+    integer(IK) :: nsym
+
+    found_out = .false.
+    perm_out(1:nmol) = 0
+
+    associate( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nsym = mol_block_nsym(q(qmol))
+      Cmat_outer(:, 0) = ZERO;  G_outer(0) = ZERO
+      perm_outer(1:nmol) = 0;  used_pos_outer(1:nmol) = .false.
+      sp_out = 1;  stk_l_out(1) = 1;  stk_j_out(1) = 1
+
+      outer_dfs: do while (sp_out > 0)
+        l_out = stk_l_out(sp_out);  j_out = stk_j_out(sp_out);  sp_out = sp_out - 1
+        if (perm_outer(l_out) /= 0) then
+          used_pos_outer(perm_outer(l_out)) = .false.;  perm_outer(l_out) = 0
+        end if
+        do while (j_out <= nmol .and. used_pos_outer(j_out));  j_out = j_out + 1;  end do
+        if (j_out > nmol) cycle outer_dfs
+        perm_outer(l_out) = j_out;  used_pos_outer(j_out) = .true.
+        if (sp_out < MXSTK_OUTER) then
+          sp_out = sp_out + 1;  stk_l_out(sp_out) = l_out;  stk_j_out(sp_out) = j_out + 1
+        end if
+        G_outer(l_out) = G_outer(l_out - 1);  Cmat_outer(:, l_out) = Cmat_outer(:, l_out - 1)
+        best_s_out = 1
+        if (nsym > 1) then
+          block
+            real(RK) :: lam_bs
+            lam_bs = -RHUGE
+            do s_var = 1, nsym
+              G_tmp = ZERO;  Cmat_tmp = ZERO
+              call c_matrix_add(q(qcov), j_out, l_out, s_var, W(xcov), G_tmp, Cmat_tmp)
+              call build_K(reshape(Cmat_tmp, [D, D]), Kmat);  call eigh4(Kmat, lam, Vmat)
+              if (lam(4) > lam_bs) then;  lam_bs = lam(4);  best_s_out = s_var;  end if
+            end do
+          end block
+        end if
+        call c_matrix_add(q(qcov), j_out, l_out, best_s_out, W(xcov), G_outer(l_out), Cmat_outer(:, l_out))
+
+        if (l_out < l_stop) then
+          ! Outer prune: -λ_max(K_outer_partial) + H_rem_uncstr >= UB_inout → skip
+          call build_K(reshape(Cmat_outer(:, l_out), [D, D]), Kmat);  call eigh4(Kmat, lam, Vmat)
+          block
+            integer(IK) :: m_rem, av_out(SO3BB_MAX_NMOL), nv_out, ia2, ib2
+            real(RK)    :: Fa_sub_out(max(1, nmol - l_out), max(1, nmol - l_out))
+            real(RK)    :: Wh_out(max(6, 2 * (nmol - l_out) + 6))
+            m_rem = nmol - l_out;  nv_out = 0
+            do ib2 = 1, nmol
+              if (.not. used_pos_outer(ib2)) then;  nv_out = nv_out + 1;  av_out(nv_out) = ib2;  end if
+            end do
+            do ib2 = 1, m_rem
+              do ia2 = 1, m_rem;  Fa_sub_out(ia2, ib2) = Fa_uncstr(l_out + ia2, av_out(ib2));  end do
+            end do
+            call Hungarian(m_rem, m_rem, Fa_sub_out(1, 1), Wh_out(1))
+            lb_outer = -lam(4) + Wh_out(1)
+          end block
+          if (lb_outer >= UB_inout) then
+            used_pos_outer(j_out) = .false.;  perm_outer(l_out) = 0;  cycle outer_dfs
+          end if
+          if (sp_out < MXSTK_OUTER) then
+            sp_out = sp_out + 1;  stk_l_out(sp_out) = l_out + 1;  stk_j_out(sp_out) = 1
+          end if
+
+        else  ! l_out == l_stop: inner SO3 DFS for remaining molecules
+          nmol_rem = nmol - l_stop
+          do ia = 1, nmol_rem;  rem_mols(ia) = l_stop + ia;  end do
+          nrem = 0
+          do ib = 1, nmol
+            if (.not. used_pos_outer(ib)) then;  nrem = nrem + 1;  rem_pos(nrem) = ib;  end if
+          end do
+          call build_K(reshape(Cmat_outer(:, l_stop), [D, D]), K_partial)
+          call eigh4(K_partial, lam_partial, V_partial)
+          ! Tier-1 check: -λ_max(K_partial) + H_rem_uncstr >= UB → skip entire inner SO3 DFS
+          block
+            integer(IK) :: ia3, ib3
+            real(RK)    :: Fa_sub_t1(max(1, nmol_rem), max(1, nmol_rem)), Wh_t1(max(6, 2 * nmol_rem + 6))
+            do ib3 = 1, nmol_rem
+              do ia3 = 1, nmol_rem;  Fa_sub_t1(ia3, ib3) = Fa_uncstr(rem_mols(ia3), rem_pos(ib3));  end do
+            end do
+            call Hungarian(nmol_rem, nmol_rem, Fa_sub_t1(1, 1), Wh_t1(1))
+            H_rem_uncstr = Wh_t1(1)
+          end block
+          xL_tier1 = -lam_partial(4) + H_rem_uncstr
+          if (xL_tier1 >= UB_inout) then
+            used_pos_outer(j_out) = .false.;  perm_outer(l_out) = 0;  cycle outer_dfs
+          end if
+          ! Initialize inner SO3 DFS
+          sp_in = 1
+          stk_ncs(sp_in) = 1;  stk_CS(:, :, sp_in) = ZERO;  stk_CS(1, 1, sp_in) = ONE
+          stk_depth(sp_in) = 0;  stk_oct(:, sp_in) = 0
+          inner_dfs: do while (sp_in > 0)
+            d_cur                = stk_depth(sp_in)
+            ncs_cur              = stk_ncs(sp_in)
+            CS_cur(:, 1:ncs_cur) = stk_CS(:, 1:ncs_cur, sp_in)
+            oct_cur              = stk_oct(:, sp_in)
+            sp_in = sp_in - 1
+            ! Tier 1: precomputed unconstrained bound (constant within inner DFS)
+            if (xL_tier1 >= UB_inout) cycle inner_dfs
+            ! Tier 2: CU(K_partial, CS_cur) + Hungarian(Fa_rem with CS_cur)
+            call constrained_upper(K_partial, lam_partial, V_partial, CS_cur, ncs_cur, SO3_TOL, cu_partial)
+            call bb_block_fa_eval_cs_rem(q, W, nmol_rem, rem_mols, rem_pos, ncs_cur, CS_cur(:, 1:ncs_cur), Fa_rem)
+            block
+              integer(IK) :: ia4, ib4
+              real(RK)    :: Fa_sub_t2(max(1, nmol_rem), max(1, nmol_rem)), Wh_t2(max(6, 2 * nmol_rem + 6))
+              do ib4 = 1, nmol_rem
+                do ia4 = 1, nmol_rem;  Fa_sub_t2(ia4, ib4) = Fa_rem(ia4, ib4);  end do
+              end do
+              call Hungarian(nmol_rem, nmol_rem, Fa_sub_t2(1, 1), Wh_t2(1))
+              xL = -cu_partial + Wh_t2(1)
+            end block
+            if (xL >= UB_inout) cycle inner_dfs
+            if (d_cur >= D_CONV) then
+              neg_cu_leaf = RHUGE
+              call bb_block_sigma_bb_cs_rem_koffset(q, W, nmol_rem, rem_mols, rem_pos, &
+             &                                       ncs_cur, CS_cur(:, 1:ncs_cur), K_partial, Fa_rem, &
+             &                                       neg_cu_leaf, perm_rem)
+              if (neg_cu_leaf < RHUGE) then
+                ! Evaluate true neg_lmax for the best-CU assignment; update UB if improved
+                block
+                  integer(IK) :: perm_full(SO3BB_MAX_NMOL), ia5
+                  real(RK)    :: Cmat_full(DD), G_full, neg_lmax_f, q_dum(4)
+                  Cmat_full = Cmat_outer(:, l_stop);  G_full = G_outer(l_stop)
+                  do ia5 = 1, nmol_rem
+                    block
+                      integer(IK) :: imol_g, jpos_g, sv2, bsv2
+                      real(RK)    :: Gt2, Ct2(DD), Km2(4, 4), lv2(4), Vv2(4, 4), lbs2
+                      imol_g = rem_mols(ia5);  jpos_g = rem_pos(perm_rem(ia5))
+                      bsv2 = 1
+                      if (nsym > 1) then
+                        lbs2 = -RHUGE
+                        do sv2 = 1, nsym
+                          Gt2 = ZERO;  Ct2 = ZERO
+                          call c_matrix_add(q(qcov), jpos_g, imol_g, sv2, W(xcov), Gt2, Ct2)
+                          call build_K(reshape(Ct2, [D, D]), Km2);  call eigh4(Km2, lv2, Vv2)
+                          if (lv2(4) > lbs2) then;  lbs2 = lv2(4);  bsv2 = sv2;  end if
+                        end do
+                      end if
+                      call c_matrix_add(q(qcov), jpos_g, imol_g, bsv2, W(xcov), G_full, Cmat_full)
+                    end block
+                  end do
+                  call bb_block_eval_cmat(Cmat_full, neg_lmax_f, q_dum)
+                  if (neg_lmax_f < UB_inout) then
+                    UB_inout = neg_lmax_f
+                    do l_k = 1, l_stop;  perm_full(l_k) = perm_outer(l_k);  end do
+                    do ia5 = 1, nmol_rem;  perm_full(rem_mols(ia5)) = rem_pos(perm_rem(ia5));  end do
+                    perm_out(1:nmol) = perm_full(1:nmol)
+                    found_out = .true.
+                  end if
+                end block
+              end if
+            else
+              ! Non-leaf: push right child (-axis) then left child (+axis)
+              if (sp_in + 2 <= STK_SIZE) then
+                call so3_next_axis_blk(d_cur, oct_cur, axis)
+                ! Right child: -axis
+                sp_in = sp_in + 1
+                stk_depth(sp_in)              = d_cur + 1
+                stk_ncs(sp_in)                = ncs_cur + 1
+                stk_CS(:, 1:ncs_cur, sp_in)   = CS_cur(:, 1:ncs_cur)
+                stk_CS(:, ncs_cur + 1, sp_in) = -axis
+                oct_child = oct_cur
+                if (d_cur < 3) oct_child(d_cur + 1) = -1_IK
+                stk_oct(:, sp_in) = oct_child
+                ! Left child: +axis (processed first from LIFO stack)
+                sp_in = sp_in + 1
+                stk_depth(sp_in)              = d_cur + 1
+                stk_ncs(sp_in)                = ncs_cur + 1
+                stk_CS(:, 1:ncs_cur, sp_in)   = CS_cur(:, 1:ncs_cur)
+                stk_CS(:, ncs_cur + 1, sp_in) = axis
+                oct_child = oct_cur
+                if (d_cur < 3) oct_child(d_cur + 1) = 1_IK
+                stk_oct(:, sp_in) = oct_child
+              end if
+            end if
+          end do inner_dfs
+        end if
+      end do outer_dfs
+    end associate
+  end subroutine bb_block_sigma_so3bb_hybrid
+!
+! Private helper: compute SO3 split axis from tree depth and octant (mirrors so3_next_axis in mod_bb_list).
+  pure subroutine so3_next_axis_blk(depth, oct, axis)
+    integer(IK), intent(in) :: depth, oct(3)
+    real(RK), intent(out)   :: axis(4)
+    integer(IK)             :: sd
+    axis = ZERO
+    if (depth < 3) then
+      axis(depth + 2) = ONE
+    else
+      sd = mod(depth - 3_IK, 6_IK)
+      select case (sd)
+      case (0)
+        axis(2) =  real(oct(1), RK);  axis(3) = -real(oct(2), RK)
+      case (1)
+        axis(2) =  real(oct(1), RK);  axis(4) = -real(oct(3), RK)
+      case (2)
+        axis(3) =  real(oct(2), RK);  axis(4) = -real(oct(3), RK)
+      case (3)
+        axis(2) =  real(oct(1), RK);  axis(3) =  real(oct(2), RK);  axis(4) = -real(oct(3), RK)
+      case (4)
+        axis(2) =  real(oct(1), RK);  axis(3) = -real(oct(2), RK);  axis(4) =  real(oct(3), RK)
+      case (5)
+        axis(2) = -real(oct(1), RK);  axis(3) =  real(oct(2), RK);  axis(4) =  real(oct(3), RK)
+      end select
+    end if
+  end subroutine so3_next_axis_blk
 !
 end module mod_bb_block

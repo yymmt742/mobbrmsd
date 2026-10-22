@@ -25,6 +25,7 @@ module mod_bb_list
   public :: bb_list_INDEX_TO_N_EVAL
   public :: bb_list_INDEX_TO_LOG_N_COMB
   public :: bb_list_run_so3bb
+  public :: bb_list_run_sigma_so3bb_hybrid
 !
   integer(IK), parameter :: header_size = 1
   integer(IK), parameter :: bb_list_NUMBER_OF_SPEACIES = 1 ! number of block
@@ -916,6 +917,67 @@ contains
       end select
     end if
   end subroutine so3_next_axis
+!
+!| Hybrid sigma-SO3 B&B: outer sigma DFS to depth l_stop, inner SO3 BB for remaining.
+!  Only n_block=1 is supported; falls back to bb_list_run_so3bb for n_block>1.
+!  l_stop in [1, nmol-1]: how many molecules to fix in the outer sigma DFS.
+  pure subroutine bb_list_run_sigma_so3bb_hybrid(q, s, W, l_stop, cutoff, ub_cutoff, difflim, maxeval)
+    integer(IK), intent(in)           :: q(*)
+    integer(IK), intent(inout)        :: s(*)
+    real(RK), intent(inout)           :: W(*)
+    integer(IK), intent(in)           :: l_stop
+    real(RK), intent(in), optional    :: cutoff, ub_cutoff, difflim
+    integer(IK), intent(in), optional :: maxeval
+    integer(IK) :: pq, pw, n_block, nmol, l_stop_use, sb_off, j
+    integer(IK) :: nmols(SO3BB_MAX_NBLOCK)
+    integer(IK) :: perm_out(SO3BB_MAX_NMOL)
+    real(RK)    :: Fa_uncstr(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL, 1)
+    real(RK)    :: xL_uncstr, xL_uncstr_ib
+    integer(IK) :: perm_stars(SO3BB_MAX_NMOL, SO3BB_MAX_NBLOCK)
+    logical     :: found
+    associate (n => q(bb_list_NUMBER_OF_SPEACIES))
+      if (n > 1) then
+        call bb_list_run_so3bb(q, s, W, cutoff=cutoff, ub_cutoff=ub_cutoff, &
+       &                        difflim=difflim, maxeval=maxeval)
+        return
+      end if
+      pq      = q_pointer(q)
+      pw      = w_pointer(q)
+      n_block = n
+      nmols(1) = bb_block_nmol(q(q(pq)))
+      nmol = nmols(1)
+      if (nmol <= 1) then
+        call bb_list_run(q, s, W, cutoff=cutoff, ub_cutoff=ub_cutoff, &
+       &                 difflim=difflim, maxeval=maxeval)
+        return
+      end if
+      l_stop_use = max(1_IK, min(l_stop, nmol - 1_IK))
+      ! Run initial sigma BB to get a starting UB
+      call bb_list_run(q, s, W, maxeval=0_IK)
+      if (bb_list_is_finished(q, s)) then
+        call bb_list_run(q, s, W, cutoff=cutoff, ub_cutoff=ub_cutoff, &
+       &                 difflim=difflim, maxeval=maxeval)
+        return
+      end if
+      ! Precompute unconstrained Fa
+      call bb_block_fa_eval_unconstrained(q(q(pq)), W(q(pw)), Fa_uncstr(:, :, 1))
+      call bb_block_xL_root(nmol, Fa_uncstr(:, :, 1), xL_uncstr, perm_stars(:, 1))
+      if (xL_uncstr >= W(bb_list_INDEX_TO_UPPERBOUND)) return
+      ! Run hybrid
+      found = .false.
+      call bb_block_sigma_so3bb_hybrid(q(q(pq)), W(q(pw)), nmol, l_stop_use, &
+     &                                  Fa_uncstr(:, :, 1), W(bb_list_INDEX_TO_UPPERBOUND), &
+     &                                  perm_out, found)
+      if (found) then
+        sb_off = bb_list_INDEX_TO_BESTSTATE
+        do j = 1, nmol
+          if (perm_out(j) >= 1 .and. perm_out(j) <= nmol) &
+            s(sb_off + perm_out(j) - 1) = j
+        end do
+      end if
+      W(bb_list_INDEX_TO_N_EVAL) = ONE
+    end associate
+  end subroutine bb_list_run_sigma_so3bb_hybrid
 !
 end module mod_bb_list
 
