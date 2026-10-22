@@ -45,6 +45,7 @@ module mod_mobbrmsd
   public :: mobbrmsd_run_hybrid
   public :: mobbrmsd_run_swap_so3bb_analyze
   public :: mobbrmsd_run_exact_so3bb
+  public :: mobbrmsd_run_exact_so3bb_profiled
 !
 !| mol_block_input (for python interface)
   type mol_block_input
@@ -528,6 +529,41 @@ contains
     end associate
     deallocate(T)
   end subroutine mobbrmsd_run_exact_so3bb
+!
+!| Profile exact SO3BB: records per-sigma-leaf SO3BB timing and node counts.
+  subroutine mobbrmsd_run_exact_so3bb_profiled( &
+ &    this, state, X, Y, UB_so3_out, n_ls_out, n_lso3_out, &
+ &    leaf_ran, leaf_so3_n, leaf_us, max_leaf)
+    type(mobbrmsd), intent(in)          :: this
+    type(mobbrmsd_state), intent(inout) :: state
+    real(RK), intent(in)                :: X(*), Y(*)
+    real(RK), intent(out)               :: UB_so3_out
+    integer(IK), intent(out)            :: n_ls_out, n_lso3_out
+    integer(IK), intent(in)             :: max_leaf
+    logical, intent(out)                :: leaf_ran(max_leaf)
+    integer(IK), intent(out)            :: leaf_so3_n(max_leaf)
+    real(RK), intent(out)               :: leaf_us(max_leaf)
+    real(RK), allocatable :: T(:)
+    call mobbrmsd_state_init(state, 0_IK, mobbrmsd_n_atoms(this), this%s)
+    allocate(T(mobbrmsd_memsize(this)))
+    call bb_list_setup(this%q, state%s, X, Y, T)
+    call bb_list_run_exact_so3bb_profiled(this%q, state%s, T, UB_so3_out, &
+   &    n_ls_out, n_lso3_out, leaf_ran, leaf_so3_n, leaf_us, max_leaf)
+    associate ( &
+ &     ac => state%z(mobbrmsd_state_INDEX_TO_AUTOCORR), &
+ &     ub => state%z(mobbrmsd_state_INDEX_TO_UPPERBOUND), &
+ &     lb => state%z(mobbrmsd_state_INDEX_TO_LOWERBOUND), &
+ &     ne => state%z(mobbrmsd_state_INDEX_TO_N_EVAL), &
+ &     lr => state%z(mobbrmsd_state_INDEX_TO_LOG_RATIO), &
+ &     bbac => T(bb_list_INDEX_TO_AUTOCORR), &
+ &     bblb => T(bb_list_INDEX_TO_LOWERBOUND), &
+ &     bbne => T(bb_list_INDEX_TO_N_EVAL), &
+ &     bbln => T(bb_list_INDEX_TO_LOG_N_COMB) &
+    )
+      ac = bbac;  ub = UB_so3_out;  lb = bblb;  ne = bbne;  lr = LOG(bbne) - bbln
+    end associate
+    deallocate(T)
+  end subroutine mobbrmsd_run_exact_so3bb_profiled
 !
 !| Returns spatial dimension
   pure elemental function mobbrmsd_n_dims(this) result(res)

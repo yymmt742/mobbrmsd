@@ -28,6 +28,7 @@ module mod_bb_list
   public :: bb_list_run_sigma_so3bb_hybrid
   public :: bb_list_run_swap_so3bb_analyze
   public :: bb_list_run_exact_so3bb
+  public :: bb_list_run_exact_so3bb_profiled
 !
   integer(IK), parameter :: header_size = 1
   integer(IK), parameter :: bb_list_NUMBER_OF_SPEACIES = 1 ! number of block
@@ -1170,6 +1171,103 @@ contains
       UB_so3_out = UB_so3
     end associate
   end subroutine bb_list_run_exact_so3bb
+!
+!| Profile exact SO3BB: records per-sigma-leaf SO3BB work counts and wall times.
+!  Non-pure — uses system_clock for timing.
+!  leaf_ran(i)    : .true. if leaf i triggered SO3BB (cv < UB_so3 at visit time)
+!  leaf_so3_n(i)  : number of SO3BB leaf nodes evaluated for sigma leaf i
+!  leaf_us(i)     : wall clock time in microseconds for that SO3BB call (0 if skipped)
+!  n_ls_out       : total sigma leaves visited
+  subroutine bb_list_run_exact_so3bb_profiled(q, s, W, UB_so3_out, &
+ &    n_ls_out, n_lso3_out, leaf_ran, leaf_so3_n, leaf_us, max_leaf)
+    integer(IK), intent(in)    :: q(*)
+    integer(IK), intent(inout) :: s(*)
+    real(RK), intent(inout)    :: W(*)
+    real(RK), intent(out)      :: UB_so3_out
+    integer(IK), intent(out)   :: n_ls_out, n_lso3_out
+    integer(IK), intent(in)    :: max_leaf
+    logical, intent(out)       :: leaf_ran(max_leaf)
+    integer(IK), intent(out)   :: leaf_so3_n(max_leaf)
+    real(RK), intent(out)      :: leaf_us(max_leaf)
+    integer(IK) :: pq, ps, pw, cr, t_prev, t_now
+    real(RK)    :: UB_so3
+
+    UB_so3_out = RHUGE; n_ls_out = 0; n_lso3_out = 0
+    leaf_ran = .false.; leaf_so3_n = 0; leaf_us = ZERO
+
+    associate ( &
+ &    n => q(bb_list_NUMBER_OF_SPEACIES), &
+ &    b => s(bb_list_INDEX_TO_SPEACIES), &
+ &    ub => W(bb_list_INDEX_TO_UPPERBOUND), &
+ &    lb => W(bb_list_INDEX_TO_LOWERBOUND) &
+ &    )
+      b = MAX(b, 1)
+      pq = q_pointer(q); ps = s_pointer(q); pw = w_pointer(q)
+      call system_clock(count_rate=cr)
+      call system_clock(t_prev)  ! start of search
+
+      UB_so3 = RHUGE
+      ub = UB_so3
+      call update_lowerbound(b, q(pq), q(ps), q(pw), q, s, W)
+
+      do
+        do
+          call bb_block_descend(UB_so3, q(q(pq + b - 1)), s(q(ps + b - 1)), W(q(pw + b - 1)))
+          if (b == n .or. bb_block_tree_is_empty(q(q(pq + b - 1)), s(q(ps + b - 1)))) exit
+          b = b + 1
+          call bb_block_inheritance( &
+         &  q(q(pq + b - 1)), s(q(ps + b - 1)), W(q(pw + b - 1)), &
+         &  q(q(pq + b - 2)), s(q(ps + b - 2)), W(q(pw + b - 2)))
+        end do
+
+        if (bb_block_is_bottom(q(q(pq + b - 1)), s(q(ps + b - 1))) .and. b == n) then
+          block
+            real(RK)    :: cv, Cmat(DD), G, neg_so3
+            integer(IK) :: perm(SO3BB_MAX_NMOL), nmol, n_lv, il
+            n_ls_out = n_ls_out + 1
+            il = n_ls_out
+            nmol = bb_block_nmol(q(q(pq + b - 1)))
+            cv = bb_block_current_value(q(q(pq + b - 1)), s(q(ps + b - 1)), W(q(pw + b - 1)))
+            !-- Record inter-leaf time (time since previous leaf or start of search) --
+            call system_clock(t_now)
+            if (il <= max_leaf) then
+              leaf_us(il) = real(t_now - t_prev, RK) / real(cr, RK) * 1.0e3_RK  ! ms
+            end if
+            t_prev = t_now
+            if (cv < UB_so3 .and. il <= max_leaf) then
+              leaf_ran(il) = .true.
+              call bb_block_current_perm(q(q(pq + b - 1)), s(q(ps + b - 1)), nmol, perm)
+              G = ZERO; Cmat = ZERO
+              call bb_block_cmat_add_perm(q(q(pq + b - 1)), W(q(pw + b - 1)), nmol, perm, G, Cmat)
+              call bb_block_cmat_so3bb(Cmat, UB_so3, neg_so3, n_lv)
+              leaf_so3_n(il) = n_lv
+              n_lso3_out = n_lso3_out + n_lv
+              if (neg_so3 < UB_so3) then
+                UB_so3 = neg_so3
+                ub = UB_so3
+                call save_state(q(pq), q(ps), q, s)
+              end if
+            end if
+          end block
+        end if
+
+        call update_lowerbound(b, q(pq), q(ps), q(pw), q, s, W)
+        do
+          call bb_block_ascend(UB_so3, q(q(pq + b - 1)), s(q(ps + b - 1)), W(q(pw + b - 1)))
+          if (b == 1 .or. bb_block_is_left( &
+         &    UB_so3, q(q(pq + b - 1)), s(q(ps + b - 1)), W(q(pw + b - 1)))) exit
+          b = b - 1
+        end do
+
+        if (bb_list_is_finished(q, s)) exit
+        ub = UB_so3
+        call update_lowerbound(b, q(pq), q(ps), q(pw), q, s, W)
+        if (lb >= UB_so3) exit
+      end do
+
+      UB_so3_out = UB_so3
+    end associate
+  end subroutine bb_list_run_exact_so3bb_profiled
 !
 end module mod_bb_list
 
