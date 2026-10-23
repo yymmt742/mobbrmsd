@@ -46,6 +46,8 @@ module mod_mobbrmsd
   public :: mobbrmsd_run_swap_so3bb_analyze
   public :: mobbrmsd_run_exact_so3bb
   public :: mobbrmsd_run_exact_so3bb_profiled
+  public :: mobbrmsd_run_so3bb_prio
+  public :: mobbrmsd_run_sigma
 !
 !| mol_block_input (for python interface)
   type mol_block_input
@@ -529,6 +531,64 @@ contains
     end associate
     deallocate(T)
   end subroutine mobbrmsd_run_exact_so3bb
+!
+!| Priority-scheduled SO3BB wrapper: Phase 1 collects sigma leaves (cv-sorted),
+!  Phase 2 evaluates SO3BB in cv-ascending order for fast UB_so3 tightening.
+  subroutine mobbrmsd_run_so3bb_prio( &
+ &    this, state, X, Y, UB_so3_out, n_leaves_sigma, n_leaves_so3)
+    type(mobbrmsd), intent(in)          :: this
+    type(mobbrmsd_state), intent(inout) :: state
+    real(RK), intent(in)                :: X(*), Y(*)
+    real(RK), intent(out)               :: UB_so3_out
+    integer(IK), intent(out)            :: n_leaves_sigma, n_leaves_so3
+    real(RK), allocatable :: T(:)
+    call mobbrmsd_state_init(state, 0_IK, mobbrmsd_n_atoms(this), this%s)
+    allocate(T(mobbrmsd_memsize(this)))
+    call bb_list_setup(this%q, state%s, X, Y, T)
+    call bb_list_run_so3bb_prio(this%q, state%s, T, &
+   &    UB_so3_out, n_leaves_sigma, n_leaves_so3)
+    associate ( &
+ &     ac => state%z(mobbrmsd_state_INDEX_TO_AUTOCORR), &
+ &     ub => state%z(mobbrmsd_state_INDEX_TO_UPPERBOUND), &
+ &     lb => state%z(mobbrmsd_state_INDEX_TO_LOWERBOUND), &
+ &     ne => state%z(mobbrmsd_state_INDEX_TO_N_EVAL), &
+ &     lr => state%z(mobbrmsd_state_INDEX_TO_LOG_RATIO), &
+ &     bbac => T(bb_list_INDEX_TO_AUTOCORR), &
+ &     bblb => T(bb_list_INDEX_TO_LOWERBOUND), &
+ &     bbne => T(bb_list_INDEX_TO_N_EVAL), &
+ &     bbln => T(bb_list_INDEX_TO_LOG_N_COMB) &
+    )
+      ac = bbac;  ub = UB_so3_out;  lb = bblb;  ne = bbne;  lr = LOG(bbne) - bbln
+    end associate
+    deallocate(T)
+  end subroutine mobbrmsd_run_so3bb_prio
+!
+!| Vanilla sigma BB (no SO3BB): runs bb_list_run to convergence.
+  subroutine mobbrmsd_run_sigma(this, state, X, Y)
+    type(mobbrmsd), intent(in)          :: this
+    type(mobbrmsd_state), intent(inout) :: state
+    real(RK), intent(in)                :: X(*), Y(*)
+    real(RK), allocatable :: T(:)
+    call mobbrmsd_state_init(state, 0_IK, mobbrmsd_n_atoms(this), this%s)
+    allocate(T(mobbrmsd_memsize(this)))
+    call bb_list_setup(this%q, state%s, X, Y, T)
+    call bb_list_run(this%q, state%s, T)
+    associate ( &
+ &   ac => state%z(mobbrmsd_state_INDEX_TO_AUTOCORR), &
+ &   ub => state%z(mobbrmsd_state_INDEX_TO_UPPERBOUND), &
+ &   lb => state%z(mobbrmsd_state_INDEX_TO_LOWERBOUND), &
+ &   ne => state%z(mobbrmsd_state_INDEX_TO_N_EVAL), &
+ &   lr => state%z(mobbrmsd_state_INDEX_TO_LOG_RATIO), &
+ &   bbac => T(bb_list_INDEX_TO_AUTOCORR), &
+ &   bbub => T(bb_list_INDEX_TO_UPPERBOUND), &
+ &   bblb => T(bb_list_INDEX_TO_LOWERBOUND), &
+ &   bbne => T(bb_list_INDEX_TO_N_EVAL), &
+ &   bbln => T(bb_list_INDEX_TO_LOG_N_COMB) &
+    )
+      ac = bbac; ub = bbub; lb = bblb; ne = bbne; lr = LOG(bbne) - bbln
+    end associate
+    deallocate(T)
+  end subroutine mobbrmsd_run_sigma
 !
 !| Profile exact SO3BB: records per-sigma-leaf SO3BB timing and node counts.
   subroutine mobbrmsd_run_exact_so3bb_profiled( &

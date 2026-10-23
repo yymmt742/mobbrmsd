@@ -74,6 +74,7 @@ module mod_bb_block
   public :: bb_block_sigma_bb_cs_rem_koffset
   public :: bb_block_sigma_so3bb_hybrid
   public :: bb_block_cmat_so3bb
+  public :: bb_block_cmat_so3bb_deep
   public :: bb_block_current_perm
   public :: SO3BB_MAX_NMOL
   public :: SO3BB_MAX_NBLOCK
@@ -2153,6 +2154,69 @@ contains
       end if
     end do so3_tree
   end subroutine bb_block_cmat_so3bb
+!
+!| SO3 B&B without depth cutoff: traverses until UB-based pruning terminates (exact SO3 optimal).
+  pure subroutine bb_block_cmat_so3bb_deep(Cmat, UB, neg_lmax_so3, n_leaves)
+    real(RK), intent(in)     :: Cmat(DD), UB
+    real(RK), intent(out)    :: neg_lmax_so3
+    integer(IK), intent(out) :: n_leaves
+    integer(IK), parameter :: D_CONV   = 30_IK
+    integer(IK), parameter :: MAX_NCS  = D_CONV + 2
+    integer(IK), parameter :: STK_SIZE = D_CONV + 3
+    real(RK)    :: Kmat(4, 4), lam(4), Vmat(4, 4)
+    real(RK)    :: stk_CS(4, MAX_NCS, STK_SIZE)
+    integer(IK) :: stk_ncs(STK_SIZE), stk_depth(STK_SIZE), stk_oct(3, STK_SIZE)
+    real(RK)    :: CS_cur(4, MAX_NCS), axis(4), cu_val
+    integer(IK) :: sp, d_cur, ncs_cur, oct_cur(3), oct_child(3)
+    real(RK)    :: UB_loc
+
+    n_leaves     = 0
+    UB_loc       = UB
+    neg_lmax_so3 = UB
+
+    call build_K(reshape(Cmat, [D, D]), Kmat)
+    call eigh4(Kmat, lam, Vmat)
+    if (-lam(4) >= UB_loc) return  ! Phase A prune
+
+    sp = 1
+    stk_ncs(sp) = 1;  stk_CS(:, :, sp) = ZERO;  stk_CS(1, 1, sp) = ONE
+    stk_depth(sp) = 0;  stk_oct(:, sp) = 0
+
+    so3_tree: do while (sp > 0)
+      d_cur   = stk_depth(sp);  ncs_cur = stk_ncs(sp)
+      CS_cur(:, 1:ncs_cur) = stk_CS(:, 1:ncs_cur, sp)
+      oct_cur = stk_oct(:, sp)
+      sp = sp - 1
+
+      call constrained_upper(Kmat, lam, Vmat, CS_cur, ncs_cur, SO3_TOL, cu_val)
+      if (-cu_val >= UB_loc) cycle so3_tree
+
+      if (d_cur >= D_CONV) then
+        n_leaves = n_leaves + 1
+        if (-cu_val < UB_loc) then;  UB_loc = -cu_val;  neg_lmax_so3 = UB_loc;  end if
+      else
+        if (sp + 2 <= STK_SIZE) then
+          call so3_next_axis_blk(d_cur, oct_cur, axis)
+          ! Right child (-axis)
+          sp = sp + 1
+          stk_depth(sp) = d_cur + 1;  stk_ncs(sp) = ncs_cur + 1
+          stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+          stk_CS(:, ncs_cur + 1, sp) = -axis
+          oct_child = oct_cur
+          if (d_cur < 3) oct_child(d_cur + 1) = -1_IK
+          stk_oct(:, sp) = oct_child
+          ! Left child (+axis)
+          sp = sp + 1
+          stk_depth(sp) = d_cur + 1;  stk_ncs(sp) = ncs_cur + 1
+          stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+          stk_CS(:, ncs_cur + 1, sp) = axis
+          oct_child = oct_cur
+          if (d_cur < 3) oct_child(d_cur + 1) = 1_IK
+          stk_oct(:, sp) = oct_child
+        end if
+      end if
+    end do so3_tree
+  end subroutine bb_block_cmat_so3bb_deep
 !
 ! Private helper: compute SO3 split axis from tree depth and octant (mirrors so3_next_axis in mod_bb_list).
   pure subroutine so3_next_axis_blk(depth, oct, axis)

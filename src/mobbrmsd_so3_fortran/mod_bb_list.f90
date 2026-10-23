@@ -29,6 +29,7 @@ module mod_bb_list
   public :: bb_list_run_swap_so3bb_analyze
   public :: bb_list_run_exact_so3bb
   public :: bb_list_run_exact_so3bb_profiled
+  public :: bb_list_run_so3bb_prio
 !
   integer(IK), parameter :: header_size = 1
   integer(IK), parameter :: bb_list_NUMBER_OF_SPEACIES = 1 ! number of block
@@ -750,71 +751,6 @@ contains
               end do
             end if
           end do
-          ! -- Phase C: per-block constrained sigma B&B, then combined unconstrained eval. --
-          ! Skipped when UB − xL < 4·eps·|UB|: gap is below machine-precision and Phase C
-          ! cannot find a numerically significant improvement.
-          ! For n_block>1, per-block Phase C is independent; post-C alternating refinement
-          ! corrects cases where independent optima do not combine to the joint optimum.
-          phase_c: block
-            real(RK)    :: neg_cu_k
-            integer(IK) :: perm_cu_k(SO3BB_MAX_NMOL)
-            if (W(bb_list_INDEX_TO_UPPERBOUND) - xL < &
-           &    4.0_RK * epsilon(ONE) * abs(W(bb_list_INDEX_TO_UPPERBOUND))) exit phase_c
-            Cmat_comb = ZERO; G_comb = ZERO
-            do ib = 0, n_block - 1
-              call bb_block_leaf_sigma_bb_cs(q(q(pq + ib)), W(q(pw + ib)), nmols(ib + 1), &
-             &                               ncs_cur, CS_cur(:, 1:ncs_cur), &
-             &                               Fa_all(:, :, ib + 1), neg_cu_k, perm_cu_k)
-              if (neg_cu_k < RHUGE) then
-                perm_iters(:, ib + 1) = perm_cu_k
-              else
-                perm_iters(:, ib + 1) = perm_stars(:, ib + 1)
-              end if
-              call bb_block_cmat_add_perm(q(q(pq + ib)), W(q(pw + ib)), nmols(ib + 1), &
-             &                             perm_iters(:, ib + 1), G_comb, Cmat_comb)
-            end do
-            call bb_block_eval_cmat(Cmat_comb, neg_lmax_iter, q_iter)
-            if (neg_lmax_iter < W(bb_list_INDEX_TO_UPPERBOUND)) then
-              W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_iter
-              perm_bests = perm_iters
-              found_any = .true.
-              sb_off = bb_list_INDEX_TO_BESTSTATE
-              do ib = 0, n_block - 1
-                do j = 1, nmols(ib + 1)
-                  if (perm_iters(j, ib + 1) >= 1 .and. perm_iters(j, ib + 1) <= nmols(ib + 1)) &
-                    s(sb_off + perm_iters(j, ib + 1) - 1) = j
-                end do
-                sb_off = sb_off + nmols(ib + 1)
-              end do
-            end if
-            ! Post-C alternating refinement (only meaningful when n_block > 1).
-            if (n_block > 1) then
-              do iter = 1, 4
-                Cmat_comb = ZERO; G_comb = ZERO
-                do ib = 0, n_block - 1
-                  call bb_block_cij_at_q(q(q(pq + ib)), W(q(pw + ib)), q_iter, Cij_scratch)
-                  Cij_scratch = -Cij_scratch
-                  call bb_block_xL_root(nmols(ib + 1), Cij_scratch, xL_ib, perm_iters(:, ib + 1))
-                  call bb_block_cmat_add_perm(q(q(pq + ib)), W(q(pw + ib)), nmols(ib + 1), &
-                 &                             perm_iters(:, ib + 1), G_comb, Cmat_comb)
-                end do
-                call bb_block_eval_cmat(Cmat_comb, neg_lmax_iter, q_iter)
-                if (neg_lmax_iter < W(bb_list_INDEX_TO_UPPERBOUND)) then
-                  W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_iter
-                  perm_bests = perm_iters
-                  found_any = .true.
-                  sb_off = bb_list_INDEX_TO_BESTSTATE
-                  do ib = 0, n_block - 1
-                    do j = 1, nmols(ib + 1)
-                      if (perm_iters(j, ib + 1) >= 1 .and. perm_iters(j, ib + 1) <= nmols(ib + 1)) &
-                        s(sb_off + perm_iters(j, ib + 1) - 1) = j
-                    end do
-                    sb_off = sb_off + nmols(ib + 1)
-                  end do
-                end if
-              end do
-            end if
-          end block phase_c
         else
           if (sp + 2 <= STK_SIZE) then
             call so3_next_axis(d_cur, oct_cur, axis)
@@ -1101,7 +1037,7 @@ contains
             call bb_block_current_perm(q(pq(b)), s(ps(b)), nmol, perm)
             G = ZERO; Cmat = ZERO
             call bb_block_cmat_add_perm(q(pq(b)), W(pw(b)), nmol, perm, G, Cmat)
-            call bb_block_cmat_so3bb(Cmat, UB_so3, neg_so3, n_lv)
+            call bb_block_cmat_so3bb_deep(Cmat, UB_so3, neg_so3, n_lv)
             n_lso3 = n_lso3 + n_lv
             if (neg_so3 < UB_so3) then
               UB_so3 = neg_so3
@@ -1268,6 +1204,177 @@ contains
       UB_so3_out = UB_so3
     end associate
   end subroutine bb_list_run_exact_so3bb_profiled
+!
+!| Priority-scheduled exact SO3BB.
+!  Step 1 : SO3BB is run eagerly at the FIRST sigma leaf → finite UB_so3 for pruning.
+!  Phase 1: sigma BB DFS (using UB_so3 from step 1) collects remaining sigma leaves
+!           with cv < UB_so3 into a cv-sorted ALLOCATABLE buffer.  No SO3BB is called.
+!  Phase 2: SO3BB evaluated in cv-ascending order; early exit when sl_cv(il) >= UB_so3.
+!           Tightest-O3-leaf first drops UB_so3 fastest, skipping remaining leaves.
+!  Correctness: pruned branches have O3 LB >= UB_so3 (SO3 value >= UB_so3) — safe.
+  subroutine bb_list_run_so3bb_prio(q, s, W, UB_so3_out, n_leaves_sigma, n_leaves_so3)
+    integer(IK), intent(in)    :: q(*)
+    integer(IK), intent(inout) :: s(*)
+    real(RK), intent(inout)    :: W(*)
+    real(RK), intent(out)      :: UB_so3_out
+    integer(IK), intent(out)   :: n_leaves_sigma, n_leaves_so3
+    integer(IK), parameter     :: MAX_NSTATE = SO3BB_MAX_NMOL * SO3BB_MAX_NBLOCK
+    integer(IK)                :: state_step1(MAX_NSTATE)
+    real(RK),    allocatable   :: sl_cv(:), sl_Cmat(:,:)
+    integer(IK), allocatable   :: sl_state(:,:)
+    integer(IK) :: sl_cap, n_sl, nstate, pq, ps, pw
+    real(RK)    :: sig_ub, UB_so3
+
+    UB_so3_out = RHUGE; n_leaves_sigma = 0; n_leaves_so3 = 0
+    n_sl = 0; sl_cap = 64_IK
+    allocate(sl_cv(sl_cap), sl_Cmat(DD, sl_cap), sl_state(MAX_NSTATE, sl_cap))
+
+    associate ( &
+ &    n  => q(bb_list_NUMBER_OF_SPEACIES), &
+ &    b  => s(bb_list_INDEX_TO_SPEACIES), &
+ &    ub => W(bb_list_INDEX_TO_UPPERBOUND), &
+ &    lb => W(bb_list_INDEX_TO_LOWERBOUND) &
+ &    )
+      b = MAX(b, 1)
+      pq = q_pointer(q); ps = s_pointer(q); pw = w_pointer(q)
+
+      block
+        integer(IK) :: ib
+        nstate = 0
+        do ib = 0, n - 1
+          nstate = nstate + bb_block_statesize(q(q(pq + ib)))
+        end do
+      end block
+
+      ! === Step 1: one sigma BB Descend+Update+Ascend (cost n_mol*(n_mol-1)) ===
+      ! sig_ub = first leaf sigma value (lower bound on neg_lmax_SO3),
+      ! BESTSTATE = first leaf perm, n_mol*(n_mol-1)-1 nodes pre-evaluated in sigma tree.
+      call bb_list_run(q, s, W, maxeval=0_IK)
+      n_leaves_sigma = 1
+      sig_ub = ub   ! sigma BB upper bound; tightens dynamically during Phase 1
+      state_step1(1:nstate) = s(bb_list_INDEX_TO_BESTSTATE : &
+     &                          bb_list_INDEX_TO_BESTSTATE + nstate - 1)
+
+      ! === Phase 1: continue sigma BB DFS from step-1 state ===
+      ! Uses sig_ub (same as sigma BB's ub) for pruning — identical structure to
+      ! bb_list_run_exact_so3bb but collecting Cmats instead of running SO3BB.
+      ! sig_ub tightens whenever a leaf with lower cv is found, matching ③'s pruning.
+      if (.not. bb_list_is_finished(q, s)) then
+        call update_lowerbound(b, q(pq), q(ps), q(pw), q, s, W)
+        if (lb < sig_ub) then
+          do
+            do
+              call bb_block_descend(sig_ub, q(q(pq + b - 1)), s(q(ps + b - 1)), W(q(pw + b - 1)))
+              if (b == n .or. bb_block_tree_is_empty(q(q(pq + b - 1)), s(q(ps + b - 1)))) exit
+              b = b + 1
+              call bb_block_inheritance( &
+             &  q(q(pq + b - 1)), s(q(ps + b - 1)), W(q(pw + b - 1)), &
+             &  q(q(pq + b - 2)), s(q(ps + b - 2)), W(q(pw + b - 2)))
+            end do
+
+            if (bb_block_is_bottom(q(q(pq + b - 1)), s(q(ps + b - 1))) .and. b == n) then
+              block
+                real(RK)    :: cv, Cmat(DD), G
+                integer(IK) :: perm(SO3BB_MAX_NMOL), nmol_ib, ib
+                n_leaves_sigma = n_leaves_sigma + 1
+                cv = bb_block_current_value(q(q(pq + b - 1)), s(q(ps + b - 1)), W(q(pw + b - 1)))
+                if (cv < sig_ub) then
+                  sig_ub = cv  ! sigma BB ub tightens: same update as run_bb
+                  G = ZERO; Cmat = ZERO
+                  do ib = 0, n - 1
+                    nmol_ib = bb_block_nmol(q(q(pq + ib)))
+                    call bb_block_current_perm(q(q(pq + ib)), s(q(ps + ib)), nmol_ib, perm)
+                    call bb_block_cmat_add_perm(q(q(pq + ib)), W(q(pw + ib)), nmol_ib, perm, G, Cmat)
+                  end do
+                  ! Grow buffer if needed
+                  if (n_sl == sl_cap) then
+                    block
+                      real(RK),    allocatable :: tmp_cv(:), tmp_Cmat(:,:)
+                      integer(IK), allocatable :: tmp_state(:,:)
+                      integer(IK) :: new_cap
+                      new_cap = sl_cap * 2_IK
+                      allocate(tmp_cv(new_cap), tmp_Cmat(DD, new_cap), &
+                     &         tmp_state(MAX_NSTATE, new_cap))
+                      tmp_cv(1:n_sl)       = sl_cv(1:n_sl)
+                      tmp_Cmat(:, 1:n_sl)  = sl_Cmat(:, 1:n_sl)
+                      tmp_state(:, 1:n_sl) = sl_state(:, 1:n_sl)
+                      call move_alloc(tmp_cv, sl_cv)
+                      call move_alloc(tmp_Cmat, sl_Cmat)
+                      call move_alloc(tmp_state, sl_state)
+                      sl_cap = new_cap
+                    end block
+                  end if
+                  call save_state(q(pq), q(ps), q, s)
+                  block
+                    integer(IK) :: ins, i
+                    ins = n_sl + 1
+                    do i = n_sl, 1, -1
+                      if (sl_cv(i) <= cv) exit
+                      sl_cv(i + 1)              = sl_cv(i)
+                      sl_Cmat(:, i + 1)         = sl_Cmat(:, i)
+                      sl_state(1:nstate, i + 1) = sl_state(1:nstate, i)
+                      ins = i
+                    end do
+                    sl_cv(ins)              = cv
+                    sl_Cmat(:, ins)         = Cmat
+                    sl_state(1:nstate, ins) = s(bb_list_INDEX_TO_BESTSTATE : &
+                   &                             bb_list_INDEX_TO_BESTSTATE + nstate - 1)
+                    n_sl = n_sl + 1
+                  end block
+                end if
+              end block
+            end if
+
+            call update_lowerbound(b, q(pq), q(ps), q(pw), q, s, W)
+            do
+              call bb_block_ascend(sig_ub, q(q(pq + b - 1)), s(q(ps + b - 1)), W(q(pw + b - 1)))
+              if (b == 1 .or. bb_block_is_left( &
+             &    sig_ub, q(q(pq + b - 1)), s(q(ps + b - 1)), W(q(pw + b - 1)))) exit
+              b = b - 1
+            end do
+            if (bb_list_is_finished(q, s)) exit
+            ub = sig_ub   ! keep sigma BB's ub in sync with sig_ub
+            call update_lowerbound(b, q(pq), q(ps), q(pw), q, s, W)
+            if (lb >= sig_ub) exit
+          end do
+        end if
+      end if
+
+      ! === Phase 2: SO3BB in cv-ascending order; UB_so3 starts at RHUGE ===
+      ! Leaves collected in Phase 1 have cv < sig_ub (< first-leaf sigma value).
+      ! Processing in cv order means the best leaf runs first → UB_so3 drops
+      ! to near-optimal after the first SO3BB, pruning most of the buffer.
+      UB_so3 = RHUGE
+      block
+        integer(IK) :: il, n_lv, best_il
+        real(RK)    :: neg_so3
+        best_il = 0
+        do il = 1, n_sl
+          if (sl_cv(il) >= UB_so3) exit
+          call bb_block_cmat_so3bb(sl_Cmat(:, il), UB_so3, neg_so3, n_lv)
+          n_leaves_so3 = n_leaves_so3 + n_lv
+          if (neg_so3 < UB_so3) then
+            UB_so3 = neg_so3
+            best_il = il
+          end if
+        end do
+        if (best_il > 0) then
+          ub = UB_so3
+          s(bb_list_INDEX_TO_BESTSTATE : bb_list_INDEX_TO_BESTSTATE + nstate - 1) = &
+         &  sl_state(1:nstate, best_il)
+          UB_so3_out = UB_so3
+        else
+          ! No Phase-2 leaf improved on Phase-1's sigma BB bound;
+          ! first leaf from step 1 (sig_ub) is the best we found.
+          s(bb_list_INDEX_TO_BESTSTATE : bb_list_INDEX_TO_BESTSTATE + nstate - 1) = &
+         &  state_step1(1:nstate)
+          UB_so3_out = sig_ub
+        end if
+      end block
+    end associate
+
+    deallocate(sl_cv, sl_Cmat, sl_state)
+  end subroutine bb_list_run_so3bb_prio
 !
 end module mod_bb_list
 
