@@ -1667,7 +1667,14 @@ contains
             rem_mols(1:nmol_rem), rem_pos(1:nmol_rem), &
             ncs_cur, CS_cur(:, 1:ncs_cur), Fa_rem_local)
           if (nmol_rem > 1) then
-            call bb_block_xL_root_gap(nmol_rem, Fa_rem_local, xL_rem, perm_rem, delta_lb)
+            block
+              real(RK) :: delta_intra
+              call bb_block_xL_root_gap(nmol_rem, Fa_rem_local, xL_rem, perm_rem, delta_lb)
+              call bb_block_intra_sym_gap(q(q(pq)), W(q(pw)), nmol_rem, &
+                rem_mols(1:nmol_rem), rem_pos(1:nmol_rem), perm_rem, &
+                ncs_cur, CS_cur(:, 1:ncs_cur), delta_intra)
+              delta_lb = min(delta_lb, delta_intra)
+            end block
           else
             call bb_block_xL_root(nmol_rem, Fa_rem_local, xL_rem, perm_rem)
             delta_lb = ZERO
@@ -1675,8 +1682,10 @@ contains
         else
           xL_rem = ZERO; delta_lb = ZERO; perm_rem = 0
         end if
-        ! LAP gap pruning: σ_rem* is provably uniform in CS when
-        !   16 * G_rem² * ε² < delta_lb²  (ε = chord diameter of CS on S³)
+        ! LAP gap pruning: (σ_rem*, τ_rem*) are provably uniform in CS when
+        !   16 * G_rem² * ε² < delta_lb²,  delta_lb = min(delta_inter, delta_intra)
+        !   delta_inter: inter-molecular LAP gap (bb_block_xL_root_gap)
+        !   delta_intra: min over assigned pairs of (CU_best - CU_second) over symmetry ops
         !   ε² = 4 for d<3, ε² = 2 for d≥3 (see bb_list_run_so3bb for derivation)
         lap_gap_fires = .false.
         if (nmol_rem > 1 .and. delta_lb > ZERO) then

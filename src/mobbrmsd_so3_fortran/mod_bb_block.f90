@@ -72,6 +72,7 @@ module mod_bb_block
   public :: bb_block_cmat_add_perm
   public :: bb_block_eval_cmat
   public :: bb_block_fa_eval_cs_rem
+  public :: bb_block_intra_sym_gap
   public :: bb_block_sigma_bb_cs_rem_koffset
   public :: bb_block_sigma_so3bb_hybrid
   public :: bb_block_cmat_so3bb
@@ -1852,6 +1853,53 @@ contains
       end do
     end associate
   end subroutine bb_block_fa_eval_cs_rem
+!
+!| Intra-molecular symmetry gap for the LAP-assigned pairs.
+!  For each pair (ia, perm(ia)), gap_i = CU_best - CU_second over s.
+!  Returns delta_intra = min_ia gap_i.  RHUGE when nsym <= 1 (no symmetry constraint).
+  pure subroutine bb_block_intra_sym_gap(q, W, nmol_rem, rem_mols, rem_pos, perm, ncs, CS, delta_intra)
+    integer(IK), intent(in)  :: q(*), nmol_rem, rem_mols(nmol_rem), rem_pos(nmol_rem)
+    integer(IK), intent(in)  :: perm(SO3BB_MAX_NMOL), ncs
+    real(RK), intent(in)     :: W(*), CS(4, ncs)
+    real(RK), intent(out)    :: delta_intra
+    integer(IK) :: nmol_tot, nsym, s, k_base, cb_q, cl_q, ia, ib
+    real(RK)    :: Kij(4, 4), lij(4), Vij(4, 4), Cij(D, D)
+    real(RK)    :: ub_s, ub_best, ub_second, pair_gap
+    associate ( &
+   &  qcov => q(INDEX_TO_Q_COV), &
+   &  qmol => q_POINTER_TO_Q_MOL, &
+   &  xcov => w_POINTER_TO_X_COV &
+   &  )
+      nsym = mol_block_nsym(q(qmol))
+      if (nsym <= 1) then
+        delta_intra = RHUGE
+        return
+      end if
+      nmol_tot = mol_block_nmol(q(qmol))
+      cb_q     = c_matrix_blocksize(q(qcov))
+      cl_q     = cb_q * nmol_tot
+      delta_intra = RHUGE
+      do ia = 1, nmol_rem
+        ib = perm(ia)
+        if (ib < 1 .or. ib > nmol_rem) cycle
+        ub_best = -RHUGE; ub_second = -RHUGE
+        do s = 1, nsym
+          k_base = cl_q * (rem_pos(ib) - 1) + cb_q * (rem_mols(ia) - 1) + DD * (s - 1) + 2
+          call copy(DD, W(xcov + k_base - 1), Cij(1, 1))
+          call build_K(Cij, Kij)
+          call eigh4(Kij, lij, Vij)
+          call constrained_upper(Kij, lij, Vij, CS, ncs, SO3_TOL, ub_s)
+          if (ub_s > ub_best) then
+            ub_second = ub_best; ub_best = ub_s
+          else if (ub_s > ub_second) then
+            ub_second = ub_s
+          end if
+        end do
+        pair_gap = ub_best - ub_second
+        if (pair_gap < delta_intra) delta_intra = pair_gap
+      end do
+    end associate
+  end subroutine bb_block_intra_sym_gap
 !
 !| Sigma BB for remaining molecules with K_partial offset for tight CU bounds.
 !  rem_mols(ia): molecule indices in full block (1-indexed, outer-DFS ordering).
