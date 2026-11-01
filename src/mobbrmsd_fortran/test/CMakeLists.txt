@@ -5,6 +5,11 @@ foreach(prec IN ITEMS ${mobbrmsd_PRECISIONS})
     ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
     ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
     )
+  ADDTEST(test_bb_list_so3_${prec} xd ${prec} 32 "" "" ${moddir} ""
+    ${sources}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../mod_bb_list_so3.f90
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list_so3.f90
+    )
   ADDTEST(test_quartic_${prec} xd ${prec} 32 "" "" ${moddir} ""
     ${sources}
     ${CMAKE_CURRENT_SOURCE_DIR}/test_quartic.f90
