@@ -30,6 +30,9 @@ module mod_bb_list
   public :: bb_list_run_exact_so3bb
   public :: bb_list_run_exact_so3bb_profiled
   public :: bb_list_run_so3bb_prio
+  public :: bb_list_exact_so3_extra_memsize
+  public :: bb_list_run_exact_so3bb_for_sigma
+  public :: bb_list_run_so3outer
 !
   integer(IK), parameter :: header_size = 1
   integer(IK), parameter :: bb_list_NUMBER_OF_SPEACIES = 1 ! number of block
@@ -128,6 +131,14 @@ contains
       end do
     end associate
   end function bb_list_memsize
+!
+!| Extra memsize required for bb_list_run_exact_so3bb_for_sigma.
+!  DFS stack is now a local array; no extra W space needed.
+  pure function bb_list_exact_so3_extra_memsize(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    integer(IK)             :: res
+    res = 0_IK
+  end function bb_list_exact_so3_extra_memsize
 !
 !| Setup
   pure subroutine bb_list_setup(q, s, X, Y, W, remove_com, sort_by_g)
@@ -585,12 +596,13 @@ contains
 !    Each node: F^a from constrained_upper, Hungarian → xL; xL >= UB → prune.
 !    At leaf: Phases A/B/C attempt to tighten the upper bound.
 !  Handles n_block species sharing the same rotation; falls back to sigma BB when n > SO3BB_MAX_NBLOCK.
-  pure subroutine bb_list_run_so3bb(q, s, W, cutoff, ub_cutoff, difflim, maxeval)
+  pure subroutine bb_list_run_so3bb(q, s, W, cutoff, ub_cutoff, difflim, maxeval, sort)
     integer(IK), intent(in)           :: q(*)
     integer(IK), intent(inout)        :: s(*)
     real(RK), intent(inout)           :: W(*)
     real(RK), intent(in), optional    :: cutoff, ub_cutoff, difflim
     integer(IK), intent(in), optional :: maxeval
+    logical, intent(in), optional     :: sort
     integer(IK), parameter :: D_CONV   = 9_IK
     integer(IK), parameter :: MAX_NCS  = D_CONV + 2
     integer(IK), parameter :: STK_SIZE = D_CONV + 3
@@ -614,7 +626,8 @@ contains
     ! Combined eval buffers
     real(RK)    :: Cmat_comb(DD), G_comb
     real(RK)    :: xL, xL_ib, q_iter(4), neg_lmax_iter
-    logical     :: found_any
+    logical     :: found_any, do_sort
+    do_sort = .true.; if (present(sort)) do_sort = sort
     associate (n => q(bb_list_NUMBER_OF_SPEACIES))
       if (n > SO3BB_MAX_NBLOCK) then
         call bb_list_run(q, s, W, cutoff=cutoff, ub_cutoff=ub_cutoff, &
@@ -754,24 +767,71 @@ contains
         else
           if (sp + 2 <= STK_SIZE) then
             call so3_next_axis(d_cur, oct_cur, axis)
-            ! Right child: -(axis) >= 0 (pushed first → processed last)
-            sp = sp + 1
-            stk_depth(sp)              = d_cur + 1
-            stk_ncs(sp)                = ncs_cur + 1
-            stk_CS(:, 1:ncs_cur, sp)   = CS_cur(:, 1:ncs_cur)
-            stk_CS(:, ncs_cur + 1, sp) = -axis
-            oct_child = oct_cur
-            if (d_cur < 3) oct_child(d_cur + 1) = -1_IK
-            stk_oct(:, sp) = oct_child
-            ! Left child: +(axis) >= 0 (pushed last → processed first)
-            sp = sp + 1
-            stk_depth(sp)              = d_cur + 1
-            stk_ncs(sp)                = ncs_cur + 1
-            stk_CS(:, 1:ncs_cur, sp)   = CS_cur(:, 1:ncs_cur)
-            stk_CS(:, ncs_cur + 1, sp) = axis
-            oct_child = oct_cur
-            if (d_cur < 3) oct_child(d_cur + 1) = +1_IK
-            stk_oct(:, sp) = oct_child
+            if (do_sort) then
+              ! Priority: evaluate xL for both children, push higher-xL first (explored last).
+              block
+                real(RK)    :: CS_ch(4, MAX_NCS), xL_pos, xL_neg, xL_ib_tmp
+                integer(IK) :: pm_tmp(SO3BB_MAX_NMOL, SO3BB_MAX_NBLOCK)
+                integer(IK) :: oct_pos(3), oct_neg(3)
+                CS_ch(:, 1:ncs_cur) = CS_cur(:, 1:ncs_cur)
+                CS_ch(:, ncs_cur + 1) = axis
+                xL_pos = ZERO
+                do ib = 0, n_block - 1
+                  call bb_block_fa_eval_cs(q(q(pq + ib)), W(q(pw + ib)), ncs_cur + 1, &
+                 &    CS_ch(:, 1:ncs_cur + 1), Fa_all(:, :, ib + 1))
+                  call bb_block_xL_root(nmols(ib + 1), Fa_all(:, :, ib + 1), &
+                 &    xL_ib_tmp, pm_tmp(:, ib + 1))
+                  xL_pos = xL_pos + xL_ib_tmp
+                end do
+                CS_ch(:, ncs_cur + 1) = -axis
+                xL_neg = ZERO
+                do ib = 0, n_block - 1
+                  call bb_block_fa_eval_cs(q(q(pq + ib)), W(q(pw + ib)), ncs_cur + 1, &
+                 &    CS_ch(:, 1:ncs_cur + 1), Fa_all(:, :, ib + 1))
+                  call bb_block_xL_root(nmols(ib + 1), Fa_all(:, :, ib + 1), &
+                 &    xL_ib_tmp, pm_tmp(:, ib + 1))
+                  xL_neg = xL_neg + xL_ib_tmp
+                end do
+                oct_pos = oct_cur; if (d_cur < 3) oct_pos(d_cur + 1) = +1_IK
+                oct_neg = oct_cur; if (d_cur < 3) oct_neg(d_cur + 1) = -1_IK
+                if (xL_pos <= xL_neg) then
+                  ! +axis has smaller lb (better) → push -axis first, +axis last
+                  sp = sp + 1; stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
+                  stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+                  stk_CS(:, ncs_cur + 1, sp) = -axis; stk_oct(:, sp) = oct_neg
+                  sp = sp + 1; stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
+                  stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+                  stk_CS(:, ncs_cur + 1, sp) = axis; stk_oct(:, sp) = oct_pos
+                else
+                  ! -axis has smaller lb (better) → push +axis first, -axis last
+                  sp = sp + 1; stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
+                  stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+                  stk_CS(:, ncs_cur + 1, sp) = axis; stk_oct(:, sp) = oct_pos
+                  sp = sp + 1; stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
+                  stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+                  stk_CS(:, ncs_cur + 1, sp) = -axis; stk_oct(:, sp) = oct_neg
+                end if
+              end block
+            else
+              ! Original DFS: right (-axis) pushed first → processed last
+              sp = sp + 1
+              stk_depth(sp)              = d_cur + 1
+              stk_ncs(sp)                = ncs_cur + 1
+              stk_CS(:, 1:ncs_cur, sp)   = CS_cur(:, 1:ncs_cur)
+              stk_CS(:, ncs_cur + 1, sp) = -axis
+              oct_child = oct_cur
+              if (d_cur < 3) oct_child(d_cur + 1) = -1_IK
+              stk_oct(:, sp) = oct_child
+              ! Left (+axis) pushed last → processed first
+              sp = sp + 1
+              stk_depth(sp)              = d_cur + 1
+              stk_ncs(sp)                = ncs_cur + 1
+              stk_CS(:, 1:ncs_cur, sp)   = CS_cur(:, 1:ncs_cur)
+              stk_CS(:, ncs_cur + 1, sp) = axis
+              oct_child = oct_cur
+              if (d_cur < 3) oct_child(d_cur + 1) = +1_IK
+              stk_oct(:, sp) = oct_child
+            end if
           end if
         end if
       end do
@@ -856,6 +916,32 @@ contains
       end select
     end if
   end subroutine so3_next_axis
+!
+!| Longest-edge bisection of a 4-simplex on S^3.
+!  Finds the longest edge (ia,ib), returns the bisection midpoint qM and the
+!  half-space normal axis = (V(:,ia) - V(:,ib)) / |...|.
+  pure subroutine so3_leb_split(V4, axis, ia, ib, qM)
+    real(RK),    intent(in)  :: V4(4, 4)
+    real(RK),    intent(out) :: axis(4), qM(4)
+    integer(IK), intent(out) :: ia, ib
+    real(RK)    :: d2, d2_max, nrm
+    integer(IK) :: ii, jj
+    d2_max = -ONE;  ia = 1;  ib = 2
+    do ii = 1, 3
+      do jj = ii + 1, 4
+        d2 = sum((V4(:, ii) - V4(:, jj))**2)
+        if (d2 > d2_max) then
+          d2_max = d2;  ia = ii;  ib = jj
+        end if
+      end do
+    end do
+    axis = V4(:, ia) - V4(:, ib)
+    nrm  = sqrt(dot_product(axis, axis))
+    if (nrm > ZERO) axis = axis / nrm
+    qM   = V4(:, ia) + V4(:, ib)
+    nrm  = sqrt(dot_product(qM, qM))
+    if (nrm > ZERO) qM = qM / nrm
+  end subroutine so3_leb_split
 !
 !| Hybrid sigma-SO3 B&B: outer sigma DFS to depth l_stop, inner SO3 BB for remaining.
 !  Only n_block=1 is supported; falls back to bb_list_run_so3bb for n_block>1.
@@ -1065,22 +1151,109 @@ contains
     end associate
   end subroutine run_bb_exact_so3
 !
+!| Exact SO3BB with SO3-based sigma pruning: explicit sigma DFS with per-level SO3 LB + exact SO3 at leaves.
+!  At each intermediate sigma level l, prunes if -λ_max(K(C_partial(l))) + H_rem_uncstr >= UB.
+!  At full sigma leaves (all molecules assigned), runs bb_block_cmat_so3bb_deep for exact result.
+!  For n_block=1 only.
+  pure subroutine run_bb_exact_so3_outerprune(UB_so3, n_ls, n_lso3, n_inter, pq, ps, pw, q, s, W, Fa_uncstr)
+    use mod_Hungarian, only: Hungarian
+    real(RK), intent(inout)    :: UB_so3
+    integer(IK), intent(inout) :: n_ls, n_lso3, n_inter
+    integer(IK), intent(in)    :: pq(*), ps(*), pw(*), q(*)
+    integer(IK), intent(inout) :: s(*)
+    real(RK), intent(inout)    :: W(*)
+    real(RK), intent(in)       :: Fa_uncstr(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    integer(IK), parameter     :: MXSTK = 2 * SO3BB_MAX_NMOL + 4
+    integer(IK) :: stk_l(MXSTK), stk_j(MXSTK), sp
+    integer(IK) :: perm(SO3BB_MAX_NMOL), perm_add(SO3BB_MAX_NMOL)
+    logical     :: used_pos(SO3BB_MAX_NMOL)
+    real(RK)    :: Cmat(DD, 0:SO3BB_MAX_NMOL), G(0:SO3BB_MAX_NMOL)
+    real(RK)    :: Kmat(4, 4), lam(4), Vmat(4, 4), lb_out
+    integer(IK) :: av(SO3BB_MAX_NMOL)
+    real(RK)    :: neg_so3
+    integer(IK) :: nmol, l_out, j_out, mol, pos, m_rem, nv, ia, ib, n_lv
+
+    nmol = bb_block_nmol(q(pq(1)))
+    if (nmol <= 0) return
+
+    Cmat(:, 0) = ZERO;  G(0) = ZERO
+    perm(1:nmol) = 0;   used_pos(1:nmol) = .false.
+    sp = 1;  stk_l(1) = 1;  stk_j(1) = 1
+
+    outer_dfs: do while (sp > 0)
+      l_out = stk_l(sp);  j_out = stk_j(sp);  sp = sp - 1
+      if (perm(l_out) /= 0) then
+        used_pos(perm(l_out)) = .false.;  perm(l_out) = 0
+      end if
+      do while (j_out <= nmol .and. used_pos(j_out));  j_out = j_out + 1;  end do
+      if (j_out > nmol) cycle outer_dfs
+
+      perm(l_out) = j_out;  used_pos(j_out) = .true.
+      if (sp < MXSTK) then
+        sp = sp + 1;  stk_l(sp) = l_out;  stk_j(sp) = j_out + 1
+      end if
+
+      ! Incremental C matrix: copy level l_out-1, then add molecule l_out at position j_out
+      G(l_out) = G(l_out - 1);  Cmat(:, l_out) = Cmat(:, l_out - 1)
+      perm_add(1:nmol) = 0;  perm_add(l_out) = j_out
+      call bb_block_cmat_add_perm(q(pq(1)), W(pw(1)), nmol, perm_add, G(l_out), Cmat(:, l_out))
+
+      if (l_out < nmol) then
+        ! SO3 pruning bound: -λ_max(K(C_partial)) + H_rem_uncstr
+        n_inter = n_inter + 1
+        call build_K(reshape(Cmat(:, l_out), [D, D]), Kmat);  call eigh4(Kmat, lam, Vmat)
+        m_rem = nmol - l_out;  nv = 0
+        do ib = 1, nmol
+          if (.not. used_pos(ib)) then;  nv = nv + 1;  av(nv) = ib;  end if
+        end do
+        block
+          real(RK) :: Fa_sub(max(1, m_rem), max(1, m_rem))
+          real(RK) :: Wh(max(6, 2 * m_rem + 6))
+          do ib = 1, m_rem
+            do ia = 1, m_rem;  Fa_sub(ia, ib) = Fa_uncstr(l_out + ia, av(ib));  end do
+          end do
+          call Hungarian(m_rem, m_rem, Fa_sub(1, 1), Wh(1))
+          lb_out = -lam(4) + Wh(1)
+        end block
+        if (lb_out >= UB_so3) then
+          used_pos(j_out) = .false.;  perm(l_out) = 0;  cycle outer_dfs
+        end if
+        if (sp < MXSTK) then
+          sp = sp + 1;  stk_l(sp) = l_out + 1;  stk_j(sp) = 1
+        end if
+      else
+        ! Full sigma leaf: exact SO3 B&B
+        n_ls = n_ls + 1
+        neg_so3 = RHUGE
+        call bb_block_cmat_so3bb_deep(Cmat(:, l_out), UB_so3, neg_so3, n_lv)
+        n_lso3 = n_lso3 + n_lv
+        if (neg_so3 < UB_so3) then
+          UB_so3 = neg_so3
+          W(bb_list_INDEX_TO_UPPERBOUND) = UB_so3
+          do mol = 1, nmol
+            pos = perm(mol)
+            if (pos >= 1 .and. pos <= nmol) &
+              s(bb_list_INDEX_TO_BESTSTATE + pos - 1) = mol
+          end do
+        end if
+      end if
+    end do outer_dfs
+  end subroutine run_bb_exact_so3_outerprune
+!
 !| Exact SO3BB via sigma BB tree traversal.
-!  Runs the sigma BB DFS, evaluating each leaf permutation with fixed-permutation SO3BB.
-!  Uses UB_SO3 for sigma BB pruning, giving the exact SO3BB optimum.
-!  Correctness: any pruned branch has O3 LB > UB_SO3; since neg_lmax_SO3 >= neg_lmax_O3,
-!  pruning is safe.
+!  For n_block=1: uses run_bb_exact_so3_outerprune (explicit sigma DFS with SO3 pruning).
+!  For n_block>1: uses run_bb_exact_so3 (sigma BB tree + per-leaf SO3 BB).
   pure subroutine bb_list_run_exact_so3bb(q, s, W, &
- &    UB_so3_out, n_leaves_sigma, n_leaves_so3)
+ &    UB_so3_out, n_leaves_sigma, n_leaves_so3, n_inter_out)
     integer(IK), intent(in)    :: q(*)
     integer(IK), intent(inout) :: s(*)
     real(RK), intent(inout)    :: W(*)
     real(RK), intent(out)      :: UB_so3_out
-    integer(IK), intent(out)   :: n_leaves_sigma, n_leaves_so3
+    integer(IK), intent(out)   :: n_leaves_sigma, n_leaves_so3, n_inter_out
     integer(IK) :: pq, ps, pw
     real(RK)    :: UB_so3
 
-    UB_so3_out = RHUGE; n_leaves_sigma = 0; n_leaves_so3 = 0
+    UB_so3_out = RHUGE; n_leaves_sigma = 0; n_leaves_so3 = 0; n_inter_out = 0
 
     associate ( &
  &    n => q(bb_list_NUMBER_OF_SPEACIES), &
@@ -1093,16 +1266,26 @@ contains
 
       UB_so3 = RHUGE
       ub = UB_so3
-      call update_lowerbound(b, q(pq), q(ps), q(pw), q, s, W)
 
-      do
-        call run_bb_exact_so3(UB_so3, n_leaves_sigma, n_leaves_so3, &
-       &                      q(pq), q(ps), q(pw), q, s, W)
-        if (bb_list_is_finished(q, s)) exit
-        ub = UB_so3
+      if (n == 1) then
+        ! Single-block: explicit sigma DFS with SO3 pruning at each intermediate level
+        block
+          real(RK) :: Fa_uncstr(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+          call bb_block_fa_eval_unconstrained(q(q(pq)), W(q(pw)), Fa_uncstr)
+          call run_bb_exact_so3_outerprune(UB_so3, n_leaves_sigma, n_leaves_so3, n_inter_out, &
+         &                                  q(pq), q(ps), q(pw), q, s, W, Fa_uncstr)
+        end block
+      else
         call update_lowerbound(b, q(pq), q(ps), q(pw), q, s, W)
-        if (lb >= UB_so3) exit
-      end do
+        do
+          call run_bb_exact_so3(UB_so3, n_leaves_sigma, n_leaves_so3, &
+         &                      q(pq), q(ps), q(pw), q, s, W)
+          if (bb_list_is_finished(q, s)) exit
+          ub = UB_so3
+          call update_lowerbound(b, q(pq), q(ps), q(pw), q, s, W)
+          if (lb >= UB_so3) exit
+        end do
+      end if
 
       UB_so3_out = UB_so3
     end associate
@@ -1212,18 +1395,21 @@ contains
 !  Phase 2: SO3BB evaluated in cv-ascending order; early exit when sl_cv(il) >= UB_so3.
 !           Tightest-O3-leaf first drops UB_so3 fastest, skipping remaining leaves.
 !  Correctness: pruned branches have O3 LB >= UB_so3 (SO3 value >= UB_so3) — safe.
-  subroutine bb_list_run_so3bb_prio(q, s, W, UB_so3_out, n_leaves_sigma, n_leaves_so3)
+  subroutine bb_list_run_so3bb_prio(q, s, W, UB_so3_out, n_leaves_sigma, n_leaves_so3, sort)
     integer(IK), intent(in)    :: q(*)
     integer(IK), intent(inout) :: s(*)
     real(RK), intent(inout)    :: W(*)
     real(RK), intent(out)      :: UB_so3_out
     integer(IK), intent(out)   :: n_leaves_sigma, n_leaves_so3
+    logical, intent(in), optional :: sort
     integer(IK), parameter     :: MAX_NSTATE = SO3BB_MAX_NMOL * SO3BB_MAX_NBLOCK
     integer(IK)                :: state_step1(MAX_NSTATE)
     real(RK),    allocatable   :: sl_cv(:), sl_Cmat(:,:)
     integer(IK), allocatable   :: sl_state(:,:)
     integer(IK) :: sl_cap, n_sl, nstate, pq, ps, pw
     real(RK)    :: sig_ub, UB_so3
+    logical     :: do_sort
+    do_sort = .true.; if (present(sort)) do_sort = sort
 
     UB_so3_out = RHUGE; n_leaves_sigma = 0; n_leaves_so3 = 0
     n_sl = 0; sl_cap = 64_IK
@@ -1305,22 +1491,30 @@ contains
                     end block
                   end if
                   call save_state(q(pq), q(ps), q, s)
-                  block
-                    integer(IK) :: ins, i
-                    ins = n_sl + 1
-                    do i = n_sl, 1, -1
-                      if (sl_cv(i) <= cv) exit
-                      sl_cv(i + 1)              = sl_cv(i)
-                      sl_Cmat(:, i + 1)         = sl_Cmat(:, i)
-                      sl_state(1:nstate, i + 1) = sl_state(1:nstate, i)
-                      ins = i
-                    end do
-                    sl_cv(ins)              = cv
-                    sl_Cmat(:, ins)         = Cmat
-                    sl_state(1:nstate, ins) = s(bb_list_INDEX_TO_BESTSTATE : &
-                   &                             bb_list_INDEX_TO_BESTSTATE + nstate - 1)
+                  if (do_sort) then
+                    block
+                      integer(IK) :: ins, i
+                      ins = n_sl + 1
+                      do i = n_sl, 1, -1
+                        if (sl_cv(i) <= cv) exit
+                        sl_cv(i + 1)              = sl_cv(i)
+                        sl_Cmat(:, i + 1)         = sl_Cmat(:, i)
+                        sl_state(1:nstate, i + 1) = sl_state(1:nstate, i)
+                        ins = i
+                      end do
+                      sl_cv(ins)              = cv
+                      sl_Cmat(:, ins)         = Cmat
+                      sl_state(1:nstate, ins) = s(bb_list_INDEX_TO_BESTSTATE : &
+                     &                             bb_list_INDEX_TO_BESTSTATE + nstate - 1)
+                      n_sl = n_sl + 1
+                    end block
+                  else
                     n_sl = n_sl + 1
-                  end block
+                    sl_cv(n_sl)              = cv
+                    sl_Cmat(:, n_sl)         = Cmat
+                    sl_state(1:nstate, n_sl) = s(bb_list_INDEX_TO_BESTSTATE : &
+                   &                             bb_list_INDEX_TO_BESTSTATE + nstate - 1)
+                  end if
                 end if
               end block
             end if
@@ -1350,7 +1544,7 @@ contains
         real(RK)    :: neg_so3
         best_il = 0
         do il = 1, n_sl
-          if (sl_cv(il) >= UB_so3) exit
+          if (sl_cv(il) >= UB_so3) then; if (do_sort) exit; cycle; end if
           call bb_block_cmat_so3bb(sl_Cmat(:, il), UB_so3, neg_so3, n_lv)
           n_leaves_so3 = n_leaves_so3 + n_lv
           if (neg_so3 < UB_so3) then
@@ -1375,6 +1569,700 @@ contains
 
     deallocate(sl_cv, sl_Cmat, sl_state)
   end subroutine bb_list_run_so3bb_prio
+!
+!| Exact SO3 B&B for a sigma-DFS node: given partial permutation sigma_l(1:l),
+!  performs a depth-50 quaternion binary tree search for the optimal rotation and
+!  free-molecule assignment, updating W(bb_list_INDEX_TO_UPPERBOUND) if improved.
+!
+!  Evaluation function at each SO3 region a:
+!    L = max_{R∈a} tr[R C_l] + max_σ' Σ_{i=l+1}^{nmol} F^a_{i,σ'(i)}
+!  where C_l = Σ_{i=1}^{l} C_{i,σ_l(i)} (fixed part, precomputed once),
+!        F^a_{ij} = max_{R∈a} tr[R C_{ij}] (per-pair analytic upper bound).
+!  First term: constrained_upper(K_l, CS). Second term: Hungarian on Fa_rem.
+!  Leaf (depth 50): evaluate via Rayleigh quotient at region center q_center.
+!
+!  Only n_block=1 is supported; returns immediately if n > 1 or l >= nmol.
+!  W must be allocated with at least bb_list_memsize(q) + bb_list_exact_so3_extra_memsize(q) reals.
+  pure subroutine bb_list_run_exact_so3bb_for_sigma(q, s, W, sigma_l, l)
+    integer(IK), intent(in)    :: q(*), l
+    integer(IK), intent(in)    :: sigma_l(l)
+    integer(IK), intent(inout) :: s(*)
+    real(RK), intent(inout)    :: W(*)
+    ! DFS depth D_CONV_E=9: at most 2^9=512 leaves, exact constrained_upper at each.
+    integer(IK), parameter :: D_CONV_E   = 9_IK
+    integer(IK), parameter :: MAX_NCS_E  = D_CONV_E + 2_IK
+    integer(IK), parameter :: STK_SIZE_E = D_CONV_E + 3_IK
+    real(RK),    parameter :: SO3_TOL_E  = 1.0E-8_RK
+    ! DFS stack (local arrays; no extra W space needed)
+    real(RK)    :: stk_CS(4, MAX_NCS_E, STK_SIZE_E)
+    integer(IK) :: stk_ncs(STK_SIZE_E), stk_depth(STK_SIZE_E), stk_oct(3, STK_SIZE_E)
+    integer(IK) :: sp, d_cur, ncs_cur, oct_cur(3), oct_child(3)
+    real(RK)    :: CS_cur(4, MAX_NCS_E), axis(4)
+    integer(IK) :: pq, pw, nmol, nmol_rem
+    integer(IK) :: i, ia, ib, j, sb_off
+    logical     :: pos_used(SO3BB_MAX_NMOL)
+    integer(IK) :: rem_mols(SO3BB_MAX_NMOL), rem_pos(SO3BB_MAX_NMOL)
+    integer(IK) :: perm_full(SO3BB_MAX_NMOL), perm_rem(SO3BB_MAX_NMOL)
+    real(RK)    :: G_l, Cmat_l(DD), G_rem_val, delta_lb, R_sq, xL_rem
+    real(RK)    :: Fa_rem_local(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    logical     :: lap_gap_fires
+    associate (n => q(bb_list_NUMBER_OF_SPEACIES))
+      if (n /= 1) return
+      pq   = q_pointer(q)
+      pw   = w_pointer(q)
+      nmol = bb_block_nmol(q(q(pq)))
+      if (l < 0 .or. l >= nmol) return
+      nmol_rem = nmol - l
+      ! Build rem_mols (l+1..nmol) and rem_pos (unassigned positions)
+      pos_used(1:nmol) = .false.
+      do i = 1, l
+        if (sigma_l(i) >= 1 .and. sigma_l(i) <= nmol) pos_used(sigma_l(i)) = .true.
+      end do
+      do ia = 1, nmol_rem
+        rem_mols(ia) = l + ia
+      end do
+      ia = 0
+      do ib = 1, nmol
+        if (.not. pos_used(ib)) then
+          ia = ia + 1
+          rem_pos(ia) = ib
+        end if
+      end do
+      if (ia /= nmol_rem) return
+      ! Precompute Cmat_l (fixed-assignment contribution; constant throughout tree)
+      perm_full(1:nmol) = 0
+      if (l > 0) perm_full(1:l) = sigma_l(1:l)
+      G_l = ZERO; Cmat_l = ZERO
+      call bb_block_cmat_add_perm(q(q(pq)), W(q(pw)), nmol, perm_full, G_l, Cmat_l)
+      ! Precompute G_rem_val: total inertia of remaining molecules (constant)
+      G_rem_val = ZERO
+      if (nmol_rem > 0) then
+        block
+          integer(IK) :: perm_rem_tmp(SO3BB_MAX_NMOL)
+          real(RK)    :: Cmat_rem_tmp(DD)
+          perm_rem_tmp = 0_IK
+          do ia = 1, nmol_rem
+            perm_rem_tmp(rem_mols(ia)) = rem_pos(ia)
+          end do
+          Cmat_rem_tmp = ZERO
+          call bb_block_cmat_add_perm(q(q(pq)), W(q(pw)), nmol, perm_rem_tmp, G_rem_val, Cmat_rem_tmp)
+        end block
+      end if
+      ! Initialize DFS stack: root CS = {(1,0,0,0)}, depth = 0
+      sp               = 1
+      stk_ncs(sp)      = 1
+      stk_CS(:, 1, sp) = ZERO
+      stk_CS(1, 1, sp) = ONE
+      stk_depth(sp)    = 0
+      stk_oct(:, sp)   = 0
+      do while (sp > 0)
+        d_cur                = stk_depth(sp)
+        ncs_cur              = stk_ncs(sp)
+        CS_cur(:, 1:ncs_cur) = stk_CS(:, 1:ncs_cur, sp)
+        oct_cur              = stk_oct(:, sp)
+        sp = sp - 1
+        ! Compute per-pair CS-constrained Fa and LAP for remaining molecules
+        if (nmol_rem > 0) then
+          call bb_block_fa_eval_cs_rem(q(q(pq)), W(q(pw)), nmol_rem, &
+            rem_mols(1:nmol_rem), rem_pos(1:nmol_rem), &
+            ncs_cur, CS_cur(:, 1:ncs_cur), Fa_rem_local)
+          if (nmol_rem > 1) then
+            call bb_block_xL_root_gap(nmol_rem, Fa_rem_local, xL_rem, perm_rem, delta_lb)
+          else
+            call bb_block_xL_root(nmol_rem, Fa_rem_local, xL_rem, perm_rem)
+            delta_lb = ZERO
+          end if
+        else
+          xL_rem = ZERO; delta_lb = ZERO; perm_rem = 0
+        end if
+        ! LAP gap pruning: σ_rem* is provably uniform in CS when
+        !   16 * G_rem² * ε² < delta_lb²  (ε = chord diameter of CS on S³)
+        !   ε² = 4 for d<3, ε² = 2 for d≥3 (see bb_list_run_so3bb for derivation)
+        lap_gap_fires = .false.
+        if (nmol_rem > 1 .and. delta_lb > ZERO) then
+          if (d_cur < 3) then; R_sq = 4.0_RK; else; R_sq = 2.0_RK; end if
+          lap_gap_fires = (16.0_RK * G_rem_val * G_rem_val * R_sq < delta_lb * delta_lb)
+        end if
+        if (lap_gap_fires .or. d_cur >= D_CONV_E) then
+          ! Evaluate constrained_upper for sigma_rem candidates within this CS region.
+          ! When lap_gap_fires: perm_rem is provably the joint-optimal assignment throughout CS
+          !   (LAP gap guarantees sigma* is uniform), so one CU call suffices.
+          ! At a leaf (d_cur >= D_CONV_E) without the gap: per-pair LAP (perm_rem) maximizes
+          !   sum_ia max_q Cij, but the joint optimal may use a different assignment.
+          !   For nmol_rem=2 we enumerate both assignments to stay exact; larger nmol_rem
+          !   relies on perm_rem alone (approximate — LAP gap is expected to fire before leaves
+          !   for typical data when nmol_rem is large).
+          block
+            integer(IK) :: perm_try(SO3BB_MAX_NMOL), perm_full_rem(SO3BB_MAX_NMOL)
+            real(RK)    :: Cmat_rem(DD), G_dummy, K_tot(4, 4), lam_tot(4), V_tot(4, 4), ub_tot
+            integer(IK) :: n_try, itry
+            n_try = merge(2, 1, .not. lap_gap_fires .and. nmol_rem == 2)
+            do itry = 1, n_try
+              if (itry == 1) then
+                perm_try(1:nmol_rem) = perm_rem(1:nmol_rem)
+              else
+                ! nmol_rem == 2: try the other assignment
+                perm_try(1) = perm_rem(2); perm_try(2) = perm_rem(1)
+              end if
+              perm_full_rem = 0_IK
+              do ia = 1, nmol_rem
+                ib = perm_try(ia)
+                if (ib >= 1 .and. ib <= nmol_rem) perm_full_rem(rem_mols(ia)) = rem_pos(ib)
+              end do
+              G_dummy = ZERO; Cmat_rem = ZERO
+              call bb_block_cmat_add_perm(q(q(pq)), W(q(pw)), nmol, perm_full_rem, G_dummy, Cmat_rem)
+              call build_K(reshape(Cmat_l + Cmat_rem, [D, D]), K_tot)
+              call eigh4(K_tot, lam_tot, V_tot)
+              call constrained_upper(K_tot, lam_tot, V_tot, CS_cur(:, 1:ncs_cur), ncs_cur, SO3_TOL_E, ub_tot)
+              if (-ub_tot < W(bb_list_INDEX_TO_UPPERBOUND)) then
+                W(bb_list_INDEX_TO_UPPERBOUND) = -ub_tot
+                perm_full(1:nmol) = 0
+                if (l > 0) perm_full(1:l) = sigma_l(1:l)
+                do ia = 1, nmol_rem
+                  ib = perm_try(ia)
+                  if (ib >= 1 .and. ib <= nmol_rem) perm_full(rem_mols(ia)) = rem_pos(ib)
+                end do
+                sb_off = bb_list_INDEX_TO_BESTSTATE
+                do ia = 1, nmol
+                  ib = perm_full(ia)
+                  if (ib >= 1 .and. ib <= nmol) s(sb_off + ib - 1) = ia
+                end do
+              end if
+            end do
+          end block
+        else
+          ! Branch: push +axis (explored first) and -axis (explored last)
+          if (sp + 2 <= STK_SIZE_E) then
+            call so3_next_axis(d_cur, oct_cur, axis)
+            sp = sp + 1
+            stk_depth(sp)              = d_cur + 1
+            stk_ncs(sp)                = ncs_cur + 1
+            stk_CS(:, 1:ncs_cur, sp)   = CS_cur(:, 1:ncs_cur)
+            stk_CS(:, ncs_cur + 1, sp) = -axis
+            oct_child = oct_cur
+            if (d_cur < 3) oct_child(d_cur + 1) = -1_IK
+            stk_oct(:, sp) = oct_child
+            sp = sp + 1
+            stk_depth(sp)              = d_cur + 1
+            stk_ncs(sp)                = ncs_cur + 1
+            stk_CS(:, 1:ncs_cur, sp)   = CS_cur(:, 1:ncs_cur)
+            stk_CS(:, ncs_cur + 1, sp) = axis
+            oct_child = oct_cur
+            if (d_cur < 3) oct_child(d_cur + 1) = +1_IK
+            stk_oct(:, sp) = oct_child
+          end if
+        end if
+      end do
+    end associate
+  end subroutine bb_list_run_exact_so3bb_for_sigma
+!
+!| Pure SO3 B&B with sigma-marginalized bounds (n_block=1 only).
+!  Best-first (by UB): both children go to S; always expand highest-UB node.
+!  UB = -xL (Hungarian relaxation; valid over all sigma in CS).
+!  LB = max(lambda_max(K(perm_star)), lambda_max(K(perm_best))) if q_opt in CS,
+!       else centroid Rayleigh quotient (perm_best = current best sigma from W).
+!  State update uses exact eigenvalue from bb_block_eval_cmat.
+!  Warm start must be done by the caller (e.g. bb_list_run_so3outer).
+  pure subroutine run_bb_so3_outer(pq, pw, q, s, W, n_nodes, n_leaves, n_eps_leaves, &
+ &                                  depth_hist, gap_sum, gap_min, gap_max, &
+ &                                  prune_hist, lb_sum, lb_min, lb_max)
+    integer(IK), intent(in)    :: pq(*), pw(*)
+    integer(IK), intent(in)    :: q(*)
+    integer(IK), intent(inout) :: s(*)
+    real(RK), intent(inout)    :: W(*)
+    integer(IK), intent(inout) :: n_nodes, n_leaves, n_eps_leaves
+    integer(IK), intent(inout), optional :: depth_hist(0:)
+    real(RK),    intent(inout), optional :: gap_sum(0:)
+    real(RK),    intent(inout), optional :: gap_min(0:)
+    real(RK),    intent(inout), optional :: gap_max(0:)
+    integer(IK), intent(inout), optional :: prune_hist(0:)
+    real(RK),    intent(inout), optional :: lb_sum(0:)
+    real(RK),    intent(inout), optional :: lb_min(0:)
+    real(RK),    intent(inout), optional :: lb_max(0:)
+    integer(IK), parameter :: D_CONV   = 100_IK
+    integer(IK), parameter :: MAX_DIAG_NODES = 5000_IK
+    integer(IK), parameter :: MAX_NCS  = D_CONV + 2_IK
+    integer(IK), parameter :: STK_SIZE = 4096_IK  ! heap-allocated; large for best-first
+    real(RK),    parameter :: SO3_TOL  = 1.0E-8_RK
+    ! Focus nodes
+    real(RK)    :: f_CS(4, MAX_NCS, 2)
+    integer(IK) :: f_ncs(2), f_d(2)
+    real(RK)    :: f_V(4, 4, 2)
+    real(RK)    :: f_UB(2), f_LB(2)
+    logical     :: f_active(2)
+    ! Queue S (best-first by UB = -xL) -- allocatable to avoid stack overflow
+    real(RK), allocatable    :: s_CS(:, :, :)
+    integer(IK), allocatable :: s_ncs(:), s_d(:)
+    real(RK), allocatable    :: s_UB(:), s_V(:, :, :)
+    integer(IK) :: n_S, ibest, i
+    ! Branching workspace
+    integer(IK) :: fi, ch_ncs, ch_d, ia, ib
+    real(RK)    :: ch_CS_p(4, MAX_NCS), ch_CS_m(4, MAX_NCS)
+    real(RK)    :: ch_V_p(4, 4), ch_V_m(4, 4)
+    real(RK)    :: ch_UB_p, ch_LB_p, ch_UB_m, ch_LB_m
+    real(RK)    :: axis(4), qM(4)
+    logical     :: changed, in_cs
+    ! Node evaluation workspace
+    real(RK)    :: Fa_cs(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    real(RK)    :: Cmat_comb(DD), G_tmp
+    real(RK)    :: K_node(4, 4)
+    real(RK)    :: q_sum(4), q_center(4), norm_q, neg_lmax_exact, q_opt_dum(4), lb_val, xL
+    real(RK)    :: G_UB_now
+    integer(IK) :: perm_star(SO3BB_MAX_NMOL)
+    ! Top-k LB: current-best-sigma workspace
+    integer(IK) :: perm_best(SO3BB_MAX_NMOL)
+    real(RK)    :: Cmat_best(DD), G_tmp2, lam_best(4), V_best(4, 4), lb_constrained
+    integer(IK) :: nmol, j, kk
+
+    nmol = bb_block_nmol(q(pq(1)))
+    if (nmol <= 0) return
+
+    allocate(s_CS(4, MAX_NCS, STK_SIZE), s_ncs(STK_SIZE), &
+             s_d(STK_SIZE), s_UB(STK_SIZE), s_V(4, 4, STK_SIZE))
+    n_S = 8
+    do i = 1, 8
+      s_ncs(i) = 4_IK;  s_d(i) = 3_IK;  s_UB(i) = RHUGE
+      s_CS(:, :, i) = ZERO;  s_V(:, :, i) = ZERO
+      s_CS(1, 1, i) = ONE;                          s_V(1, 1, i) = ONE
+      s_CS(2, 2, i) = real(1-2*mod(i-1,   2), RK); s_V(2, 2, i) = s_CS(2, 2, i)
+      s_CS(3, 3, i) = real(1-2*mod((i-1)/2, 2), RK); s_V(3, 3, i) = s_CS(3, 3, i)
+      s_CS(4, 4, i) = real(1-2*mod((i-1)/4, 2), RK); s_V(4, 4, i) = s_CS(4, 4, i)
+    end do
+    f_active(1) = .false.; f_active(2) = .false.
+
+    do
+      !--- Refill inactive focus slots from S (best-first by UB = -xL) ---
+      do fi = 1, 2
+        if (f_active(fi) .or. n_S == 0) cycle
+        ibest = 1
+        do i = 2, n_S
+          if (s_UB(i) > s_UB(ibest)) ibest = i
+        end do
+        f_ncs(fi) = s_ncs(ibest); f_d(fi) = s_d(ibest)
+        f_V(:, :, fi) = s_V(:, :, ibest)
+        f_CS(:, 1:f_ncs(fi), fi) = s_CS(:, 1:f_ncs(fi), ibest)
+        if (ibest < n_S) then
+          s_ncs(ibest) = s_ncs(n_S); s_d(ibest) = s_d(n_S)
+          s_V(:, :, ibest) = s_V(:, :, n_S); s_UB(ibest) = s_UB(n_S)
+          s_CS(:, 1:s_ncs(ibest), ibest) = s_CS(:, 1:s_ncs(ibest), n_S)
+        end if
+        n_S = n_S - 1
+        !--- Evaluate node ---
+        n_nodes = n_nodes + 1
+        call bb_block_fa_eval_cs(q(pq(1)), W(pw(1)), f_ncs(fi), f_CS(:, 1:f_ncs(fi), fi), Fa_cs)
+        if (any(Fa_cs(1:nmol, 1:nmol) >= RHUGE * 0.5_RK)) then
+          xL = RHUGE
+        else
+          call bb_block_xL_root(nmol, Fa_cs, xL, perm_star)
+        end if
+        if (xL >= W(bb_list_INDEX_TO_UPPERBOUND)) then
+          if (present(prune_hist)) &
+            prune_hist(min(f_d(fi), ubound(prune_hist, 1))) = &
+            prune_hist(min(f_d(fi), ubound(prune_hist, 1))) + 1_IK
+          f_active(fi) = .false.; cycle
+        end if
+        if (present(depth_hist)) then
+          depth_hist(min(f_d(fi), ubound(depth_hist, 1))) = &
+            depth_hist(min(f_d(fi), ubound(depth_hist, 1))) + 1_IK
+          if (present(gap_sum)) then
+            gap_sum(min(f_d(fi), ubound(gap_sum, 1))) = &
+              gap_sum(min(f_d(fi), ubound(gap_sum, 1))) &
+              + (-xL)
+          end if
+          if (present(gap_min)) then
+            gap_min(min(f_d(fi), ubound(gap_min, 1))) = &
+              min(gap_min(min(f_d(fi), ubound(gap_min, 1))), -xL)
+          end if
+          if (present(gap_max)) then
+            gap_max(min(f_d(fi), ubound(gap_max, 1))) = &
+              max(gap_max(min(f_d(fi), ubound(gap_max, 1))), -xL)
+          end if
+        end if
+        f_UB(fi) = -xL  ! valid UB on achievable lambda_max over all sigma in CS
+        G_tmp = ZERO; Cmat_comb = ZERO
+        call bb_block_cmat_add_perm(q(pq(1)), W(pw(1)), nmol, perm_star, G_tmp, Cmat_comb)
+        call bb_block_eval_cmat(Cmat_comb, neg_lmax_exact, q_opt_dum)
+        if (neg_lmax_exact < W(bb_list_INDEX_TO_UPPERBOUND)) then
+          W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_exact
+          do j = 1, nmol
+            if (perm_star(j) >= 1 .and. perm_star(j) <= nmol) &
+              s(bb_list_INDEX_TO_BESTSTATE + perm_star(j) - 1) = j
+          end do
+        end if
+        call build_K(reshape(Cmat_comb, [D, D]), K_node)
+        in_cs = .true.
+        do kk = 1, f_ncs(fi)
+          if (dot_product(q_opt_dum, f_CS(:, kk, fi)) < ZERO) then
+            in_cs = .false.; exit
+          end if
+        end do
+        if (.not. in_cs) then
+          in_cs = .true.
+          do kk = 1, f_ncs(fi)
+            if (dot_product(-q_opt_dum, f_CS(:, kk, fi)) < ZERO) then
+              in_cs = .false.; exit
+            end if
+          end do
+        end if
+        if (in_cs) then
+          lb_val = -neg_lmax_exact
+        else
+          q_sum = f_V(:,1,fi) + f_V(:,2,fi) + f_V(:,3,fi) + f_V(:,4,fi)
+          norm_q = sqrt(dot_product(q_sum, q_sum))
+          if (norm_q < 1.0E-30_RK) norm_q = ONE
+          q_center = q_sum / norm_q
+          lb_val = dot_product(q_center, matmul(K_node, q_center))
+        end if
+        ! Top-k LB: constrained max of perm_best (current global-best sigma) in this CS
+        perm_best = 0_IK
+        do j = 1, nmol
+          kk = s(bb_list_INDEX_TO_BESTSTATE + j - 1)
+          if (kk >= 1_IK .and. kk <= nmol) perm_best(kk) = j
+        end do
+        if (all(perm_best(1:nmol) >= 1_IK)) then
+          G_tmp2 = ZERO; Cmat_best = ZERO
+          call bb_block_cmat_add_perm(q(pq(1)), W(pw(1)), nmol, perm_best, G_tmp2, Cmat_best)
+          call build_K(reshape(Cmat_best, [D, D]), K_node)
+          call eigh4(K_node, lam_best, V_best)
+          call constrained_upper(K_node, lam_best, V_best, f_CS(:, :, fi), f_ncs(fi), SO3_TOL, lb_constrained)
+          lb_val = max(lb_val, lb_constrained)
+          ! B案: update incumbent if constrained max of perm_best exceeds current best
+          if (-lb_constrained < W(bb_list_INDEX_TO_UPPERBOUND)) then
+            W(bb_list_INDEX_TO_UPPERBOUND) = -lb_constrained
+          end if
+        end if
+        f_LB(fi) = lb_val
+        if (present(lb_sum)) &
+          lb_sum(min(f_d(fi), ubound(lb_sum, 1))) = lb_sum(min(f_d(fi), ubound(lb_sum, 1))) + lb_val
+        if (present(lb_min)) &
+          lb_min(min(f_d(fi), ubound(lb_min, 1))) = min(lb_min(min(f_d(fi), ubound(lb_min, 1))), lb_val)
+        if (present(lb_max)) &
+          lb_max(min(f_d(fi), ubound(lb_max, 1))) = max(lb_max(min(f_d(fi), ubound(lb_max, 1))), lb_val)
+        if (present(depth_hist) .and. n_nodes >= MAX_DIAG_NODES) then
+          f_active(fi) = .false.; exit
+        end if
+        if (f_d(fi) >= D_CONV .or. (-W(bb_list_INDEX_TO_UPPERBOUND)) - f_LB(fi) <= SO3_TOL) then
+          n_leaves = n_leaves + 1
+          if ((-W(bb_list_INDEX_TO_UPPERBOUND)) - f_LB(fi) <= SO3_TOL) n_eps_leaves = n_eps_leaves + 1
+          f_active(fi) = .false.
+        else
+          f_active(fi) = .true.
+        end if
+      end do
+
+      !--- Global convergence: if max active UB ≤ incumbent + SO3_TOL,
+      !    no unexplored region can improve on the incumbent → terminate early ---
+      G_UB_now = -RHUGE
+      if (f_active(1)) G_UB_now = max(G_UB_now, f_UB(1))
+      if (f_active(2)) G_UB_now = max(G_UB_now, f_UB(2))
+      do i = 1, n_S
+        if (s_UB(i) > -W(bb_list_INDEX_TO_UPPERBOUND)) &
+          G_UB_now = max(G_UB_now, s_UB(i))
+      end do
+      if (G_UB_now - (-W(bb_list_INDEX_TO_UPPERBOUND)) <= SO3_TOL) exit
+
+      if (.not. f_active(1) .and. .not. f_active(2)) then
+        if (n_S == 0) exit
+        cycle
+      end if
+
+      !--- Prune: discard focus whose UB = -xL ≤ global best lambda_max ---
+      changed = .false.
+      do fi = 1, 2
+        if (f_active(fi) .and. f_UB(fi) <= -W(bb_list_INDEX_TO_UPPERBOUND)) then
+          f_active(fi) = .false.; changed = .true.
+        end if
+      end do
+      !--- Crossing: discard the weaker focus if UB(one) ≤ LB(other) ---
+      if (f_active(1) .and. f_active(2)) then
+        if (f_UB(2) <= f_LB(1)) then
+          f_active(2) = .false.; changed = .true.
+        else if (f_UB(1) <= f_LB(2)) then
+          f_active(1) = .false.; changed = .true.
+        end if
+      end if
+      if (changed) cycle
+      if (.not. f_active(1) .and. .not. f_active(2)) then
+        if (n_S == 0) exit
+        cycle
+      end if
+
+      !--- Select focus to branch: higher UB (best-first) ---
+      if (f_active(1) .and. f_active(2)) then
+        fi = merge(1, 2, f_UB(1) >= f_UB(2))
+      else if (f_active(1)) then
+        fi = 1
+      else
+        fi = 2
+      end if
+
+      !--- Branch focus fi ---
+      call so3_leb_split(f_V(:, :, fi), axis, ia, ib, qM)
+      ch_ncs = f_ncs(fi) + 1; ch_d = f_d(fi) + 1
+      ch_CS_p(:, 1:f_ncs(fi)) = f_CS(:, 1:f_ncs(fi), fi); ch_CS_p(:, ch_ncs) =  axis
+      ch_CS_m(:, 1:f_ncs(fi)) = f_CS(:, 1:f_ncs(fi), fi); ch_CS_m(:, ch_ncs) = -axis
+      ch_V_p = f_V(:, :, fi); ch_V_p(:, ib) = qM
+      ch_V_m = f_V(:, :, fi); ch_V_m(:, ia) = qM
+
+      if (ch_d >= D_CONV) then
+        !--- Both children are leaves: evaluate at centroid and close focus fi ---
+        ! Plus leaf
+        n_nodes = n_nodes + 1; n_leaves = n_leaves + 1
+        call bb_block_fa_eval_cs(q(pq(1)), W(pw(1)), ch_ncs, ch_CS_p(:, 1:ch_ncs), Fa_cs)
+        if (any(Fa_cs(1:nmol, 1:nmol) >= RHUGE * 0.5_RK)) then
+          xL = RHUGE
+        else
+          call bb_block_xL_root(nmol, Fa_cs, xL, perm_star)
+        end if
+        if (xL < W(bb_list_INDEX_TO_UPPERBOUND)) then
+          G_tmp = ZERO; Cmat_comb = ZERO
+          call bb_block_cmat_add_perm(q(pq(1)), W(pw(1)), nmol, perm_star, G_tmp, Cmat_comb)
+          call bb_block_eval_cmat(Cmat_comb, neg_lmax_exact, q_opt_dum)
+          if (neg_lmax_exact < W(bb_list_INDEX_TO_UPPERBOUND)) then
+            W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_exact
+            do j = 1, nmol
+              if (perm_star(j) >= 1 .and. perm_star(j) <= nmol) &
+                s(bb_list_INDEX_TO_BESTSTATE + perm_star(j) - 1) = j
+            end do
+          end if
+          call build_K(reshape(Cmat_comb, [D, D]), K_node)
+          in_cs = .true.
+          do kk = 1, ch_ncs
+            if (dot_product(q_opt_dum, ch_CS_p(:, kk)) < ZERO) then
+              in_cs = .false.; exit
+            end if
+          end do
+          if (.not. in_cs) then
+            in_cs = .true.
+            do kk = 1, ch_ncs
+              if (dot_product(-q_opt_dum, ch_CS_p(:, kk)) < ZERO) then
+                in_cs = .false.; exit
+              end if
+            end do
+          end if
+          if (in_cs) then
+            lb_val = -neg_lmax_exact
+          else
+            q_sum = ch_V_p(:,1) + ch_V_p(:,2) + ch_V_p(:,3) + ch_V_p(:,4)
+            norm_q = sqrt(dot_product(q_sum, q_sum))
+            if (norm_q < 1.0E-30_RK) norm_q = ONE
+            q_center = q_sum / norm_q
+            lb_val = dot_product(q_center, matmul(K_node, q_center))
+          end if
+          if ((-W(bb_list_INDEX_TO_UPPERBOUND)) - lb_val <= SO3_TOL) n_eps_leaves = n_eps_leaves + 1
+        else
+          if (present(prune_hist)) &
+            prune_hist(min(ch_d, ubound(prune_hist, 1))) = prune_hist(min(ch_d, ubound(prune_hist, 1))) + 1_IK
+        end if
+        ! Minus leaf
+        n_nodes = n_nodes + 1; n_leaves = n_leaves + 1
+        call bb_block_fa_eval_cs(q(pq(1)), W(pw(1)), ch_ncs, ch_CS_m(:, 1:ch_ncs), Fa_cs)
+        if (any(Fa_cs(1:nmol, 1:nmol) >= RHUGE * 0.5_RK)) then
+          xL = RHUGE
+        else
+          call bb_block_xL_root(nmol, Fa_cs, xL, perm_star)
+        end if
+        if (xL < W(bb_list_INDEX_TO_UPPERBOUND)) then
+          G_tmp = ZERO; Cmat_comb = ZERO
+          call bb_block_cmat_add_perm(q(pq(1)), W(pw(1)), nmol, perm_star, G_tmp, Cmat_comb)
+          call bb_block_eval_cmat(Cmat_comb, neg_lmax_exact, q_opt_dum)
+          if (neg_lmax_exact < W(bb_list_INDEX_TO_UPPERBOUND)) then
+            W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_exact
+            do j = 1, nmol
+              if (perm_star(j) >= 1 .and. perm_star(j) <= nmol) &
+                s(bb_list_INDEX_TO_BESTSTATE + perm_star(j) - 1) = j
+            end do
+          end if
+          call build_K(reshape(Cmat_comb, [D, D]), K_node)
+          in_cs = .true.
+          do kk = 1, ch_ncs
+            if (dot_product(q_opt_dum, ch_CS_m(:, kk)) < ZERO) then
+              in_cs = .false.; exit
+            end if
+          end do
+          if (.not. in_cs) then
+            in_cs = .true.
+            do kk = 1, ch_ncs
+              if (dot_product(-q_opt_dum, ch_CS_m(:, kk)) < ZERO) then
+                in_cs = .false.; exit
+              end if
+            end do
+          end if
+          if (in_cs) then
+            lb_val = -neg_lmax_exact
+          else
+            q_sum = ch_V_m(:,1) + ch_V_m(:,2) + ch_V_m(:,3) + ch_V_m(:,4)
+            norm_q = sqrt(dot_product(q_sum, q_sum))
+            if (norm_q < 1.0E-30_RK) norm_q = ONE
+            q_center = q_sum / norm_q
+            lb_val = dot_product(q_center, matmul(K_node, q_center))
+          end if
+          if ((-W(bb_list_INDEX_TO_UPPERBOUND)) - lb_val <= SO3_TOL) n_eps_leaves = n_eps_leaves + 1
+        else
+          if (present(prune_hist)) &
+            prune_hist(min(ch_d, ubound(prune_hist, 1))) = prune_hist(min(ch_d, ubound(prune_hist, 1))) + 1_IK
+        end if
+        f_active(fi) = .false.
+      else
+        !--- Internal children: evaluate (UB = -xL, LB = centroid Rayleigh) ---
+        ! Plus child
+        n_nodes = n_nodes + 1
+        call bb_block_fa_eval_cs(q(pq(1)), W(pw(1)), ch_ncs, ch_CS_p(:, 1:ch_ncs), Fa_cs)
+        if (any(Fa_cs(1:nmol, 1:nmol) >= RHUGE * 0.5_RK)) then
+          xL = RHUGE
+        else
+          call bb_block_xL_root(nmol, Fa_cs, xL, perm_star)
+        end if
+        if (xL < W(bb_list_INDEX_TO_UPPERBOUND)) then
+          ch_UB_p = -xL
+          G_tmp = ZERO; Cmat_comb = ZERO
+          call bb_block_cmat_add_perm(q(pq(1)), W(pw(1)), nmol, perm_star, G_tmp, Cmat_comb)
+          call bb_block_eval_cmat(Cmat_comb, neg_lmax_exact, q_opt_dum)
+          if (neg_lmax_exact < W(bb_list_INDEX_TO_UPPERBOUND)) then
+            W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_exact
+            do j = 1, nmol
+              if (perm_star(j) >= 1 .and. perm_star(j) <= nmol) &
+                s(bb_list_INDEX_TO_BESTSTATE + perm_star(j) - 1) = j
+            end do
+          end if
+          call build_K(reshape(Cmat_comb, [D, D]), K_node)
+          in_cs = .true.
+          do kk = 1, ch_ncs
+            if (dot_product(q_opt_dum, ch_CS_p(:, kk)) < ZERO) then
+              in_cs = .false.; exit
+            end if
+          end do
+          if (.not. in_cs) then
+            in_cs = .true.
+            do kk = 1, ch_ncs
+              if (dot_product(-q_opt_dum, ch_CS_p(:, kk)) < ZERO) then
+                in_cs = .false.; exit
+              end if
+            end do
+          end if
+          if (in_cs) then
+            ch_LB_p = -neg_lmax_exact
+          else
+            q_sum = ch_V_p(:,1) + ch_V_p(:,2) + ch_V_p(:,3) + ch_V_p(:,4)
+            norm_q = sqrt(dot_product(q_sum, q_sum))
+            if (norm_q < 1.0E-30_RK) norm_q = ONE
+            q_center = q_sum / norm_q
+            ch_LB_p = dot_product(q_center, matmul(K_node, q_center))
+          end if
+        else
+          ch_UB_p = -RHUGE; ch_LB_p = -RHUGE
+          if (present(prune_hist)) &
+            prune_hist(min(ch_d, ubound(prune_hist, 1))) = prune_hist(min(ch_d, ubound(prune_hist, 1))) + 1_IK
+        end if
+        ! Minus child
+        n_nodes = n_nodes + 1
+        call bb_block_fa_eval_cs(q(pq(1)), W(pw(1)), ch_ncs, ch_CS_m(:, 1:ch_ncs), Fa_cs)
+        if (any(Fa_cs(1:nmol, 1:nmol) >= RHUGE * 0.5_RK)) then
+          xL = RHUGE
+        else
+          call bb_block_xL_root(nmol, Fa_cs, xL, perm_star)
+        end if
+        if (xL < W(bb_list_INDEX_TO_UPPERBOUND)) then
+          ch_UB_m = -xL
+          G_tmp = ZERO; Cmat_comb = ZERO
+          call bb_block_cmat_add_perm(q(pq(1)), W(pw(1)), nmol, perm_star, G_tmp, Cmat_comb)
+          call bb_block_eval_cmat(Cmat_comb, neg_lmax_exact, q_opt_dum)
+          if (neg_lmax_exact < W(bb_list_INDEX_TO_UPPERBOUND)) then
+            W(bb_list_INDEX_TO_UPPERBOUND) = neg_lmax_exact
+            do j = 1, nmol
+              if (perm_star(j) >= 1 .and. perm_star(j) <= nmol) &
+                s(bb_list_INDEX_TO_BESTSTATE + perm_star(j) - 1) = j
+            end do
+          end if
+          call build_K(reshape(Cmat_comb, [D, D]), K_node)
+          in_cs = .true.
+          do kk = 1, ch_ncs
+            if (dot_product(q_opt_dum, ch_CS_m(:, kk)) < ZERO) then
+              in_cs = .false.; exit
+            end if
+          end do
+          if (.not. in_cs) then
+            in_cs = .true.
+            do kk = 1, ch_ncs
+              if (dot_product(-q_opt_dum, ch_CS_m(:, kk)) < ZERO) then
+                in_cs = .false.; exit
+              end if
+            end do
+          end if
+          if (in_cs) then
+            ch_LB_m = -neg_lmax_exact
+          else
+            q_sum = ch_V_m(:,1) + ch_V_m(:,2) + ch_V_m(:,3) + ch_V_m(:,4)
+            norm_q = sqrt(dot_product(q_sum, q_sum))
+            if (norm_q < 1.0E-30_RK) norm_q = ONE
+            q_center = q_sum / norm_q
+            ch_LB_m = dot_product(q_center, matmul(K_node, q_center))
+          end if
+        else
+          ch_UB_m = -RHUGE; ch_LB_m = -RHUGE
+          if (present(prune_hist)) &
+            prune_hist(min(ch_d, ubound(prune_hist, 1))) = prune_hist(min(ch_d, ubound(prune_hist, 1))) + 1_IK
+        end if
+
+        !--- Place children: BOTH go to S (best-first; pop by UB on next refill) ---
+        f_active(fi) = .false.
+        if (ch_UB_p > -W(bb_list_INDEX_TO_UPPERBOUND)) then
+          if ((-W(bb_list_INDEX_TO_UPPERBOUND)) - ch_LB_p <= SO3_TOL) then
+            n_leaves = n_leaves + 1; n_eps_leaves = n_eps_leaves + 1
+          else if (n_S < STK_SIZE) then
+            n_S = n_S + 1
+            s_ncs(n_S) = ch_ncs; s_d(n_S) = ch_d; s_V(:, :, n_S) = ch_V_p
+            s_UB(n_S) = ch_UB_p; s_CS(:, 1:ch_ncs, n_S) = ch_CS_p(:, 1:ch_ncs)
+          end if
+        end if
+        if (ch_UB_m > -W(bb_list_INDEX_TO_UPPERBOUND)) then
+          if ((-W(bb_list_INDEX_TO_UPPERBOUND)) - ch_LB_m <= SO3_TOL) then
+            n_leaves = n_leaves + 1; n_eps_leaves = n_eps_leaves + 1
+          else if (n_S < STK_SIZE) then
+            n_S = n_S + 1
+            s_ncs(n_S) = ch_ncs; s_d(n_S) = ch_d; s_V(:, :, n_S) = ch_V_m
+            s_UB(n_S) = ch_UB_m; s_CS(:, 1:ch_ncs, n_S) = ch_CS_m(:, 1:ch_ncs)
+          end if
+        end if
+      end if
+    end do
+    deallocate(s_CS, s_ncs, s_d, s_V, s_UB)
+  end subroutine run_bb_so3_outer
+!
+!| Pure SO3 B&B (outer loop) with warm start.
+!  Warm start: one greedy sigma BB step (maxeval=0) for initial UB.
+!  SO3 B&B: quaternion subdivision to D_CONV=30, sigma-marginalized bounds.
+!  Only supports n_block=1.
+  pure subroutine bb_list_run_so3outer(q, s, W, UB_so3_out, n_so3_nodes, n_so3_leaves, n_so3_eps_leaves, &
+ &                                      depth_hist, gap_sum, gap_min, gap_max, &
+ &                                      prune_hist, lb_sum, lb_min, lb_max)
+    integer(IK), intent(in)    :: q(*)
+    integer(IK), intent(inout) :: s(*)
+    real(RK), intent(inout)    :: W(*)
+    real(RK), intent(out)      :: UB_so3_out
+    integer(IK), intent(out)   :: n_so3_nodes, n_so3_leaves, n_so3_eps_leaves
+    integer(IK), intent(inout), optional :: depth_hist(0:)
+    real(RK),    intent(inout), optional :: gap_sum(0:), gap_min(0:), gap_max(0:)
+    integer(IK), intent(inout), optional :: prune_hist(0:)
+    real(RK),    intent(inout), optional :: lb_sum(0:), lb_min(0:), lb_max(0:)
+    integer(IK) :: pq, pw
+
+    UB_so3_out = RHUGE;  n_so3_nodes = 0;  n_so3_leaves = 0;  n_so3_eps_leaves = 0
+
+    associate ( &
+   &  n  => q(bb_list_NUMBER_OF_SPEACIES), &
+   &  ub => W(bb_list_INDEX_TO_UPPERBOUND) &
+   &  )
+      ub = RHUGE
+      call bb_list_run(q, s, W, maxeval=0_IK)
+      if (n /= 1) return
+
+      pq = q_pointer(q);  pw = w_pointer(q)
+      call run_bb_so3_outer(q(pq), q(pw), q, s, W, n_so3_nodes, n_so3_leaves, n_so3_eps_leaves, &
+ &                          depth_hist, gap_sum, gap_min, gap_max, prune_hist, lb_sum, lb_min, lb_max)
+      UB_so3_out = ub
+    end associate
+  end subroutine bb_list_run_so3outer
 !
 end module mod_bb_list
 

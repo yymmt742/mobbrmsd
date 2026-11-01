@@ -64,6 +64,7 @@ module mod_bb_block
   public :: bb_block_activate_leaf
   public :: bb_block_nsym
   public :: bb_block_xL_root
+  public :: bb_block_xL_root_gap
   public :: bb_block_leaf_eval
   public :: bb_block_leaf_sigma_bb
   public :: bb_block_unconstrained_eval
@@ -1456,6 +1457,80 @@ contains
       end block
     end block
   end subroutine bb_block_xL_root
+!
+!| Full-sigma lower bound with LAP gap lower bound.
+!  Same as bb_block_xL_root but also returns delta_lb = 2 * min_{non-matched} reduced cost.
+!  delta_lb is a lower bound on the LAP gap Δ_min (see theory §8); requires nmol ≥ 2.
+  pure subroutine bb_block_xL_root_gap(nmol, Fa_dk, xL_out, perm_out, delta_lb)
+    integer(IK), intent(in)  :: nmol
+    real(RK), intent(in)     :: Fa_dk(SO3BB_MAX_NMOL, SO3BB_MAX_NMOL)
+    real(RK), intent(out)    :: xL_out, delta_lb
+    integer(IK), intent(out) :: perm_out(SO3BB_MAX_NMOL)
+    integer(IK)              :: i, j
+    block
+      real(RK) :: Fa_compact(nmol, nmol), Wh(max(6, 2 * nmol + 6))
+      real(RK) :: u_row(nmol), rc_min, rc_ij, rc_nms
+      logical   :: col_used(nmol)
+      do j = 1, nmol
+        do i = 1, nmol
+          Fa_compact(i, j) = Fa_dk(i, j)
+        end do
+      end do
+      call Hungarian(nmol, nmol, Fa_compact(1, 1), Wh(1))
+      xL_out = Wh(1)
+      ! Row potentials u(i) = min_j(Fa(i,j) - y(j)), where y(j) = Wh(4+j)
+      do i = 1, nmol
+        rc_min = RHUGE
+        do j = 1, nmol
+          rc_ij = Fa_compact(i, j) - Wh(4 + j)
+          if (rc_ij < rc_min) rc_min = rc_ij
+        end do
+        u_row(i) = rc_min
+      end do
+      ! Extract assignment: rc(i,j) = Fa(i,j) - u(i) - y(j) = 0 at optimal (i->j)
+      perm_out(1:nmol) = 0_IK
+      col_used(1:nmol) = .false.
+      do i = 1, nmol
+        do j = 1, nmol
+          if (.not. col_used(j)) then
+            rc_ij = Fa_compact(i, j) - Wh(4 + j) - u_row(i)
+            if (rc_ij < 1.0e-8_RK) then
+              perm_out(i) = j
+              col_used(j) = .true.
+              exit
+            end if
+          end if
+        end do
+      end do
+      block
+        integer(IK) :: j_free
+        j_free = 1
+        do i = 1, nmol
+          if (perm_out(i) == 0) then
+            do while (j_free <= nmol)
+              if (.not. col_used(j_free)) exit
+              j_free = j_free + 1
+            end do
+            if (j_free <= nmol) then
+              perm_out(i) = j_free
+              col_used(j_free) = .true.
+            end if
+          end if
+        end do
+      end block
+      ! delta_lb = 2 * min_{j ≠ perm(i)} rc(i,j): minimum non-matched reduced cost × 2
+      rc_nms = RHUGE
+      do i = 1, nmol
+        do j = 1, nmol
+          if (j /= perm_out(i)) then
+            rc_ij = max(ZERO, Fa_compact(i, j) - Wh(4 + j) - u_row(i))
+            if (rc_ij < rc_nms) rc_nms = rc_ij
+          end if
+        end do
+      end do
+      delta_lb = merge(ZERO, 2.0_RK * rc_nms, rc_nms >= 0.5_RK * RHUGE)
+    end block
+  end subroutine bb_block_xL_root_gap
 !
 !| Leaf evaluation: given assignment perm (i_mol -> j_pos), compute
 !  neg_ub_out = -constrained_upper(K_combined, CS_{d,k}).

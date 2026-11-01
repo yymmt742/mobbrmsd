@@ -42,12 +42,16 @@ module mod_mobbrmsd
   public :: mobbrmsd_load
   public :: mobbrmsd_destroy
   public :: mobbrmsd_run_so3bb
+  public :: mobbrmsd_run_so3bb_so3prio
   public :: mobbrmsd_run_hybrid
   public :: mobbrmsd_run_swap_so3bb_analyze
   public :: mobbrmsd_run_exact_so3bb
   public :: mobbrmsd_run_exact_so3bb_profiled
+  public :: mobbrmsd_run_so3outer
   public :: mobbrmsd_run_so3bb_prio
+  public :: mobbrmsd_run_so3bb_noprio
   public :: mobbrmsd_run_sigma
+  public :: mobbrmsd_run_so3bb_for_sigma
 !
 !| mol_block_input (for python interface)
   type mol_block_input
@@ -422,6 +426,49 @@ contains
     deallocate(T)
   end subroutine mobbrmsd_run_so3bb
 !
+!| SO3BB with child-priority (better lower-bound child explored first within SO3 DFS).
+  pure subroutine mobbrmsd_run_so3bb_so3prio( &
+ &                  this, state, X, Y, &
+ &                  cutoff, ub_cutoff, difflim, maxeval, &
+ &                  remove_com, sort_by_g &
+ &                 )
+    type(mobbrmsd), intent(in)          :: this
+    type(mobbrmsd_state), intent(inout) :: state
+    real(RK), intent(in)                :: X(*), Y(*)
+    real(RK), intent(in), optional      :: cutoff, ub_cutoff, difflim
+    integer(IK), intent(in), optional   :: maxeval
+    logical, intent(in), optional       :: remove_com, sort_by_g
+    integer(IK) :: ss
+    real(RK), allocatable :: T(:)
+    call mobbrmsd_state_init(state, 0_IK, mobbrmsd_n_atoms(this), this%s)
+    allocate(T(mobbrmsd_memsize(this)))
+    call bb_list_setup(this%q, state%s, X, Y, T, remove_com=remove_com, sort_by_g=sort_by_g)
+    call bb_list_run_so3bb(this%q, state%s, T, &
+   &                       cutoff=cutoff, ub_cutoff=ub_cutoff, &
+   &                       difflim=difflim, maxeval=maxeval, sort=.true.)
+    associate ( &
+   &   ac => state%z(mobbrmsd_state_INDEX_TO_AUTOCORR), &
+   &   ub => state%z(mobbrmsd_state_INDEX_TO_UPPERBOUND), &
+   &   lb => state%z(mobbrmsd_state_INDEX_TO_LOWERBOUND), &
+   &   ne => state%z(mobbrmsd_state_INDEX_TO_N_EVAL), &
+   &   lr => state%z(mobbrmsd_state_INDEX_TO_LOG_RATIO), &
+   &   bbac => T(bb_list_INDEX_TO_AUTOCORR), &
+   &   bbub => T(bb_list_INDEX_TO_UPPERBOUND), &
+   &   bblb => T(bb_list_INDEX_TO_LOWERBOUND), &
+   &   bbne => T(bb_list_INDEX_TO_N_EVAL), &
+   &   bbln => T(bb_list_INDEX_TO_LOG_N_COMB) &
+    )
+      ac = bbac; ub = bbub; lb = bblb; ne = bbne; lr = LOG(bbne) - bbln
+    end associate
+    ss = SIZE(state%s)
+    if (bb_list_is_finished(this%q, state%s)) then
+      state%s(ss) = mobbrmsd_state_IS_FINISHED_FLAG
+    else
+      state%s(ss) = mobbrmsd_state_ISNOT_FINISHED_FLAG
+    end if
+    deallocate(T)
+  end subroutine mobbrmsd_run_so3bb_so3prio
+!
 !| Hybrid sigma-SO3 B&B: outer sigma DFS to depth l_stop, inner SO3 BB for remaining.
   pure subroutine mobbrmsd_run_hybrid( &
  &                  this, state, X, Y, l_stop, &
@@ -504,18 +551,21 @@ contains
 !  Traverses the sigma BB tree and evaluates each leaf permutation with fixed-perm SO3BB.
 !  Guaranteed to return the exact SO3BB optimal (same as mobbrmsd_run with dso3=9).
   pure subroutine mobbrmsd_run_exact_so3bb( &
- &    this, state, X, Y, UB_so3_out, n_leaves_sigma, n_leaves_so3)
+ &    this, state, X, Y, UB_so3_out, n_leaves_sigma, n_leaves_so3, n_inter_out)
     type(mobbrmsd), intent(in)          :: this
     type(mobbrmsd_state), intent(inout) :: state
     real(RK), intent(in)                :: X(*), Y(*)
     real(RK), intent(out)               :: UB_so3_out
     integer(IK), intent(out)            :: n_leaves_sigma, n_leaves_so3
+    integer(IK), intent(out), optional  :: n_inter_out
+    integer(IK)                         :: n_inter_loc
     real(RK), allocatable :: T(:)
     call mobbrmsd_state_init(state, 0_IK, mobbrmsd_n_atoms(this), this%s)
     allocate(T(mobbrmsd_memsize(this)))
     call bb_list_setup(this%q, state%s, X, Y, T)
     call bb_list_run_exact_so3bb(this%q, state%s, T, &
-   &    UB_so3_out, n_leaves_sigma, n_leaves_so3)
+   &    UB_so3_out, n_leaves_sigma, n_leaves_so3, n_inter_loc)
+    if (present(n_inter_out)) n_inter_out = n_inter_loc
     associate ( &
  &     ac => state%z(mobbrmsd_state_INDEX_TO_AUTOCORR), &
  &     ub => state%z(mobbrmsd_state_INDEX_TO_UPPERBOUND), &
@@ -562,6 +612,36 @@ contains
     end associate
     deallocate(T)
   end subroutine mobbrmsd_run_so3bb_prio
+!
+!| Priority SO3BB without cv-sort: same Phase1+Phase2 but leaves appended (DFS order), no early exit.
+  subroutine mobbrmsd_run_so3bb_noprio( &
+ &    this, state, X, Y, UB_so3_out, n_leaves_sigma, n_leaves_so3)
+    type(mobbrmsd), intent(in)          :: this
+    type(mobbrmsd_state), intent(inout) :: state
+    real(RK), intent(in)                :: X(*), Y(*)
+    real(RK), intent(out)               :: UB_so3_out
+    integer(IK), intent(out)            :: n_leaves_sigma, n_leaves_so3
+    real(RK), allocatable :: T(:)
+    call mobbrmsd_state_init(state, 0_IK, mobbrmsd_n_atoms(this), this%s)
+    allocate(T(mobbrmsd_memsize(this)))
+    call bb_list_setup(this%q, state%s, X, Y, T)
+    call bb_list_run_so3bb_prio(this%q, state%s, T, &
+   &    UB_so3_out, n_leaves_sigma, n_leaves_so3, sort=.false.)
+    associate ( &
+ &     ac => state%z(mobbrmsd_state_INDEX_TO_AUTOCORR), &
+ &     ub => state%z(mobbrmsd_state_INDEX_TO_UPPERBOUND), &
+ &     lb => state%z(mobbrmsd_state_INDEX_TO_LOWERBOUND), &
+ &     ne => state%z(mobbrmsd_state_INDEX_TO_N_EVAL), &
+ &     lr => state%z(mobbrmsd_state_INDEX_TO_LOG_RATIO), &
+ &     bbac => T(bb_list_INDEX_TO_AUTOCORR), &
+ &     bblb => T(bb_list_INDEX_TO_LOWERBOUND), &
+ &     bbne => T(bb_list_INDEX_TO_N_EVAL), &
+ &     bbln => T(bb_list_INDEX_TO_LOG_N_COMB) &
+    )
+      ac = bbac;  ub = UB_so3_out;  lb = bblb;  ne = bbne;  lr = LOG(bbne) - bbln
+    end associate
+    deallocate(T)
+  end subroutine mobbrmsd_run_so3bb_noprio
 !
 !| Vanilla sigma BB (no SO3BB): runs bb_list_run to convergence.
   subroutine mobbrmsd_run_sigma(this, state, X, Y)
@@ -786,6 +866,79 @@ contains
     if (ALLOCATED(this%q)) deallocate (this%q)
     if (ALLOCATED(this%s)) deallocate (this%s)
   end subroutine mobbrmsd_destroy
+!
+!| Run bb_list_run_exact_so3bb_for_sigma: exact SO3 B&B for a given partial permutation.
+!  sigma_l(1:l) fixes the first l molecule-position assignments; remaining are searched.
+!  Only n_block=1 is supported; falls back silently otherwise.
+!  Uses an extended W (bb_list_memsize + bb_list_exact_so3_extra_memsize) for the SO3 stack.
+  pure subroutine mobbrmsd_run_so3bb_for_sigma(this, state, X, Y, sigma_l, l)
+    type(mobbrmsd), intent(in)          :: this
+    type(mobbrmsd_state), intent(inout) :: state
+    real(RK), intent(in)                :: X(*), Y(*)
+    integer(IK), intent(in)             :: l
+    integer(IK), intent(in)             :: sigma_l(l)
+    real(RK), allocatable :: T(:)
+    integer(IK) :: wsize
+    call mobbrmsd_state_init(state, 0_IK, mobbrmsd_n_atoms(this), this%s)
+    wsize = bb_list_memsize(this%q) + bb_list_exact_so3_extra_memsize(this%q)
+    allocate(T(wsize))
+    T = 0.0_RK
+    call bb_list_setup(this%q, state%s, X, Y, T)
+    call bb_list_run(this%q, state%s, T, maxeval=0_IK)
+    call bb_list_run_exact_so3bb_for_sigma(this%q, state%s, T, sigma_l, l)
+    associate ( &
+ &     ac => state%z(mobbrmsd_state_INDEX_TO_AUTOCORR), &
+ &     ub => state%z(mobbrmsd_state_INDEX_TO_UPPERBOUND), &
+ &     lb => state%z(mobbrmsd_state_INDEX_TO_LOWERBOUND), &
+ &     ne => state%z(mobbrmsd_state_INDEX_TO_N_EVAL), &
+ &     lr => state%z(mobbrmsd_state_INDEX_TO_LOG_RATIO), &
+ &     bbac => T(bb_list_INDEX_TO_AUTOCORR), &
+ &     bbub => T(bb_list_INDEX_TO_UPPERBOUND), &
+ &     bblb => T(bb_list_INDEX_TO_LOWERBOUND), &
+ &     bbne => T(bb_list_INDEX_TO_N_EVAL), &
+ &     bbln => T(bb_list_INDEX_TO_LOG_N_COMB) &
+    )
+      ac = bbac;  ub = bbub;  lb = bblb;  ne = bbne;  lr = LOG(bbne) - bbln
+    end associate
+    deallocate(T)
+  end subroutine mobbrmsd_run_so3bb_for_sigma
+!
+!| Pure SO3 B&B (outer loop) with sigma-marginalized bounds.
+!  Warm start via one greedy sigma step, then SO3 quaternion subdivision to D_CONV=30.
+!  n_block=1 only; returns exact RMSD-optimal permutation and rotation.
+  pure subroutine mobbrmsd_run_so3outer( &
+ &    this, state, X, Y, UB_so3_out, n_so3_nodes, n_so3_leaves, n_so3_eps_leaves, &
+ &    depth_hist, gap_sum, gap_min, gap_max, prune_hist, lb_sum, lb_min, lb_max)
+    type(mobbrmsd), intent(in)          :: this
+    type(mobbrmsd_state), intent(inout) :: state
+    real(RK), intent(in)                :: X(*), Y(*)
+    real(RK), intent(out)               :: UB_so3_out
+    integer(IK), intent(out)            :: n_so3_nodes, n_so3_leaves, n_so3_eps_leaves
+    integer(IK), intent(inout), optional :: depth_hist(0:)
+    real(RK),    intent(inout), optional :: gap_sum(0:), gap_min(0:), gap_max(0:)
+    integer(IK), intent(inout), optional :: prune_hist(0:)
+    real(RK),    intent(inout), optional :: lb_sum(0:), lb_min(0:), lb_max(0:)
+    real(RK), allocatable :: T(:)
+    call mobbrmsd_state_init(state, 0_IK, mobbrmsd_n_atoms(this), this%s)
+    allocate(T(mobbrmsd_memsize(this)))
+    call bb_list_setup(this%q, state%s, X, Y, T)
+    call bb_list_run_so3outer(this%q, state%s, T, UB_so3_out, n_so3_nodes, n_so3_leaves, n_so3_eps_leaves, &
+ &                            depth_hist, gap_sum, gap_min, gap_max, prune_hist, lb_sum, lb_min, lb_max)
+    associate ( &
+ &     ac => state%z(mobbrmsd_state_INDEX_TO_AUTOCORR), &
+ &     ub => state%z(mobbrmsd_state_INDEX_TO_UPPERBOUND), &
+ &     lb => state%z(mobbrmsd_state_INDEX_TO_LOWERBOUND), &
+ &     ne => state%z(mobbrmsd_state_INDEX_TO_N_EVAL), &
+ &     lr => state%z(mobbrmsd_state_INDEX_TO_LOG_RATIO), &
+ &     bbac => T(bb_list_INDEX_TO_AUTOCORR), &
+ &     bblb => T(bb_list_INDEX_TO_LOWERBOUND), &
+ &     bbne => T(bb_list_INDEX_TO_N_EVAL), &
+ &     bbln => T(bb_list_INDEX_TO_LOG_N_COMB) &
+    )
+      ac = bbac;  ub = UB_so3_out;  lb = bblb;  ne = bbne;  lr = LOG(bbne) - bbln
+    end associate
+    deallocate(T)
+  end subroutine mobbrmsd_run_so3outer
 !
 end module mod_mobbrmsd
 
