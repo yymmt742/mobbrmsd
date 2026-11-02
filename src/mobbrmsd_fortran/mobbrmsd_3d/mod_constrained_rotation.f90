@@ -13,22 +13,22 @@ module mod_constrained_rotation
   public :: eigh3
   public :: subregion_upper
   public :: constrained_upper
-  public :: secular_roots
   public :: secular_roots_newton
   public :: feasible
 
-  real(RK), parameter :: ZERO      = 0.0_RK
-  real(RK), parameter :: HALF      = 0.5_RK
-  real(RK), parameter :: ONE       = 1.0_RK
-  real(RK), parameter :: TWO       = 2.0_RK
-  real(RK), parameter :: THREE     = 3.0_RK
-  real(RK), parameter :: FOUR      = 4.0_RK
-  real(RK), parameter :: SIX       = 6.0_RK
-  real(RK), parameter :: EIGHT     = 8.0_RK
-  real(RK), parameter :: ONETHIRD  = 1.0_RK / 3.0_RK
-  real(RK), parameter :: TWOTHIRD  = 2.0_RK / 3.0_RK
+  real(RK), parameter :: ZERO = 0.0_RK
+  real(RK), parameter :: HALF = 0.5_RK
+  real(RK), parameter :: ONE = 1.0_RK
+  real(RK), parameter :: TWO = 2.0_RK
+  real(RK), parameter :: THREE = 3.0_RK
+  real(RK), parameter :: FOUR = 4.0_RK
+  real(RK), parameter :: SIX = 6.0_RK
+  real(RK), parameter :: EIGHT = 8.0_RK
+  real(RK), parameter :: ONETHIRD = 1.0_RK / 3.0_RK
+  real(RK), parameter :: TWOTHIRD = 2.0_RK / 3.0_RK
   real(RK), parameter :: FOURTHIRD = 4.0_RK / 3.0_RK
-  real(RK), parameter :: PI        = acos(-ONE)
+  real(RK), parameter :: PI = ACOS(-ONE)
+  real(RK), parameter :: SQR3H = SQRT(THREE) * HALF  ! sqrt(3)/2, for Cardano addition formula
 #ifdef USE_REAL32
   real(RK), parameter :: JACOBI_EPS = 1.0E-7_RK
 #else
@@ -45,18 +45,18 @@ contains
   pure subroutine build_K(C, K)
     real(RK), intent(in)  :: C(3, 3)
     real(RK), intent(out) :: K(4, 4)
-    K(1, 1) =  C(1, 1) + C(2, 2) + C(3, 3)
-    K(2, 1) =  C(2, 3) - C(3, 2)
-    K(3, 1) =  C(3, 1) - C(1, 3)
-    K(4, 1) =  C(1, 2) - C(2, 1)
-    K(1, 2) =  K(2, 1);  K(1, 3) = K(3, 1);  K(1, 4) = K(4, 1)
-    K(2, 2) =  C(1, 1) - C(2, 2) - C(3, 3)
-    K(3, 2) =  C(1, 2) + C(2, 1)
-    K(4, 2) =  C(3, 1) + C(1, 3)
-    K(2, 3) =  K(3, 2);  K(2, 4) = K(4, 2)
+    K(1, 1) = C(1, 1) + C(2, 2) + C(3, 3)
+    K(2, 1) = C(2, 3) - C(3, 2)
+    K(3, 1) = C(3, 1) - C(1, 3)
+    K(4, 1) = C(1, 2) - C(2, 1)
+    K(1, 2) = K(2, 1); K(1, 3) = K(3, 1); K(1, 4) = K(4, 1)
+    K(2, 2) = C(1, 1) - C(2, 2) - C(3, 3)
+    K(3, 2) = C(1, 2) + C(2, 1)
+    K(4, 2) = C(3, 1) + C(1, 3)
+    K(2, 3) = K(3, 2); K(2, 4) = K(4, 2)
     K(3, 3) = -C(1, 1) + C(2, 2) - C(3, 3)
-    K(4, 3) =  C(2, 3) + C(3, 2)
-    K(3, 4) =  K(4, 3)
+    K(4, 3) = C(2, 3) + C(3, 2)
+    K(3, 4) = K(4, 3)
     K(4, 4) = -C(1, 1) - C(2, 2) + C(3, 3)
   end subroutine build_K
 
@@ -79,93 +79,97 @@ contains
     real(RK) :: col(4), nrm
     integer(IK) :: k
 
-    a11 = A(1,1); a22 = A(2,2); a33 = A(3,3); a44 = A(4,4)
-    a12 = HALF*(A(1,2)+A(2,1)); a13 = HALF*(A(1,3)+A(3,1))
-    a14 = HALF*(A(1,4)+A(4,1)); a23 = HALF*(A(2,3)+A(3,2))
-    a24 = HALF*(A(2,4)+A(4,2)); a34 = HALF*(A(3,4)+A(4,3))
+    a11 = A(1, 1); a22 = A(2, 2); a33 = A(3, 3); a44 = A(4, 4)
+    a12 = HALF * (A(1, 2) + A(2, 1)); a13 = HALF * (A(1, 3) + A(3, 1))
+    a14 = HALF * (A(1, 4) + A(4, 1)); a23 = HALF * (A(2, 3) + A(3, 2))
+    a24 = HALF * (A(2, 4) + A(4, 2)); a34 = HALF * (A(3, 4) + A(4, 3))
 
     ! Characteristic polynomial coefficients (tr=0 → no cubic term)
-    e2 = a11*a22 - a12**2 + a11*a33 - a13**2 + a11*a44 - a14**2 &
-       + a22*a33 - a23**2 + a22*a44 - a24**2 + a33*a44 - a34**2
-    e3 = a11*(a22*a33-a23**2) - a12*(a12*a33-a13*a23) + a13*(a12*a23-a22*a13) &
-       + a11*(a22*a44-a24**2) - a12*(a12*a44-a14*a24) + a14*(a12*a24-a22*a14) &
-       + a11*(a33*a44-a34**2) - a13*(a13*a44-a14*a34) + a14*(a13*a34-a33*a14) &
-       + a22*(a33*a44-a34**2) - a23*(a23*a44-a24*a34) + a24*(a23*a34-a33*a24)
-    e4 = a11*(a22*(a33*a44-a34**2) - a23*(a23*a44-a24*a34) + a24*(a23*a34-a24*a33)) &
-       - a12*(a12*(a33*a44-a34**2) - a23*(a13*a44-a14*a34) + a24*(a13*a34-a14*a33)) &
-       + a13*(a12*(a23*a44-a24*a34) - a22*(a13*a44-a14*a34) + a24*(a13*a24-a14*a23)) &
-       - a14*(a12*(a23*a34-a24*a33) - a22*(a13*a34-a14*a33) + a23*(a13*a24-a14*a23))
+    e2 = a11 * a22 - a12**2 + a11 * a33 - a13**2 + a11 * a44 - a14**2 &
+         + a22 * a33 - a23**2 + a22 * a44 - a24**2 + a33 * a44 - a34**2
+    e3 = a11 * (a22 * a33 - a23**2) - a12 * (a12 * a33 - a13 * a23) + a13 * (a12 * a23 - a22 * a13) &
+         + a11 * (a22 * a44 - a24**2) - a12 * (a12 * a44 - a14 * a24) + a14 * (a12 * a24 - a22 * a14) &
+         + a11 * (a33 * a44 - a34**2) - a13 * (a13 * a44 - a14 * a34) + a14 * (a13 * a34 - a33 * a14) &
+         + a22 * (a33 * a44 - a34**2) - a23 * (a23 * a44 - a24 * a34) + a24 * (a23 * a34 - a33 * a24)
+    e4 = a11 * (a22 * (a33 * a44 - a34**2) - a23 * (a23 * a44 - a24 * a34) + a24 * (a23 * a34 - a24 * a33)) &
+         - a12 * (a12 * (a33 * a44 - a34**2) - a23 * (a13 * a44 - a14 * a34) + a24 * (a13 * a34 - a14 * a33)) &
+         + a13 * (a12 * (a23 * a44 - a24 * a34) - a22 * (a13 * a44 - a14 * a34) + a24 * (a13 * a24 - a14 * a23)) &
+         - a14 * (a12 * (a23 * a34 - a24 * a33) - a22 * (a13 * a34 - a14 * a33) + a23 * (a13 * a24 - a14 * a23))
 
     ! Ferrari: char poly is λ^4 + p·λ^2 + q·λ + r = 0 (p=e2, q=−e3, r=e4)
-    p = e2;  q = -e3;  r = e4
+    p = e2; q = -e3; r = e4
 
     ! Resolvent cubic depressed form t^3 + P_c·t + Q_c = 0  (m = t + p/6)
     P_c = -(p**2 / 12.0_RK + r)
-    Q_c =  p*r / THREE - p**3 / 108.0_RK - q**2 / EIGHT
+    Q_c = p * r / THREE - p**3 / 108.0_RK - q**2 / EIGHT
 
     ! Solve cubic for one real root (trigonometric or cbrt fallback)
-    rho = max(ZERO, -P_c * ONETHIRD)
+    rho = MAX(ZERO, -P_c * ONETHIRD)
     rho = SQRT(rho)
     if (rho < JACOBI_EPS) then
-      if (abs(Q_c) < JACOBI_EPS) then
+      if (ABS(Q_c) < JACOBI_EPS) then
         t_val = ZERO
       else
-        t_val = -sign(abs(Q_c)**ONETHIRD, Q_c)
+        t_val = -SIGN(ABS(Q_c)**ONETHIRD, Q_c)
       end if
     else
       f = -Q_c / (TWO * rho**3)   ! cos(3θ) = -Q_c/(2ρ³)
-      f = max(-ONE, min(ONE, f))
-      phi = acos(f)
-      t_val = TWO * rho * cos(phi * ONETHIRD)
+      f = MAX(-ONE, MIN(ONE, f))
+      phi = ACOS(f)
+      t_val = TWO * rho * COS(phi * ONETHIRD)
     end if
     m_val = t_val + p / SIX
 
     ! Ferrari factors: (λ²+β·λ+(m+c))(λ²−β·λ+(m−c))
-    f = TWO*m_val - p
+    f = TWO * m_val - p
     if (f < -JACOBI_EPS) then
       call eigh4_jacobi(A, lam, V); return
     end if
-    beta = SQRT(max(ZERO, f))
+    beta = SQRT(MAX(ZERO, f))
     if (beta > JACOBI_EPS) then
       c_val = -q / (TWO * beta)
     else
-      if (abs(q) > JACOBI_EPS) then
+      if (ABS(q) > JACOBI_EPS) then
         call eigh4_jacobi(A, lam, V); return
       end if
       c_val = ZERO
     end if
 
-    d1 = SQRT(max(ZERO, beta**2 - FOUR*(m_val + c_val)))
-    d2 = SQRT(max(ZERO, beta**2 - FOUR*(m_val - c_val)))
-    lam(1) = HALF*(-beta - d1)
-    lam(2) = HALF*(-beta + d1)
-    lam(3) = HALF*( beta - d2)
-    lam(4) = HALF*( beta + d2)
+    d1 = SQRT(MAX(ZERO, beta**2 - FOUR * (m_val + c_val)))
+    d2 = SQRT(MAX(ZERO, beta**2 - FOUR * (m_val - c_val)))
+    lam(1) = HALF * (-beta - d1)
+    lam(2) = HALF * (-beta + d1)
+    lam(3) = HALF * (beta - d2)
+    lam(4) = HALF * (beta + d2)
     call sort_lam4(lam)
 
     ! Eigenvectors via adjugate of B = A − lam(k)·I
     do k = 1, 4
-      b11 = a11-lam(k); b22 = a22-lam(k); b33 = a33-lam(k); b44 = a44-lam(k)
+      b11 = a11 - lam(k); b22 = a22 - lam(k); b33 = a33 - lam(k); b44 = a44 - lam(k)
       b12 = a12; b13 = a13; b14 = a14; b23 = a23; b24 = a24; b34 = a34
 
       ! Column 1 of adj(B)
-      col(1) = b22*(b33*b44-b34**2) - b23*(b23*b44-b24*b34) + b24*(b23*b34-b24*b33)
-      col(2) = -(b12*(b33*b44-b34**2) - b23*(b13*b44-b14*b34) + b24*(b13*b34-b14*b33))
-      col(3) = b12*(b23*b44-b24*b34) - b22*(b13*b44-b14*b34) + b24*(b13*b24-b14*b23)
-      col(4) = -(b12*(b23*b34-b24*b33) - b22*(b13*b34-b14*b33) + b23*(b13*b24-b14*b23))
-      nrm = dot_product(col, col)
+      col(1) = b22 * (b33 * b44 - b34**2) - b23 * (b23 * b44 - b24 * b34) + b24 * (b23 * b34 - b24 * b33)
+      col(2) = -(b12 * (b33 * b44 - b34**2) - b23 * (b13 * b44 - b14 * b34) + b24 * (b13 * b34 - b14 * b33))
+      col(3) = b12 * (b23 * b44 - b24 * b34) - b22 * (b13 * b44 - b14 * b34) + b24 * (b13 * b24 - b14 * b23)
+      col(4) = -(b12 * (b23 * b34 - b24 * b33) - b22 * (b13 * b34 - b14 * b33) + b23 * (b13 * b24 - b14 * b23))
+      call dot_product_4(col, col, nrm)
       if (nrm > JACOBI_EPS) then
-        V(:,k) = col / SQRT(nrm); cycle
+        nrm = ONE / SQRT(nrm)
+        V(1,k) = col(1)*nrm; V(2,k) = col(2)*nrm; V(3,k) = col(3)*nrm; V(4,k) = col(4)*nrm
+        cycle
       end if
 
       ! Column 2 of adj(B)
-      col(1) = -(b12*(b33*b44-b34**2) - b13*(b23*b44-b24*b34) + b14*(b23*b34-b24*b33))
-      col(2) = b11*(b33*b44-b34**2) - b13*(b13*b44-b14*b34) + b14*(b13*b34-b14*b33)
-      col(3) = -(b11*(b23*b44-b24*b34) - b12*(b13*b44-b14*b34) + b14*(b13*b24-b14*b23))
-      col(4) = b11*(b23*b34-b24*b33) - b12*(b13*b34-b14*b33) + b13*(b13*b24-b14*b23)
-      nrm = dot_product(col, col)
+      col(1) = -(b12 * (b33 * b44 - b34**2) - b13 * (b23 * b44 - b24 * b34) + b14 * (b23 * b34 - b24 * b33))
+      col(2) = b11 * (b33 * b44 - b34**2) - b13 * (b13 * b44 - b14 * b34) + b14 * (b13 * b34 - b14 * b33)
+      col(3) = -(b11 * (b23 * b44 - b24 * b34) - b12 * (b13 * b44 - b14 * b34) + b14 * (b13 * b24 - b14 * b23))
+      col(4) = b11 * (b23 * b34 - b24 * b33) - b12 * (b13 * b34 - b14 * b33) + b13 * (b13 * b24 - b14 * b23)
+      call dot_product_4(col, col, nrm)
       if (nrm > JACOBI_EPS) then
-        V(:,k) = col / SQRT(nrm); cycle
+        nrm = ONE / SQRT(nrm)
+        V(1,k) = col(1)*nrm; V(2,k) = col(2)*nrm; V(3,k) = col(3)*nrm; V(4,k) = col(4)*nrm
+        cycle
       end if
 
       ! Degenerate (≥2-fold repeated eigenvalue): fall back entirely to Jacobi
@@ -205,26 +209,26 @@ contains
           else
             t = -ONE / (-tau + SQRT(ONE + tau**2))
           end if
-          c   = ONE / SQRT(ONE + t**2)
-          s   = t * c
+          c = ONE / SQRT(ONE + t**2)
+          s = t * c
           tau = s / (ONE + c)
-          g        = B(p, q)
-          B(p, p)  = B(p, p) - t * g
-          B(q, q)  = B(q, q) + t * g
-          B(p, q)  = ZERO
-          B(q, p)  = ZERO
+          g = B(p, q)
+          B(p, p) = B(p, p) - t * g
+          B(q, q) = B(q, q) + t * g
+          B(p, q) = ZERO
+          B(q, p) = ZERO
           do i = 1, 4
             if (i == p .or. i == q) cycle
-            g      = B(i, p)
-            h      = B(i, q)
+            g = B(i, p)
+            h = B(i, q)
             B(i, p) = g - s * (h + g * tau)
             B(p, i) = B(i, p)
             B(i, q) = h + s * (g - h * tau)
             B(q, i) = B(i, q)
           end do
           do i = 1, 4
-            g      = V(i, p)
-            h      = V(i, q)
+            g = V(i, p)
+            h = V(i, q)
             V(i, p) = g - s * (h + g * tau)
             V(i, q) = h + s * (g - h * tau)
           end do
@@ -286,68 +290,75 @@ contains
     !   W(21..24)= c1,c2,c3,nrm             (adjugate column and norm, reused)
     integer(IK) :: k
 
-    W(1)  = A(1,1); W(4)  = A(2,2); W(6)  = A(3,3)
-    W(2)  = HALF*(A(1,2)+A(2,1))
-    W(3)  = HALF*(A(1,3)+A(3,1))
-    W(5)  = HALF*(A(2,3)+A(3,2))
+    W(1) = A(1, 1); W(4) = A(2, 2); W(6) = A(3, 3)
+    W(2) = HALF * (A(1, 2) + A(2, 1))
+    W(3) = HALF * (A(1, 3) + A(3, 1))
+    W(5) = HALF * (A(2, 3) + A(3, 2))
 
-    W(7)  = W(1) + W(4) + W(6)
-    W(8)  = W(1)*W(4) - W(2)**2 + W(1)*W(6) - W(3)**2 + W(4)*W(6) - W(5)**2
-    W(9)  = W(1)*(W(4)*W(6)-W(5)**2) - W(2)*(W(2)*W(6)-W(3)*W(5)) &
-          + W(3)*(W(2)*W(5)-W(4)*W(3))
+    W(7) = W(1) + W(4) + W(6)
+    W(8) = W(1) * W(4) - W(2)**2 + W(1) * W(6) - W(3)**2 + W(4) * W(6) - W(5)**2
+    W(9) = W(1) * (W(4) * W(6) - W(5)**2) - W(2) * (W(2) * W(6) - W(3) * W(5)) &
+           + W(3) * (W(2) * W(5) - W(4) * W(3))
     W(10) = W(8) - W(7)**2 * ONETHIRD
-    W(11) = TWO * W(7)**3 / 27.0_RK - W(7)*W(8)*ONETHIRD + W(9)
+    W(11) = TWO * W(7)**3 / 27.0_RK - W(7) * W(8) * ONETHIRD + W(9)
 
-    W(12) = max(ZERO, -W(10) * ONETHIRD)
+    W(12) = MAX(ZERO, -W(10) * ONETHIRD)
     W(12) = SQRT(W(12))
     if (W(12) < JACOBI_EPS) then
       W(14) = W(7) * ONETHIRD
       lam(1) = W(14); lam(2) = W(14); lam(3) = W(14)
-      V = ZERO; V(1,1) = ONE; V(2,2) = ONE; V(3,3) = ONE
+      V = ZERO; V(1, 1) = ONE; V(2, 2) = ONE; V(3, 3) = ONE
       return
     end if
 
     W(14) = W(11) / (TWO * W(12)**3)
-    W(14) = max(-ONE, min(ONE, W(14)))
-    W(13) = acos(W(14))
+    W(14) = MAX(-ONE, MIN(ONE, W(14)))
+    W(13) = ACOS(W(14))
     W(14) = TWO * W(12)
 
-    lam(3) = W(14)*cos(W(13)*ONETHIRD)                  + W(7)*ONETHIRD
-    lam(2) = W(14)*cos(W(13)*ONETHIRD - TWOTHIRD*PI)    + W(7)*ONETHIRD
-    lam(1) = W(14)*cos(W(13)*ONETHIRD - FOURTHIRD*PI)   + W(7)*ONETHIRD
+    ! Cardano: cos(φ/3-2kπ/3) via addition formula — 1 COS + 1 SIN instead of 3 COS
+    ! cos(φ/3−2π/3) = −½cos(φ/3) + (√3/2)sin(φ/3)
+    ! cos(φ/3−4π/3) = −½cos(φ/3) − (√3/2)sin(φ/3)
+    W(8) = W(13) * ONETHIRD              ! φ/3
+    W(9) = W(14) * COS(W(8))            ! 2ρ·cos(φ/3)
+    W(10) = W(14) * SIN(W(8)) * SQR3H   ! 2ρ·sin(φ/3)·√3/2
+    W(8) = W(7) * ONETHIRD              ! shift I₁/3
+    lam(3) =  W(9) + W(8)
+    lam(2) = -HALF * W(9) + W(10) + W(8)
+    lam(1) = -HALF * W(9) - W(10) + W(8)
 
     do k = 1, 3
-      W(15) = W(1)-lam(k); W(18) = W(4)-lam(k); W(20) = W(6)-lam(k)
+      W(15) = W(1) - lam(k); W(18) = W(4) - lam(k); W(20) = W(6) - lam(k)
       W(16) = W(2); W(17) = W(3); W(19) = W(5)
 
-      W(21) = W(18)*W(20) - W(19)**2
-      W(22) = W(17)*W(19) - W(16)*W(20)
-      W(23) = W(16)*W(19) - W(17)*W(18)
+      W(21) = W(18) * W(20) - W(19)**2
+      W(22) = W(17) * W(19) - W(16) * W(20)
+      W(23) = W(16) * W(19) - W(17) * W(18)
       W(24) = W(21)**2 + W(22)**2 + W(23)**2
       if (W(24) > JACOBI_EPS) then
-        W(24) = ONE/SQRT(W(24))
-        V(1,k)=W(21)*W(24); V(2,k)=W(22)*W(24); V(3,k)=W(23)*W(24); cycle
+        W(24) = ONE / SQRT(W(24))
+        V(1, k) = W(21) * W(24); V(2, k) = W(22) * W(24); V(3, k) = W(23) * W(24); cycle
       end if
 
-      W(21) = W(17)*W(19) - W(16)*W(20)
-      W(22) = W(15)*W(20) - W(17)**2
-      W(23) = W(16)*W(17) - W(15)*W(19)
+      W(21) = W(17) * W(19) - W(16) * W(20)
+      W(22) = W(15) * W(20) - W(17)**2
+      W(23) = W(16) * W(17) - W(15) * W(19)
       W(24) = W(21)**2 + W(22)**2 + W(23)**2
       if (W(24) > JACOBI_EPS) then
-        W(24) = ONE/SQRT(W(24))
-        V(1,k)=W(21)*W(24); V(2,k)=W(22)*W(24); V(3,k)=W(23)*W(24); cycle
+        W(24) = ONE / SQRT(W(24))
+        V(1, k) = W(21) * W(24); V(2, k) = W(22) * W(24); V(3, k) = W(23) * W(24); cycle
       end if
 
-      W(21) = W(16)*W(19) - W(17)*W(18)
-      W(22) = W(16)*W(17) - W(15)*W(19)
-      W(23) = W(15)*W(18) - W(16)**2
+      W(21) = W(16) * W(19) - W(17) * W(18)
+      W(22) = W(16) * W(17) - W(15) * W(19)
+      W(23) = W(15) * W(18) - W(16)**2
       W(24) = W(21)**2 + W(22)**2 + W(23)**2
       if (W(24) > JACOBI_EPS) then
-        W(24) = ONE/SQRT(W(24))
-        V(1,k)=W(21)*W(24); V(2,k)=W(22)*W(24); V(3,k)=W(23)*W(24); cycle
+        W(24) = ONE / SQRT(W(24))
+        V(1, k) = W(21) * W(24); V(2, k) = W(22) * W(24); V(3, k) = W(23) * W(24); cycle
       end if
 
-      V(:,k) = ZERO; V(k,k) = ONE
+      V(:, k) = ZERO; V(k, k) = ONE
     end do
   end subroutine eigh3
 
@@ -375,60 +386,24 @@ contains
 !  Returns ok=.true. if q is feasible (lies in or near the intersection of all
 !  half-spaces defined by the constraint normals), .false. otherwise.
   pure subroutine feasible(q, constraints, n_cs, tol, ok)
-    real(RK), intent(in)  :: q(4), constraints(4, *), tol
-    integer(IK), intent(in)  :: n_cs
-    logical, intent(out)  :: ok
-    integer(IK) :: k
+    real(RK), intent(in)    :: q(4), constraints(4, *), tol
+    integer(IK), intent(in) :: n_cs
+    logical, intent(out)    :: ok
+    real(RK)                :: inner
+    integer(IK)             :: k
     ok = .true.
     do k = 1, n_cs
-      if (dot_product(constraints(:, k), q) < -tol) then
-        ok = .false.;  return
+      call dot_product_4(constraints(1, k), q, inner)
+      if (inner < -tol) then
+        ok = .false.; return
       end if
     end do
   end subroutine feasible
 
-!| Secular function f(σ) = Σ_i c̃_i² / (λ_i − σ).
-  pure real(RK) function secular_f(lam, c_tilde, sigma)
-    real(RK), intent(in) :: lam(4), c_tilde(4), sigma
-    integer(IK) :: i
-    secular_f = ZERO
-    do i = 1, 4
-      secular_f = secular_f + c_tilde(i)**2 / (lam(i) - sigma)
-    end do
-  end function secular_f
-
-!| Find roots of the secular equation Σ_i c̃_i²/(λ_i−σ)=0 by bisection.
+!| Find roots of the secular equation Σ_i c̃_i²/(λ_i−σ)=0 using Newton's method.
 !
 !  One root is sought in each open interval (λ_k, λ_{k+1}) where the function
 !  changes sign.  Returns up to 3 roots in ascending order.
-  pure subroutine secular_roots(lam, c_tilde, tol, roots, n_roots)
-    real(RK), intent(in)     :: lam(4), c_tilde(4), tol
-    real(RK), intent(out)    :: roots(3)
-    integer(IK), intent(out) :: n_roots
-    real(RK)    :: lo, hi, mid, f_mid
-    integer(IK) :: k, iter
-    integer(IK), parameter :: MAX_ITER = 80_IK
-    n_roots = 0
-    do k = 1, 3
-      if (lam(k + 1) - lam(k) < tol) cycle
-      lo = lam(k)     + tol * 1.0E3_RK
-      hi = lam(k + 1) - tol * 1.0E3_RK
-      if (secular_f(lam, c_tilde, lo) * secular_f(lam, c_tilde, hi) > ZERO) cycle
-      do iter = 1, MAX_ITER
-        mid   = HALF * (lo + hi)
-        f_mid = secular_f(lam, c_tilde, mid)
-        if (ABS(hi - lo) < tol .or. ABS(f_mid) < tol * 1.0E-3_RK) exit
-        if (f_mid < ZERO) then
-          lo = mid
-        else
-          hi = mid
-        end if
-      end do
-      n_roots = n_roots + 1
-      roots(n_roots) = mid
-    end do
-  end subroutine secular_roots
-
 !| Find secular roots using merged near-degenerate eigenvalues and safeguarded Newton.
 !
 !  Collapses eigenvalues within gap_tol into weighted poles, then applies
@@ -444,8 +419,8 @@ contains
 
     roots = ZERO
     n_roots = 0_IK
-    scale = max(ONE, maxval(abs(lam)))
-    gap_tol = 64.0_RK * epsilon(ONE) * scale
+    scale = MAX(ONE, MAXVAL(ABS(lam)))
+    gap_tol = 64.0_RK * EPSILON(ONE) * scale
 
     n_unique = 0_IK
     do i = 1, 4
@@ -453,7 +428,7 @@ contains
         n_unique = 1_IK
         mu(n_unique) = lam(i)
         weight(n_unique) = c_tilde(i)**2
-      else if (abs(lam(i) - mu(n_unique)) <= gap_tol) then
+      else if (ABS(lam(i) - mu(n_unique)) <= gap_tol) then
         weight(n_unique) = weight(n_unique) + c_tilde(i)**2
       else
         n_unique = n_unique + 1_IK
@@ -463,7 +438,7 @@ contains
     end do
 
     do i = n_unique, 1, -1
-      if (weight(i) > tiny(ONE)) cycle
+      if (weight(i) > TINY(ONE)) cycle
       do r = i, n_unique - 1
         mu(r) = mu(r + 1)
         weight(r) = weight(r + 1)
@@ -479,7 +454,7 @@ contains
       do iter = 1, MAX_ITER
         dscale = ZERO
         do i = 1, n_unique
-          dscale = max(dscale, abs(mu(i) - x))
+          dscale = MAX(dscale, ABS(mu(i) - x))
         end do
         if (dscale <= ZERO) exit
         f = ZERO
@@ -495,7 +470,7 @@ contains
           hi = x
         end if
         width = hi - lo
-        if (width <= max(tol, 8.0_RK * epsilon(ONE) * max(ONE, abs(x)))) exit
+        if (width <= MAX(tol, 8.0_RK * EPSILON(ONE) * MAX(ONE, ABS(x)))) exit
         if (df > ZERO) then
           step = dscale * f / df
           trial = x - step
@@ -536,7 +511,7 @@ contains
     integer(IK) :: i, j, jj, kk, ii
     logical :: ok
 
-    ub = -huge(ub)
+    ub = -HUGE(ub)
     if (n_cs == 0_IK) then
       ub = lam(4)
       return
@@ -544,24 +519,24 @@ contains
     call try_q(V(:, 4), K, constraints, n_cs, tol, ub, W(39))
     if (ub >= lam(4) - tol) return
 
-    W(38) = -huge(ub)
+    W(38) = -HUGE(ub)
     do j = 1, n_cs
       call constraint_null_basis(constraints(:, j), tol, W(1), ok)
       if (.not. ok) cycle
       ! Compute KU(4,3) into W(39:50): KU(ii,jj) = K(ii,:) . U(:,jj)
       do jj = 1, 3
         do ii = 1, 4
-          W(38+4*(jj-1)+ii) = K(ii,1)*W(4*jj-3)+K(ii,2)*W(4*jj-2) &
-                             + K(ii,3)*W(4*jj-1)+K(ii,4)*W(4*jj)
+          W(38 + 4 * (jj - 1) + ii) = K(ii, 1) * W(4 * jj - 3) + K(ii, 2) * W(4 * jj - 2) &
+                                      + K(ii, 3) * W(4 * jj - 1) + K(ii, 4) * W(4 * jj)
         end do
       end do
       ! Compute B(3,3) = U^T KU into W(13:21): B(ii,jj) = U(:,ii) . KU(:,jj)
       do jj = 1, 3
         do ii = 1, 3
-          W(12+3*(jj-1)+ii) = W(4*(ii-1)+1)*W(38+4*(jj-1)+1) &
-                            + W(4*(ii-1)+2)*W(38+4*(jj-1)+2) &
-                            + W(4*(ii-1)+3)*W(38+4*(jj-1)+3) &
-                            + W(4*(ii-1)+4)*W(38+4*(jj-1)+4)
+          W(12 + 3 * (jj - 1) + ii) = W(4 * (ii - 1) + 1) * W(38 + 4 * (jj - 1) + 1) &
+                                      + W(4 * (ii - 1) + 2) * W(38 + 4 * (jj - 1) + 2) &
+                                      + W(4 * (ii - 1) + 3) * W(38 + 4 * (jj - 1) + 3) &
+                                      + W(4 * (ii - 1) + 4) * W(38 + 4 * (jj - 1) + 4)
         end do
       end do
       call eigh3(W(13), W(22), W(25), W(39))
@@ -570,21 +545,22 @@ contains
       ! q = U * evecs(:,i) stored in W(34:37)
       do i = 1, 3
         do ii = 1, 4
-          W(33+ii) = W(ii)*W(24+3*(i-1)+1) + W(4+ii)*W(24+3*(i-1)+2) &
-                   + W(8+ii)*W(24+3*(i-1)+3)
+          W(33 + ii) = W(ii) * W(24 + 3 * (i - 1) + 1) + W(4 + ii) * W(24 + 3 * (i - 1) + 2) &
+                       + W(8 + ii) * W(24 + 3 * (i - 1) + 3)
         end do
         call try_q(W(34), K, constraints, n_cs, tol, ub, W(39))
         if (ub >= lam(4) - tol) return
       end do
     end do
     ! edge_max ≤ face_max and vertex_max ≤ face_max by geometry
-    if (W(38) > -huge(ub) * HALF .and. ub >= W(38) - tol) return
+    if (W(38) > -HUGE(ub) * HALF .and. ub >= W(38) - tol) return
 
     if (n_cs >= 2) then
       do j = 1, n_cs - 1
         do kk = j + 1, n_cs
           call edge_candidate(K, constraints(:, j), constraints(:, kk), tol, W(34), W(39))
-          if (W(34)**2+W(35)**2+W(36)**2+W(37)**2 > HALF) then
+          call dot_product_4(W(34), W(34), W(39))
+          if (W(39) > HALF) then
             call try_q(W(34), K, constraints, n_cs, tol, ub, W(39))
             if (ub >= lam(4) - tol) return
           end if
@@ -598,7 +574,8 @@ contains
           do kk = jj + 1, n_cs
             call vertex_candidate(constraints(:, j), constraints(:, jj), &
                 &                  constraints(:, kk), tol, W(34), W(39))
-            if (W(34)**2+W(35)**2+W(36)**2+W(37)**2 > HALF) then
+            call dot_product_4(W(34), W(34), W(39))
+            if (W(39) > HALF) then
               call try_q(W(34), K, constraints, n_cs, tol, ub, W(39))
               if (ub >= lam(4) - tol) return
             end if
@@ -614,15 +591,15 @@ contains
     logical, intent(out)  :: ok
     real(RK) :: v(4), nrm, v2, sgn
     integer(IK) :: j
-    nrm = sqrt(dot_product(c, c))
+    call dot_product_4(c, c, nrm)
     U = ZERO
-    ok = nrm > tol
+    ok = nrm > tol * tol
     if (.not. ok) return
-    v = c / nrm
+    v = c / SQRT(nrm)
     sgn = ONE
     if (v(1) < ZERO) sgn = -ONE
     v(1) = v(1) + sgn
-    v2 = dot_product(v, v)
+    call dot_product_4(v, v, v2)
     do j = 1, 3
       U(j + 1, j) = ONE
       U(:, j) = U(:, j) - (TWO * v(j + 1) / v2) * v
@@ -637,13 +614,13 @@ contains
     logical     :: ok
     integer(IK) :: sign_
     do sign_ = 1, -1, -2
-      W(1) = sign_*q_in(1); W(2) = sign_*q_in(2)
-      W(3) = sign_*q_in(3); W(4) = sign_*q_in(4)
+      W(1) = sign_ * q_in(1); W(2) = sign_ * q_in(2)
+      W(3) = sign_ * q_in(3); W(4) = sign_ * q_in(4)
       call feasible(W(1), constraints, n_cs, tol, ok)
       if (ok) then
-        W(5) = K(1,1)*W(1)**2 + K(2,2)*W(2)**2 + K(3,3)*W(3)**2 + K(4,4)*W(4)**2 &
-             + 2*(K(1,2)*W(1)*W(2) + K(1,3)*W(1)*W(3) + K(1,4)*W(1)*W(4) &
-                + K(2,3)*W(2)*W(3) + K(2,4)*W(2)*W(4) + K(3,4)*W(3)*W(4))
+        W(5) = K(1, 1) * W(1)**2 + K(2, 2) * W(2)**2 + K(3, 3) * W(3)**2 + K(4, 4) * W(4)**2 &
+               + 2 * (K(1, 2) * W(1) * W(2) + K(1, 3) * W(1) * W(3) + K(1, 4) * W(1) * W(4) &
+                      + K(2, 3) * W(2) * W(3) + K(2, 4) * W(2) * W(4) + K(3, 4) * W(3) * W(4))
         if (W(5) > ub) ub = W(5)
         return
       end if
@@ -661,25 +638,26 @@ contains
     q = ZERO
     call null2(ci, cj, W(1), tol, W(12))
     ! null2 writes ns(4,2): ns(:,1)=W(1:4), ns(:,2)=W(5:8)
-    if (W(1)**2+W(2)**2+W(3)**2+W(4)**2 < HALF) return
+    if (W(1)**2 + W(2)**2 + W(3)**2 + W(4)**2 < HALF) return
     ! B_coef = HALF*(u^T K u - v^T K v)
     W(9) = HALF * ( &
-        K(1,1)*W(1)**2 + K(2,2)*W(2)**2 + K(3,3)*W(3)**2 + K(4,4)*W(4)**2 &
-      + 2*(K(1,2)*W(1)*W(2)+K(1,3)*W(1)*W(3)+K(1,4)*W(1)*W(4) &
-          +K(2,3)*W(2)*W(3)+K(2,4)*W(2)*W(4)+K(3,4)*W(3)*W(4)) &
-      - K(1,1)*W(5)**2 - K(2,2)*W(6)**2 - K(3,3)*W(7)**2 - K(4,4)*W(8)**2 &
-      - 2*(K(1,2)*W(5)*W(6)+K(1,3)*W(5)*W(7)+K(1,4)*W(5)*W(8) &
-          +K(2,3)*W(6)*W(7)+K(2,4)*W(6)*W(8)+K(3,4)*W(7)*W(8)))
+           K(1, 1) * W(1)**2 + K(2, 2) * W(2)**2 + K(3, 3) * W(3)**2 + K(4, 4) * W(4)**2 &
+           + 2 * (K(1, 2) * W(1) * W(2) + K(1, 3) * W(1) * W(3) + K(1, 4) * W(1) * W(4) &
+                  + K(2, 3) * W(2) * W(3) + K(2, 4) * W(2) * W(4) + K(3, 4) * W(3) * W(4)) &
+           - K(1, 1) * W(5)**2 - K(2, 2) * W(6)**2 - K(3, 3) * W(7)**2 - K(4, 4) * W(8)**2 &
+           - 2 * (K(1, 2) * W(5) * W(6) + K(1, 3) * W(5) * W(7) + K(1, 4) * W(5) * W(8) &
+                  + K(2, 3) * W(6) * W(7) + K(2, 4) * W(6) * W(8) + K(3, 4) * W(7) * W(8)))
     ! C_coef = u^T K v (symmetric bilinear form)
-    W(10) = K(1,1)*W(1)*W(5) + K(2,2)*W(2)*W(6) + K(3,3)*W(3)*W(7) + K(4,4)*W(4)*W(8) &
-          + K(1,2)*(W(1)*W(6)+W(2)*W(5)) + K(1,3)*(W(1)*W(7)+W(3)*W(5)) &
-          + K(1,4)*(W(1)*W(8)+W(4)*W(5)) + K(2,3)*(W(2)*W(7)+W(3)*W(6)) &
-          + K(2,4)*(W(2)*W(8)+W(4)*W(6)) + K(3,4)*(W(3)*W(8)+W(4)*W(7))
+    W(10) = K(1, 1) * W(1) * W(5) + K(2, 2) * W(2) * W(6) + K(3, 3) * W(3) * W(7) + K(4, 4) * W(4) * W(8) &
+            + K(1, 2) * (W(1) * W(6) + W(2) * W(5)) + K(1, 3) * (W(1) * W(7) + W(3) * W(5)) &
+            + K(1, 4) * (W(1) * W(8) + W(4) * W(5)) + K(2, 3) * (W(2) * W(7) + W(3) * W(6)) &
+            + K(2, 4) * (W(2) * W(8) + W(4) * W(6)) + K(3, 4) * (W(3) * W(8) + W(4) * W(7))
     W(11) = HALF * ATAN2(W(10), W(9))
-    q(1) = COS(W(11))*W(1) + SIN(W(11))*W(5)
-    q(2) = COS(W(11))*W(2) + SIN(W(11))*W(6)
-    q(3) = COS(W(11))*W(3) + SIN(W(11))*W(7)
-    q(4) = COS(W(11))*W(4) + SIN(W(11))*W(8)
+    W(9) = COS(W(11)); W(10) = SIN(W(11))   ! cache — W(9,10) no longer needed as B,C coefs
+    q(1) = W(9)*W(1) + W(10)*W(5)
+    q(2) = W(9)*W(2) + W(10)*W(6)
+    q(3) = W(9)*W(3) + W(10)*W(7)
+    q(4) = W(9)*W(4) + W(10)*W(8)
   end subroutine edge_candidate
 
   pure subroutine vertex_candidate(ci, cj, ck, tol, q, W)
@@ -695,7 +673,7 @@ contains
     W(5) = W(1)**2 + W(2)**2 + W(3)**2 + W(4)**2
     W(5) = SQRT(W(5))
     if (W(5) > tol) then
-      q(1) = W(1)/W(5); q(2) = W(2)/W(5); q(3) = W(3)/W(5); q(4) = W(4)/W(5)
+      q(1) = W(1) / W(5); q(2) = W(2) / W(5); q(3) = W(3) / W(5); q(4) = W(4) / W(5)
     end if
   end subroutine vertex_candidate
 
@@ -709,39 +687,39 @@ contains
     !   W(17:20) = work(4)
     !   W(21)    = nrm (scalar, reused)
     integer(IK) :: i, k, n_onb, n_null
-    ns = ZERO;  n_onb = 0;  n_null = 0
+    ns = ZERO; n_onb = 0; n_null = 0
     W(21) = ci(1)**2 + ci(2)**2 + ci(3)**2 + ci(4)**2
     W(21) = SQRT(W(21))
     if (W(21) < tol) return
     n_onb = 1
-    W(1) = ci(1)/W(21); W(2) = ci(2)/W(21); W(3) = ci(3)/W(21); W(4) = ci(4)/W(21)
+    W(1) = ci(1) / W(21); W(2) = ci(2) / W(21); W(3) = ci(3) / W(21); W(4) = ci(4) / W(21)
     W(17) = cj(1); W(18) = cj(2); W(19) = cj(3); W(20) = cj(4)
     do k = 1, n_onb
-      W(21) = W(17)*W(4*k-3) + W(18)*W(4*k-2) + W(19)*W(4*k-1) + W(20)*W(4*k)
-      W(17) = W(17)-W(21)*W(4*k-3); W(18) = W(18)-W(21)*W(4*k-2)
-      W(19) = W(19)-W(21)*W(4*k-1); W(20) = W(20)-W(21)*W(4*k)
+      W(21) = W(17) * W(4 * k - 3) + W(18) * W(4 * k - 2) + W(19) * W(4 * k - 1) + W(20) * W(4 * k)
+      W(17) = W(17) - W(21) * W(4 * k - 3); W(18) = W(18) - W(21) * W(4 * k - 2)
+      W(19) = W(19) - W(21) * W(4 * k - 1); W(20) = W(20) - W(21) * W(4 * k)
     end do
     W(21) = W(17)**2 + W(18)**2 + W(19)**2 + W(20)**2
     W(21) = SQRT(W(21))
     if (W(21) < tol) return
     n_onb = 2
-    W(5) = W(17)/W(21); W(6) = W(18)/W(21); W(7) = W(19)/W(21); W(8) = W(20)/W(21)
+    W(5) = W(17) / W(21); W(6) = W(18) / W(21); W(7) = W(19) / W(21); W(8) = W(20) / W(21)
     do i = 1, 4
       if (n_null == 2) exit
-      W(17) = ZERO; W(18) = ZERO; W(19) = ZERO; W(20) = ZERO; W(16+i) = ONE
+      W(17) = ZERO; W(18) = ZERO; W(19) = ZERO; W(20) = ZERO; W(16 + i) = ONE
       do k = 1, n_onb
-        W(21) = W(17)*W(4*k-3) + W(18)*W(4*k-2) + W(19)*W(4*k-1) + W(20)*W(4*k)
-        W(17) = W(17)-W(21)*W(4*k-3); W(18) = W(18)-W(21)*W(4*k-2)
-        W(19) = W(19)-W(21)*W(4*k-1); W(20) = W(20)-W(21)*W(4*k)
+        W(21) = W(17) * W(4 * k - 3) + W(18) * W(4 * k - 2) + W(19) * W(4 * k - 1) + W(20) * W(4 * k)
+        W(17) = W(17) - W(21) * W(4 * k - 3); W(18) = W(18) - W(21) * W(4 * k - 2)
+        W(19) = W(19) - W(21) * W(4 * k - 1); W(20) = W(20) - W(21) * W(4 * k)
       end do
       W(21) = W(17)**2 + W(18)**2 + W(19)**2 + W(20)**2
       W(21) = SQRT(W(21))
       if (W(21) < tol) cycle
-      W(17) = W(17)/W(21); W(18) = W(18)/W(21); W(19) = W(19)/W(21); W(20) = W(20)/W(21)
+      W(17) = W(17) / W(21); W(18) = W(18) / W(21); W(19) = W(19) / W(21); W(20) = W(20) / W(21)
       n_onb = n_onb + 1
-      W(4*n_onb-3) = W(17); W(4*n_onb-2) = W(18); W(4*n_onb-1) = W(19); W(4*n_onb) = W(20)
+      W(4 * n_onb - 3) = W(17); W(4 * n_onb - 2) = W(18); W(4 * n_onb - 1) = W(19); W(4 * n_onb) = W(20)
       n_null = n_null + 1
-      ns(1,n_null) = W(17); ns(2,n_null) = W(18); ns(3,n_null) = W(19); ns(4,n_null) = W(20)
+      ns(1, n_null) = W(17); ns(2, n_null) = W(18); ns(3, n_null) = W(19); ns(4, n_null) = W(20)
     end do
     if (n_null < 2) ns = ZERO
   end subroutine null2
@@ -757,33 +735,33 @@ contains
     !   W(17)    = nrm (scalar, reused)
     integer(IK) :: i, k
     ns = ZERO
-    W(1)=ci(1); W(2)=ci(2); W(3)=ci(3); W(4)=ci(4)
-    W(5)=cj(1); W(6)=cj(2); W(7)=cj(3); W(8)=cj(4)
-    W(9)=ck(1); W(10)=ck(2); W(11)=ck(3); W(12)=ck(4)
+    W(1) = ci(1); W(2) = ci(2); W(3) = ci(3); W(4) = ci(4)
+    W(5) = cj(1); W(6) = cj(2); W(7) = cj(3); W(8) = cj(4)
+    W(9) = ck(1); W(10) = ck(2); W(11) = ck(3); W(12) = ck(4)
     do k = 1, 3
-      do i = 1, k-1
-        W(17) = W(4*k-3)*W(4*i-3)+W(4*k-2)*W(4*i-2)+W(4*k-1)*W(4*i-1)+W(4*k)*W(4*i)
-        W(4*k-3)=W(4*k-3)-W(17)*W(4*i-3); W(4*k-2)=W(4*k-2)-W(17)*W(4*i-2)
-        W(4*k-1)=W(4*k-1)-W(17)*W(4*i-1); W(4*k  )=W(4*k  )-W(17)*W(4*i  )
+      do i = 1, k - 1
+        W(17) = W(4 * k - 3) * W(4 * i - 3) + W(4 * k - 2) * W(4 * i - 2) + W(4 * k - 1) * W(4 * i - 1) + W(4 * k) * W(4 * i)
+        W(4 * k - 3) = W(4 * k - 3) - W(17) * W(4 * i - 3); W(4 * k - 2) = W(4 * k - 2) - W(17) * W(4 * i - 2)
+        W(4 * k - 1) = W(4 * k - 1) - W(17) * W(4 * i - 1); W(4 * k) = W(4 * k) - W(17) * W(4 * i)
       end do
-      W(17) = W(4*k-3)**2+W(4*k-2)**2+W(4*k-1)**2+W(4*k)**2
+      W(17) = W(4 * k - 3)**2 + W(4 * k - 2)**2 + W(4 * k - 1)**2 + W(4 * k)**2
       W(17) = SQRT(W(17))
       if (W(17) < tol) return
-      W(4*k-3)=W(4*k-3)/W(17); W(4*k-2)=W(4*k-2)/W(17)
-      W(4*k-1)=W(4*k-1)/W(17); W(4*k  )=W(4*k  )/W(17)
+      W(4 * k - 3) = W(4 * k - 3) / W(17); W(4 * k - 2) = W(4 * k - 2) / W(17)
+      W(4 * k - 1) = W(4 * k - 1) / W(17); W(4 * k) = W(4 * k) / W(17)
     end do
     do i = 1, 4
-      W(13)=ZERO; W(14)=ZERO; W(15)=ZERO; W(16)=ZERO; W(12+i)=ONE
+      W(13) = ZERO; W(14) = ZERO; W(15) = ZERO; W(16) = ZERO; W(12 + i) = ONE
       do k = 1, 3
-        W(17) = W(13)*W(4*k-3)+W(14)*W(4*k-2)+W(15)*W(4*k-1)+W(16)*W(4*k)
-        W(13)=W(13)-W(17)*W(4*k-3); W(14)=W(14)-W(17)*W(4*k-2)
-        W(15)=W(15)-W(17)*W(4*k-1); W(16)=W(16)-W(17)*W(4*k  )
+        W(17) = W(13) * W(4 * k - 3) + W(14) * W(4 * k - 2) + W(15) * W(4 * k - 1) + W(16) * W(4 * k)
+        W(13) = W(13) - W(17) * W(4 * k - 3); W(14) = W(14) - W(17) * W(4 * k - 2)
+        W(15) = W(15) - W(17) * W(4 * k - 1); W(16) = W(16) - W(17) * W(4 * k)
       end do
-      W(17) = W(13)**2+W(14)**2+W(15)**2+W(16)**2
+      W(17) = W(13)**2 + W(14)**2 + W(15)**2 + W(16)**2
       W(17) = SQRT(W(17))
       if (W(17) > tol) then
-        ns(1,1)=W(13)/W(17); ns(2,1)=W(14)/W(17)
-        ns(3,1)=W(15)/W(17); ns(4,1)=W(16)/W(17)
+        ns(1, 1) = W(13) / W(17); ns(2, 1) = W(14) / W(17)
+        ns(3, 1) = W(15) / W(17); ns(4, 1) = W(16) / W(17)
         return
       end if
     end do
@@ -803,5 +781,11 @@ contains
     call eigh4(K, lam, V)
     call constrained_upper(K, lam, V, A, n_cs, tol, ret)
   end subroutine subregion_upper
+
+  pure subroutine dot_product_4(A, B, ret)
+    real(RK), intent(in)    :: A(4), B(4)
+    real(RK), intent(inout) :: ret
+    ret = A(1) * B(1) + A(2) * B(2) + A(3) * B(3) + A(4) * B(4)
+  end subroutine dot_product_4
 
 end module mod_constrained_rotation
