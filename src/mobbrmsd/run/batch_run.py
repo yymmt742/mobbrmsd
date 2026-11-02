@@ -1,5 +1,6 @@
 import sys
 import json
+import time
 import numpy
 import numpy.typing as npt
 import mdtraj
@@ -35,7 +36,8 @@ def _save_rotated_frames(frames, atom_order, topology, output, overwrite=False):
 
 
 def run(mols, refxyz, trgxyz, output=None, trgmdt=None, refmdt=None, overwrite=False, **kwargs) -> None:
-    mrmsd = mobbrmsd(mols=mols)
+    use_so3 = kwargs.pop("use_so3", False)
+    mrmsd = mobbrmsd(mols=mols, use_so3=use_so3)
 
     if output is not None:
         # Output mode: Python loop calling run(rotate_y=True) per pair.
@@ -48,6 +50,7 @@ def run(mols, refxyz, trgxyz, output=None, trgmdt=None, refmdt=None, overwrite=F
                     "Warning: -o requires coordinates loaded from a file; skipping output.",
                     file=sys.stderr,
                 )
+            t0 = time.perf_counter()
             for i in range(n_ref):
                 frames = []
                 for j in range(n_ref):
@@ -60,6 +63,8 @@ def run(mols, refxyz, trgxyz, output=None, trgmdt=None, refmdt=None, overwrite=F
                     out_path = _numbered_path(output, i, n_ref)
                     _save_rotated_frames(frames, mrmsd._atom_order, src_top, out_path, overwrite=overwrite)
                     print(f"  Saved to {out_path}")
+            wall = time.perf_counter() - t0
+            print(f"  WALL TIME   :{wall:24.6f} s")
         else:
             # Cross: fit every target frame to each reference frame.
             n_ref = refxyz.shape[0]
@@ -70,6 +75,7 @@ def run(mols, refxyz, trgxyz, output=None, trgmdt=None, refmdt=None, overwrite=F
                     "Warning: -o requires target coordinates loaded from a file; skipping output.",
                     file=sys.stderr,
                 )
+            t0 = time.perf_counter()
             for i in range(n_ref):
                 frames = []
                 for j in range(n_trg):
@@ -82,24 +88,32 @@ def run(mols, refxyz, trgxyz, output=None, trgmdt=None, refmdt=None, overwrite=F
                     out_path = _numbered_path(output, i, n_ref)
                     _save_rotated_frames(frames, mrmsd._atom_order, src_top, out_path, overwrite=overwrite)
                     print(f"  Saved to {out_path}")
+            wall = time.perf_counter() - t0
+            print(f"  WALL TIME   :{wall:24.6f} s")
         return
 
     # No output: use fast Fortran batch_run.
     if trgxyz is None:
+        t0 = time.perf_counter()
         ret = mrmsd.batch_run(refxyz, **kwargs)
+        wall = time.perf_counter() - t0
         for i, ri in enumerate(ret):
             for j, rij in enumerate(ri[i + 1 :]):
                 print(f"{i+1:8d}{i+j+2:8d}{rij:24.9f}")
             print()
+        print(f"  WALL TIME   :{wall:24.6f} s")
     else:
+        t0 = time.perf_counter()
         ret = mrmsd.batch_run(
             refxyz,
             trgxyz,
             **kwargs,
         )
+        wall = time.perf_counter() - t0
         for i, ri in enumerate(ret):
             for j, rij in enumerate(ri):
                 print(f"{i+1:8d}{j+1:8d}{rij:24.9f}")
             print()
+        print(f"  WALL TIME   :{wall:24.6f} s")
 
     return

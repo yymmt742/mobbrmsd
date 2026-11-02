@@ -31,10 +31,12 @@ class mobbrmsd_result:
         rstate: Optional[npt.NDArray] = None,
         rot: Optional[npt.NDArray] = None,
         w: Optional[npt.NDArray] = None,
+        use_so3: bool = False,
     ) -> None:
 
         self.header = header.copy()
         self.d = d
+        self.use_so3 = use_so3
 
         if (istate is None) or (rstate is None):
             self.istate = numpy.array(["""DEFAULT_ISTATE"""])
@@ -276,6 +278,27 @@ class mobbrmsd_result:
         )
 
 
+def _select_driver_so3(d: int, dtype=None):
+    """Select SO3 extension driver. Only d=3 is supported."""
+    dt = numpy.float64 if dtype is None else numpy.dtype(dtype)
+    if d == 3:
+        if dt == numpy.float64:
+            try:
+                from .mobbrmsd_3ddp_so3 import driver_so3 as driver
+                return driver
+            except ImportError:
+                pass
+        elif dt == numpy.float32:
+            try:
+                from .mobbrmsd_3dsp_so3 import driver_so3 as driver
+                return driver
+            except ImportError:
+                pass
+    raise ValueError(
+        f"SO3 mode requires d=3 (float64 or float32); got d={d}, dtype={dt}."
+    )
+
+
 def _select_driver(d: int, dtype=None):
     dt = numpy.float64 if dtype is None else numpy.dtype(dtype)
     errmsg = lambda d, dt: f"Dimension {d} with {dt} is not supported."
@@ -352,6 +375,7 @@ class mobbrmsd:
         self,
         mols: molecular_system,
         d: int = 3,
+        use_so3: bool = False,
     ) -> None:
 
         if type(mols) is molecules:
@@ -385,6 +409,7 @@ class mobbrmsd:
         for m in mols.mols:
             ms += add_molecule(m)
 
+        self.use_so3 = bool(use_so3)
         driver = _select_driver(d, dtype=None)
         att = driver.decode_attributes(ms)
         self.d = att[0]
@@ -397,6 +422,8 @@ class mobbrmsd:
         self.njob = att[7]
         self.header = driver.decode_header(ms, self.n_header)
         del driver
+        if self.use_so3 and self.d == 3:
+            self.ms_seq = numpy.array(ms, dtype=self.header.dtype)
 
     def _coerce_coords(self, x: npt.NDArray, dtype=None):
         """Accept [natom, d] or [nframe, natom, d]. Returns (nframe, flat Fortran array)."""
@@ -433,6 +460,11 @@ class mobbrmsd:
             raise ValueError(
                 "rmsd() requires single-frame inputs; use batch_run() for multiple frames."
             )
+        if self.use_so3 and self.d == 3:
+            driver_so3 = _select_driver_so3(self.d, dtype=dt)
+            rmsd_val = driver_so3.so3_run_rmsd(self.ms_seq, x_, y_)
+            del driver_so3
+            return float(rmsd_val)
         driver = _select_driver(self.d, dtype=dt)
         w = numpy.empty(self.memsize, dtype=dt)
 
@@ -535,7 +567,7 @@ class mobbrmsd:
             get_rotation,
         )
 
-        ret = mobbrmsd_result(driver, self.d, self.header, iret, rret, rot, w=w)
+        ret = mobbrmsd_result(driver, self.d, self.header, iret, rret, rot, w=w, use_so3=self.use_so3)
 
         del driver, w, ropts, iopts
         if rotate_y:

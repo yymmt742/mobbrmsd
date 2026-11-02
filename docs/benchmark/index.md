@@ -22,7 +22,7 @@ molecules (one atom each, no intramolecular symmetry) in random configurations.
 | `n_apm` | 1 (one atom per molecule) |
 | `n_mol` | 2–8 (RDKit), 2–15 (X-GRMSD) |
 | Coordinates | i.i.d. Normal(0, 1) in 3D |
-| Samples | 200 pairs per *N* (RDKit), 20 pairs per *N* (X-GRMSD) |
+| Samples | 200 pairs per *N* (RDKit and SO3), 20 pairs per *N* (X-GRMSD) |
 | Timing metric | Median wall-clock time per pair (µs), IQR shown as error bars |
 
 Choosing `n_apm = 1` maximises the combinatorial search space for a given *N*
@@ -33,7 +33,8 @@ exponential and polynomial solvers as visible as possible.
 
 ## Overall timing
 
-The chart below shows all three tools on the same axis.
+The chart below shows the standard mobbrmsd solver, its SO3 B&B mode, and both
+comparison tools on the same axis.
 The mobbrmsd line extends from *N* = 2 to *N* = 15 using the higher-precision
 RDKit-run timings for *N* ≤ 8 and the GRMSD-run timings for *N* ≥ 9.
 
@@ -45,9 +46,27 @@ Key observations:
   runtimes exceed tens of seconds per pair.
 - **X-GRMSD** (green triangles) includes ~15 ms per-pair subprocess overhead,
   dominating at small *N* but growing only polynomially.
-- **mobbrmsd** (blue circles) stays fast at small *N* but overtakes X-GRMSD
+- **mobbrmsd** (orange circles) stays fast at small *N* but overtakes X-GRMSD
   around *N* = 14–15 as branch-and-bound's sub-factorial cost catches up with
   the polynomial solver.
+- **SO3 B&B** (blue diamonds, depth 6) is measured separately; it is slower
+  than the standard solver on this one-point-per-molecule workload.
+
+### SO3 B&B timing (depth = 6)
+
+| *N* | Standard mobbrmsd (µs) | SO3 B&B (ms) |
+|----:|-----------------------:|-------------:|
+|   2 |                    7.7 |          0.9 |
+|   3 |                    8.7 |          2.6 |
+|   4 |                   14.1 |          9.3 |
+|   5 |                   33.5 |         31.7 |
+|   6 |                   90.6 |        108.7 |
+|   7 |                  291.4 |        538.4 |
+|   8 |                  935.3 |      1,642.9 |
+
+The SO3 series uses the same 200-pair count and molecule range as the RDKit
+comparison. It measures `use_so3=True` with `d_so3=6`; standard mobbrmsd uses
+the default solver.
 
 ---
 
@@ -57,13 +76,13 @@ Key observations:
 
 | *N* | mobbrmsd (µs) | RDKit (µs) | Speedup |
 |----:|--------------:|-----------:|--------:|
-|   2 |           8.1 |       14.4 |    1.8× |
-|   3 |           9.4 |       22.2 |    2.4× |
-|   4 |          15.2 |       46.2 |    3.0× |
-|   5 |          34.1 |      165.9 |    4.9× |
-|   6 |          94.6 |      880.2 |    9.3× |
-|   7 |         328.1 |    6,438.6 |   19.6× |
-|   8 |         959.0 |   55,035.0 |   57.4× |
+|   2 |           7.7 |       13.8 |    1.8× |
+|   3 |           8.7 |       21.1 |    2.4× |
+|   4 |          14.1 |       43.5 |    3.1× |
+|   5 |          33.5 |      156.9 |    4.7× |
+|   6 |          90.6 |      833.4 |    9.2× |
+|   7 |         291.4 |    6,052.4 |   20.8× |
+|   8 |         935.3 |   51,782.3 |   55.4× |
 
 The speedup grows super-linearly because RDKit's graph-isomorphism enumeration
 is exponential in *N* while mobbrmsd's branch-and-bound prunes large subtrees.
@@ -72,8 +91,8 @@ is exponential in *N* while mobbrmsd's branch-and-bound prunes large subtrees.
 
 ### Accuracy
 
-Both tools return numerically identical RMSD values (max deviation < 1 × 10⁻⁶ Å
-across all test pairs).
+Both tools return numerically identical RMSD values (maximum deviation
+4.34 × 10⁻⁷ Å across all test pairs).
 
 ![Accuracy: mobbrmsd vs RDKit](img/accuracy_rdkit.svg)
 
@@ -101,20 +120,20 @@ polynomial rather than exponential.
 
 | *N* | mobbrmsd (ms) | X-GRMSD (ms, incl. subprocess) | Ratio (GRMSD/mobb) |
 |----:|--------------:|--------------------------------:|--------------------:|
-|   2 |          0.08 |                            21.7 |                278× |
-|   3 |          0.08 |                            23.9 |                299× |
-|   4 |          0.08 |                            36.9 |                434× |
-|   5 |          0.11 |                            53.1 |                492× |
-|   6 |          0.15 |                            70.7 |                474× |
-|   7 |          0.42 |                           228.1 |                537× |
-|   8 |          1.06 |                           307.4 |                289× |
-|   9 |          3.25 |                           465.8 |                143× |
-|  10 |          9.92 |                           833.7 |                  84× |
-|  11 |         39.1  |                         1,087.7 |                  28× |
-|  12 |        155.8  |                         2,858.9 |                  18× |
-|  13 |        566.4  |                         3,320.5 |                 5.9× |
-|  14 |      1,304.4  |                         4,764.2 |                 3.7× |
-|  15 |      8,797.4  |                         8,338.8 |                 ~1× |
+|   2 |          0.07 |                            23.2 |                322× |
+|   3 |          0.07 |                            25.4 |                347× |
+|   4 |          0.08 |                            37.7 |                457× |
+|   5 |          0.10 |                            51.0 |                489× |
+|   6 |          0.15 |                            70.1 |                483× |
+|   7 |          0.42 |                           225.8 |                536× |
+|   8 |          1.08 |                           301.7 |                280× |
+|   9 |          3.27 |                           454.8 |                139× |
+|  10 |          9.88 |                           797.3 |                 81× |
+|  11 |         38.49 |                         1,029.7 |                 27× |
+|  12 |        147.64 |                         2,755.6 |                 19× |
+|  13 |        542.48 |                         3,207.3 |                5.9× |
+|  14 |      1,267.95 |                         4,576.0 |                3.6× |
+|  15 |      8,454.37 |                         7,996.6 |                0.9× |
 
 ![Speedup over X-GRMSD](img/speedup_grmsd.svg)
 
@@ -135,7 +154,7 @@ lower bound), mobbrmsd retains its advantage to larger *N*.
 
 ### Accuracy
 
-RMSD values agree within 1 × 10⁻⁴ Å across all test pairs
+RMSD values agree within 4.96 × 10⁻⁶ Å across all test pairs
 (differences attributable to floating-point accumulation order in the
 Hungarian step vs the B&B RMSD kernel).
 
@@ -155,10 +174,11 @@ python scripts/gen_benchmark.py
 # Include X-GRMSD — build from source automatically (requires cmake + GCC/Clang)
 python scripts/gen_benchmark.py --build-grmsd
 
-# Full run: RDKit to N=8, X-GRMSD to N=15 (slow — N=15 takes ~8 s per pair)
+# Full run: RDKit and SO3 to N=8, X-GRMSD to N=15 (slow)
 python scripts/gen_benchmark.py \
     --n-mol-max 8 --n-samples 200 \
-    --build-grmsd --grmsd-n-mol-max 15 --grmsd-n-samples 20
+    --build-grmsd --grmsd-n-mol-max 15 --grmsd-n-samples 20 \
+    --so3 --so3-d 6 --so3-n-mol-max 8 --so3-n-samples 200
 
 # Point to an already-built GRMSD binary
 set GRMSD_BIN=build\grmsd\GRMSD.exe
@@ -196,8 +216,9 @@ Results above were collected on:
 | | |
 |--|--|
 | Platform | Windows 11 (x86-64) |
-| Python | 3.14 |
+| Python | 3.14.7 |
 | mobbrmsd | development branch |
-| RDKit | 2024.09.x |
+| RDKit | 2026.09.1 |
 | X-GRMSD | [striwata/X-GRMSD](https://github.com/striwata/X-GRMSD) `main` |
 | Compiler (X-GRMSD) | TDM-GCC 10.3.0 (MinGW-w64) |
+| Benchmark date | 2026-10-18 |

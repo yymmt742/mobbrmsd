@@ -1,5 +1,6 @@
 import sys
 import json
+import time
 import numpy
 import numpy.typing as npt
 import mdtraj
@@ -48,26 +49,36 @@ def _save_rotated(trgmdt, y, atom_order, output, overwrite=False):
 
 
 def run(mols, refxyz, trgxyz, output=None, trgmdt=None, refmdt=None, overwrite=False, **kwargs) -> None:
-    mrmsd = mobbrmsd(mols=mols)
+    use_so3 = kwargs.pop("use_so3", False)
+    mrmsd = mobbrmsd(mols=mols, use_so3=use_so3)
     do_save = output is not None and trgmdt is not None
     if trgxyz is None:
         for i in range(refxyz.shape[0]):
             for j in range(i + 1, refxyz.shape[0]):
                 print(f"Reference frame{i+1:8d} | {j+1:8d}")
+                t0 = time.perf_counter()
                 ret = mrmsd.run(refxyz[i], refxyz[j], **kwargs)
+                wall = time.perf_counter() - t0
                 print_result(ret)
+                print(f"  WALL TIME   :{wall:24.6f} s")
     else:
         for i in range(refxyz.shape[0]):
             for j in range(trgxyz.shape[0]):
                 print(f"Reference frame{i+1:8d} | Target    frame{j+1:8d}")
                 if do_save:
                     y = trgxyz[j].copy()
+                    t0 = time.perf_counter()
                     ret = mrmsd.run(refxyz[i], y, rotate_y=True, **kwargs)
+                    wall = time.perf_counter() - t0
                     print_result(ret)
+                    print(f"  WALL TIME   :{wall:24.6f} s")
                     _save_rotated(trgmdt, y, mrmsd._atom_order, output, overwrite=overwrite)
                     print(f"  Rotated structure saved to {output}")
                 else:
+                    t0 = time.perf_counter()
                     ret = mrmsd.run(refxyz[i], trgxyz[j], **kwargs)
+                    wall = time.perf_counter() - t0
                     print_result(ret)
+                    print(f"  WALL TIME   :{wall:24.6f} s")
 
     return

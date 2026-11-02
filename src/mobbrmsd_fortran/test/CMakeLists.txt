@@ -45,6 +45,32 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
       ${sources}
       ${CMAKE_CURRENT_SOURCE_DIR}/test_gemm.f90
       )
+    # test_bb_list_so3: 2D uses stub (no SO3); XD uses full SO3 DFS
+    if(dims STREQUAL "2d")
+      set(bb_so3_sources
+        ${CMAKE_CURRENT_SOURCE_DIR}/../lapack/mod_mobbrmsd_lapack_routines_${prec}.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../lapack/mod_mobbrmsd_lapack.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_${dims}/mod_dimspec_functions.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_bb_list_so3.f90
+        )
+    else()
+      set(bb_so3_sources
+        ${CMAKE_CURRENT_SOURCE_DIR}/../lapack/mod_mobbrmsd_lapack_routines_${prec}.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../lapack/mod_mobbrmsd_lapack.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_${dims}/mod_dimspec_functions.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_Hungarian.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_rotation.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_bb_list_so3.f90
+        )
+    endif()
+    ADDTEST(test_bb_list_so3_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+      ${bb_so3_sources}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list_so3.f90
+      )
     list(APPEND sources
       ${CMAKE_CURRENT_SOURCE_DIR}/mod_testutil.f90
       )

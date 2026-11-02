@@ -52,7 +52,7 @@ contains
     call DGEMM('N', 'T', D, D, K, ONE, A, D, B, D, ZERO, C1, D)
 #endif
     C2 = MATMUL(A, TRANSPOSE(B))
-    call u%assert_almost_equal(C1 - C2, ZERO, ' A @ TB = C', place=place)
+    call u%assert_almost_equal(C1 - C2, C1 * ZERO, ' A @ TB = C', place=place)
 !
   end subroutine test1
 !

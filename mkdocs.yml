@@ -5,6 +5,9 @@ site_url: https://yymmt742.github.io/mobbrmsd/
 repo_name: yymmt742/mobbrmsd
 repo_url: https://github.com/yymmt742/mobbrmsd
 
+exclude_docs: |
+  ford/
+
 theme:
   name: material
 
@@ -78,6 +81,7 @@ nav:
   - Theory:
       - Overview: theory/index.md
       - mobbRMSD: theory/mobbrmsd.md
+      - SO3 Branch-and-Bound: theory/so3bb.md
 
   - Benchmark: benchmark/index.md
 

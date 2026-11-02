@@ -39,6 +39,7 @@ OUT_JSON = REPO_ROOT / "docs" / "benchmark" / "results.json"
 
 # ── colour palette (matching testcodes/sample/colorsets.py) ────────────────
 C_MOBB  = "#FF9900"   # orange
+C_SO3   = "#0041FF"   # blue  (SO3 B&B)
 C_RD    = "#9A0079"   # purple
 C_GR    = "#35A16B"   # green
 C_GRAY  = "#7F878F"
@@ -185,6 +186,39 @@ def grmsd_rmsd(xyz_ref, xyz_trg, workdir: Path, grmsd_bin: str) -> float:
 
 # ── benchmark runners ────────────────────────────────────────────────────────
 
+def run_so3_benchmark(n_mols: list[int], n_samples: int) -> dict:
+    """Returns timing stats for mobbrmsd with SO3 B&B (d=3 only)."""
+    from mobbrmsd.dataclass import molecules
+    from mobbrmsd.mobbrmsd import mobbrmsd as MobbRMSD
+
+    results = {}
+    for n_mol in n_mols:
+        print(f"  SO3    n_mol={n_mol} ... ", end="", flush=True)
+        rng = np.random.default_rng(seed=n_mol * 17 + 3)
+        try:
+            mrmsd = MobbRMSD(mols=molecules(n_apm=1, n_mol=n_mol), use_so3=True)
+        except Exception as e:
+            print(f"SKIP ({e})")
+            continue
+
+        xs = [rng.standard_normal((n_mol, 3)) for _ in range(n_samples)]
+        ys = [rng.standard_normal((n_mol, 3)) for _ in range(n_samples)]
+
+        t_list = []
+        for x, y in zip(xs, ys):
+            t0 = time.perf_counter()
+            mrmsd.rmsd(x, y)
+            t_list.append((time.perf_counter() - t0) * 1e6)
+
+        results[n_mol] = {
+            "t_so3_median": float(np.median(t_list)),
+            "t_so3_q25":    float(np.percentile(t_list, 25)),
+            "t_so3_q75":    float(np.percentile(t_list, 75)),
+        }
+        print(f"median={results[n_mol]['t_so3_median']:.1f} µs")
+    return results
+
+
 def run_rdkit_benchmark(n_mols: list[int], n_samples: int) -> dict:
     """Returns timing and accuracy stats for RDKit vs mobbrmsd."""
     from mobbrmsd.dataclass import molecules
@@ -296,12 +330,12 @@ def _errbar(ax, xs, medians, q25s, q75s, *, color, marker, label):
     )
 
 
-def plot_timing(n_mols_rd, rd_data, n_mols_gr, gr_data, *, out_path: Path) -> None:
+def plot_timing(n_mols_rd, rd_data, n_mols_gr, gr_data, n_mols_so3, so3_data, *, out_path: Path) -> None:
     """Timing comparison: median ± IQR per pair vs n_mol (log scale)."""
     fig, ax = plt.subplots(figsize=(5.5, 4.0))
 
-    # mobbrmsd: use rd_data where available (200 samples, more precise), gr_data for larger N
-    all_n = sorted(set(n_mols_rd) | set(n_mols_gr))
+    # mobbrmsd (standard B&B): prefer rd_data (more samples), fall back to gr_data
+    all_n = sorted(set(n_mols_rd) | set(n_mols_gr) | set(n_mols_so3))
     mobb_n, mobb_med, mobb_q25, mobb_q75 = [], [], [], []
     for n in all_n:
         src = rd_data if (rd_data and n in rd_data) else (gr_data if (gr_data and n in gr_data) else None)
@@ -312,6 +346,13 @@ def plot_timing(n_mols_rd, rd_data, n_mols_gr, gr_data, *, out_path: Path) -> No
             mobb_q75.append(src[n]["t_mobb_q75"])
     if mobb_n:
         _errbar(ax, mobb_n, mobb_med, mobb_q25, mobb_q75, color=C_MOBB, marker="o", label="mobbrmsd (B&B)")
+
+    if so3_data:
+        so3_ns  = [n for n in n_mols_so3 if n in so3_data]
+        so3_med = [so3_data[n]["t_so3_median"] for n in so3_ns]
+        so3_q25 = [so3_data[n]["t_so3_q25"]    for n in so3_ns]
+        so3_q75 = [so3_data[n]["t_so3_q75"]    for n in so3_ns]
+        _errbar(ax, so3_ns, so3_med, so3_q25, so3_q75, color=C_SO3, marker="D", label="mobbrmsd (SO3 B&B)")
 
     if rd_data:
         rds  = [rd_data[n]["t_rdkit_median"] for n in n_mols_rd]
@@ -407,6 +448,12 @@ def parse_args():
                    help="Maximum n_mol for GRMSD comparison (default: 15)")
     p.add_argument("--grmsd-n-samples", type=int, default=20, metavar="N",
                    help="Samples for GRMSD (subprocess overhead; default: 20)")
+    p.add_argument("--so3", action="store_true", default=False,
+                   help="Include SO3 B&B timing benchmark")
+    p.add_argument("--so3-n-mol-max", type=int, default=8, metavar="M",
+                   help="Maximum n_mol for SO3 benchmark (default: 8)")
+    p.add_argument("--so3-n-samples", type=int, default=200, metavar="N",
+                   help="Samples for SO3 benchmark (default: 200)")
     return p.parse_args()
 
 
@@ -449,6 +496,16 @@ def main():
         gr_data, n_mols_gr = None, []
         print("GRMSD binary not found — skipping GRMSD benchmark (set GRMSD_BIN to enable)")
 
+    # ── SO3 ──
+    if args.so3:
+        n_mols_so3 = list(range(2, args.so3_n_mol_max + 1))
+        print(f"Running SO3 benchmark (n_mol={n_mols_so3}, n_samples={args.so3_n_samples}) …")
+        so3_data = run_so3_benchmark(n_mols_so3, args.so3_n_samples)
+        if so3_data:
+            results["so3"] = so3_data
+    else:
+        so3_data, n_mols_so3 = None, []
+
     if not results:
         print("Nothing to plot.", file=sys.stderr)
         sys.exit(1)
@@ -462,6 +519,7 @@ def main():
     plot_timing(
         n_mols_rd, rd_data or {},
         n_mols_gr, gr_data or {},
+        n_mols_so3, so3_data or {},
         out_path=IMG_DIR / "timing.svg",
     )
     if rd_data:
