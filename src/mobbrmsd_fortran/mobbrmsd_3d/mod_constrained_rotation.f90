@@ -25,16 +25,16 @@ module mod_constrained_rotation
   real(RK), parameter :: SIX = 6.0_RK
   real(RK), parameter :: EIGHT = 8.0_RK
   real(RK), parameter :: ONETHIRD = 1.0_RK / 3.0_RK
-  real(RK), parameter :: TWOTHIRD = 2.0_RK / 3.0_RK
-  real(RK), parameter :: FOURTHIRD = 4.0_RK / 3.0_RK
-  real(RK), parameter :: PI = ACOS(-ONE)
   real(RK), parameter :: SQR3H = SQRT(THREE) * HALF  ! sqrt(3)/2, for Cardano addition formula
 #ifdef USE_REAL32
   real(RK), parameter :: JACOBI_EPS = 1.0E-7_RK
+  real(RK), parameter :: THRESHOLD = 1.0E-6_RK
 #else
   real(RK), parameter :: JACOBI_EPS = 1.0E-15_RK
+  real(RK), parameter :: THRESHOLD = 1.0E-12_RK
 #endif
   integer(IK), parameter :: MAX_SWEEP = 50_IK
+  integer(IK), parameter :: MAXITER = 10_IK
 
 contains
 
@@ -115,8 +115,8 @@ contains
     else
       f = -Q_c / (TWO * rho**3)   ! cos(3θ) = -Q_c/(2ρ³)
       f = MAX(-ONE, MIN(ONE, f))
-      phi = ACOS(f)
-      t_val = TWO * rho * COS(phi * ONETHIRD)
+      call cos_acos(f, t_val, phi, c_val)  ! t_val = cos(acos(f)/3); phi,c_val are scratch
+      t_val = TWO * rho * t_val
     end if
     m_val = t_val + p / SIX
 
@@ -313,16 +313,15 @@ contains
 
     W(14) = W(11) / (TWO * W(12)**3)
     W(14) = MAX(-ONE, MIN(ONE, W(14)))
-    W(13) = ACOS(W(14))
-    W(14) = TWO * W(12)
+    ! cos_acos: W(13)=cos(φ/3) without ACOS; W(8),W(9) are scratch
+    call cos_acos(W(14), W(13), W(8), W(9))
+    W(14) = TWO * W(12)                        ! 2ρ
 
-    ! Cardano: cos(φ/3-2kπ/3) via addition formula — 1 COS + 1 SIN instead of 3 COS
-    ! cos(φ/3−2π/3) = −½cos(φ/3) + (√3/2)sin(φ/3)
-    ! cos(φ/3−4π/3) = −½cos(φ/3) − (√3/2)sin(φ/3)
-    W(8) = W(13) * ONETHIRD              ! φ/3
-    W(9) = W(14) * COS(W(8))            ! 2ρ·cos(φ/3)
-    W(10) = W(14) * SIN(W(8)) * SQR3H   ! 2ρ·sin(φ/3)·√3/2
-    W(8) = W(7) * ONETHIRD              ! shift I₁/3
+    ! Cardano: cos(φ/3-2kπ/3) via addition formula — no trig calls
+    ! sin(φ/3) = sqrt(1-cos²(φ/3)) since φ/3 ∈ [0,π/3] → sin ≥ 0
+    W(9) = W(14) * W(13)                       ! 2ρ·cos(φ/3)
+    W(10) = W(14) * SQRT(ONE - W(13)**2) * SQR3H  ! 2ρ·sin(φ/3)·√3/2
+    W(8) = W(7) * ONETHIRD                     ! shift I₁/3
     lam(3) =  W(9) + W(8)
     lam(2) = -HALF * W(9) + W(10) + W(8)
     lam(1) = -HALF * W(9) - W(10) + W(8)
@@ -787,5 +786,7 @@ contains
     real(RK), intent(inout) :: ret
     ret = A(1) * B(1) + A(2) * B(2) + A(3) * B(3) + A(4) * B(4)
   end subroutine dot_product_4
+
+#include "cos_acos.f90"
 
 end module mod_constrained_rotation
