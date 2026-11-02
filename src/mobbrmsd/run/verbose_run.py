@@ -50,8 +50,7 @@ def _save_rotated(trgmdt, y, atom_order, output, overwrite=False):
 
 def run(mols, refxyz, trgxyz, output=None, trgmdt=None, refmdt=None, overwrite=False, **kwargs) -> None:
     use_so3 = kwargs.pop("use_so3", False)
-    d_so3 = kwargs.pop("d_so3", 5)
-    mrmsd = mobbrmsd(mols=mols, use_so3=use_so3, d_so3=d_so3)
+    mrmsd = mobbrmsd(mols=mols, use_so3=use_so3)
     do_save = output is not None and trgmdt is not None
     if trgxyz is None:
         for i in range(refxyz.shape[0]):

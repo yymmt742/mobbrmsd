@@ -37,8 +37,7 @@ def _save_rotated_frames(frames, atom_order, topology, output, overwrite=False):
 
 def run(mols, refxyz, trgxyz, output=None, trgmdt=None, refmdt=None, overwrite=False, **kwargs) -> None:
     use_so3 = kwargs.pop("use_so3", False)
-    d_so3 = kwargs.pop("d_so3", 5)
-    mrmsd = mobbrmsd(mols=mols, use_so3=use_so3, d_so3=d_so3)
+    mrmsd = mobbrmsd(mols=mols, use_so3=use_so3)
 
     if output is not None:
         # Output mode: Python loop calling run(rotate_y=True) per pair.

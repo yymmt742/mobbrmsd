@@ -211,10 +211,7 @@ class mobbrmsd_result:
         if not hasattr(self, "w"):
             return
 
-        if self.use_so3:
-            driver = _select_driver_so3(self.d, dtype=self.w.dtype)
-        else:
-            driver = _select_driver(self.d, dtype=self.w.dtype)
+        driver = _select_driver(self.d, dtype=self.w.dtype)
         ropts = numpy.array([cutoff, ub_cutoff, difflim], dtype=self.w.dtype)
         iopts = numpy.array([maxeval], dtype=self.header.dtype)
         driver.restart(
@@ -245,10 +242,7 @@ class mobbrmsd_result:
            Superposed $Y$, shape[n, d]
         """
         y_ = y.flatten().copy()
-        if self.use_so3:
-            driver = _select_driver_so3(self.d, dtype=y_.dtype)
-        else:
-            driver = _select_driver(self.d, dtype=y_.dtype)
+        driver = _select_driver(self.d, dtype=y_.dtype)
         driver.rotate_y(self.header, self.istate, self.rstate, self.rot, y_)
         del driver
         return y_.reshape(y.shape)
@@ -261,10 +255,7 @@ class mobbrmsd_result:
         Returns:
            Superposed indices, shape[n, d]
         """
-        if self.use_so3:
-            driver = _select_driver_so3(self.d)
-        else:
-            driver = _select_driver(self.d)
+        driver = _select_driver(self.d)
         ret = numpy.empty(
             round(1 / self.rstate["""RECIPROCAL_OF_N"""]), dtype=self.header.dtype
         )
@@ -385,7 +376,6 @@ class mobbrmsd:
         mols: molecular_system,
         d: int = 3,
         use_so3: bool = False,
-        d_so3: int = 5,
     ) -> None:
 
         if type(mols) is molecules:
@@ -420,13 +410,8 @@ class mobbrmsd:
             ms += add_molecule(m)
 
         self.use_so3 = bool(use_so3)
-        self.d_so3 = int(d_so3)
-        if self.use_so3:
-            driver = _select_driver_so3(d, dtype=None)
-            att = driver.decode_attributes(ms, self.d_so3)
-        else:
-            driver = _select_driver(d, dtype=None)
-            att = driver.decode_attributes(ms)
+        driver = _select_driver(d, dtype=None)
+        att = driver.decode_attributes(ms)
         self.d = att[0]
         self.natom = att[1]
         self.n_header = att[2]
@@ -435,11 +420,10 @@ class mobbrmsd:
         self.n_rot = att[5]
         self.memsize = att[6]
         self.njob = att[7]
-        if self.use_so3:
-            self.header = driver.decode_header(ms, self.d_so3, self.n_header)
-        else:
-            self.header = driver.decode_header(ms, self.n_header)
+        self.header = driver.decode_header(ms, self.n_header)
         del driver
+        if self.use_so3 and self.d == 3:
+            self.ms_seq = numpy.array(ms, dtype=self.header.dtype)
 
     def _coerce_coords(self, x: npt.NDArray, dtype=None):
         """Accept [natom, d] or [nframe, natom, d]. Returns (nframe, flat Fortran array)."""
@@ -476,10 +460,12 @@ class mobbrmsd:
             raise ValueError(
                 "rmsd() requires single-frame inputs; use batch_run() for multiple frames."
             )
-        if self.use_so3:
-            driver = _select_driver_so3(self.d, dtype=dt)
-        else:
-            driver = _select_driver(self.d, dtype=dt)
+        if self.use_so3 and self.d == 3:
+            driver_so3 = _select_driver_so3(self.d, dtype=dt)
+            rmsd_val = driver_so3.so3_run_rmsd(self.ms_seq, x_, y_)
+            del driver_so3
+            return float(rmsd_val)
+        driver = _select_driver(self.d, dtype=dt)
         w = numpy.empty(self.memsize, dtype=dt)
 
         _, rret, _ = driver.run(
@@ -559,10 +545,7 @@ class mobbrmsd:
             raise ValueError(
                 "run() requires single-frame inputs; use batch_run() for multiple frames."
             )
-        if self.use_so3:
-            driver = _select_driver_so3(self.d, dtype=dt)
-        else:
-            driver = _select_driver(self.d, dtype=dt)
+        driver = _select_driver(self.d, dtype=dt)
         w = numpy.empty(self.memsize, dtype=dt)
         ropts = numpy.array([cutoff, ub_cutoff, difflim], dtype=dt)
         iopts = numpy.array([maxeval], dtype=numpy.int32)
@@ -642,10 +625,7 @@ class mobbrmsd:
         if y is None:
             dt = x.dtype
             n_target, x_ = self._coerce_coords(x, dtype=dt)
-            if self.use_so3:
-                driver = _select_driver_so3(self.d, dtype=dt)
-            else:
-                driver = _select_driver(self.d, dtype=dt)
+            driver = _select_driver(self.d, dtype=dt)
             n_tri = (n_target * (n_target - 1)) // 2
             n_chunk_ = n_tri if n_chunk < 1 else self.njob * n_chunk
             ww = numpy.empty((self.njob * self.memsize), dtype=dt)
@@ -701,10 +681,7 @@ class mobbrmsd:
             dt = _select_dtype(x, y)
             n_reference, x_ = self._coerce_coords(x, dtype=dt)
             n_target, y_ = self._coerce_coords(y, dtype=dt)
-            if self.use_so3:
-                driver = _select_driver_so3(self.d, dtype=dt)
-            else:
-                driver = _select_driver(self.d, dtype=dt)
+            driver = _select_driver(self.d, dtype=dt)
             n_tri = n_reference * n_target
             n_chunk_ = n_tri if n_chunk < 1 else self.njob * n_chunk
             ww = numpy.empty((self.njob * self.memsize), dtype=dt)
@@ -790,10 +767,7 @@ class mobbrmsd:
         dt = x.dtype
         n_target, x_ = self._coerce_coords(x, dtype=dt)
 
-        if self.use_so3:
-            driver = _select_driver_so3(self.d, dtype=dt)
-        else:
-            driver = _select_driver(self.d, dtype=dt)
+        driver = _select_driver(self.d, dtype=dt)
         ropts = numpy.array([0.0, 0.0, 0.0], dtype=dt)
         iopts = numpy.array([n_work], dtype=numpy.int32)
 
