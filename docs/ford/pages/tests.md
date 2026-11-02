@@ -4,7 +4,7 @@ title: Test Suite
 
 # Test Suite
 
-All tests are run with CTest (77 tests total as of 2026-10-15).
+All tests are run with CTest (81 tests total on branch `bb_rmsd`).
 Build with `-DCMAKE_BUILD_TYPE=Debug` to enable the test targets.
 
 ---
@@ -56,135 +56,141 @@ These tests do not depend on the spatial dimension `D`.
 
 ---
 
-## Dimension-specific tests (Tests 21–74)
+## Dimension-specific tests (Tests 21–80)
 
 Each module is tested at three fixed spatial dimensions (2D, 3D, xD = runtime D)
 and at both precisions.  Suffix codes: `2d`/`3d`/`xd` = dimension; `sp`/`dp` = precision.
 
-### 2D · single precision (Tests 21–29)
+### 2D · single precision (Tests 21–30)
 
 | # | Test name | Module under test |
 |---|-----------|-------------------|
-| 21 | `test_covdot_2dsp`    | `mod_covdot` — covariance dot product |
-| 22 | `test_gemm_2dsp`      | `mod_dimspec_functions` — matrix-multiply helper |
-| 23 | `test_testutil_2dsp`  | `mod_testutil` — test utility routines |
-| 24 | `test_rotation_2dsp`  | `mod_rotation` — optimal rotation (SVD path) |
-| 25 | `test_c_matrix_2dsp`  | `mod_c_matrix` — covariance matrix builder |
-| 26 | `test_f_matrix_2dsp`  | `mod_f_matrix` — F-bound matrix |
-| 27 | `test_bb_block_2dsp`  | `mod_bb_block` — single B&B block |
-| 28 | `test_bb_list_2dsp`   | `mod_bb_list` — multi-block B&B driver |
-| 29 | `test_mobbrmsd_2dsp`  | `mod_mobbrmsd` — full mobbrmsd interface |
+| 21 | `test_covdot_2dsp`       | `mod_dimspec_functions` — covariance dot product |
+| 22 | `test_gemm_2dsp`         | `mod_dimspec_functions` — matrix-multiply helper |
+| 23 | `test_bb_list_so3_2dsp`  | `mod_bb_list_so3` — SO3 B&B (2D stub: no-op) |
+| 24 | `test_testutil_2dsp`     | `mod_testutil` — test utility routines |
+| 25 | `test_rotation_2dsp`     | `mod_rotation` — optimal rotation (SVD path) |
+| 26 | `test_c_matrix_2dsp`     | `mod_c_matrix` — covariance matrix builder |
+| 27 | `test_f_matrix_2dsp`     | `mod_f_matrix` — F-bound matrix |
+| 28 | `test_bb_block_2dsp`     | `mod_bb_block` — single B&B block |
+| 29 | `test_bb_list_2dsp`      | `mod_bb_list` — multi-block B&B driver |
+| 30 | `test_mobbrmsd_2dsp`     | `mod_mobbrmsd` — full mobbrmsd interface |
 
-### 2D · double precision (Tests 30–38)
-
-| # | Test name | Module under test |
-|---|-----------|-------------------|
-| 30 | `test_covdot_2ddp`    | `mod_covdot` |
-| 31 | `test_gemm_2ddp`      | `mod_dimspec_functions` |
-| 32 | `test_testutil_2ddp`  | `mod_testutil` |
-| 33 | `test_rotation_2ddp`  | `mod_rotation` |
-| 34 | `test_c_matrix_2ddp`  | `mod_c_matrix` |
-| 35 | `test_f_matrix_2ddp`  | `mod_f_matrix` |
-| 36 | `test_bb_block_2ddp`  | `mod_bb_block` |
-| 37 | `test_bb_list_2ddp`   | `mod_bb_list` |
-| 38 | `test_mobbrmsd_2ddp`  | `mod_mobbrmsd` |
-
-### 3D · single precision (Tests 39–47)
+### 2D · double precision (Tests 31–40)
 
 | # | Test name | Module under test |
 |---|-----------|-------------------|
-| 39 | `test_covdot_3dsp`    | `mod_covdot` |
-| 40 | `test_gemm_3dsp`      | `mod_dimspec_functions` |
-| 41 | `test_testutil_3dsp`  | `mod_testutil` |
-| 42 | `test_rotation_3dsp`  | `mod_rotation` |
-| 43 | `test_c_matrix_3dsp`  | `mod_c_matrix` |
-| 44 | `test_f_matrix_3dsp`  | `mod_f_matrix` |
-| 45 | `test_bb_block_3dsp`  | `mod_bb_block` |
-| 46 | `test_bb_list_3dsp`   | `mod_bb_list` |
-| 47 | `test_mobbrmsd_3dsp`  | `mod_mobbrmsd` |
+| 31 | `test_covdot_2ddp`       | `mod_dimspec_functions` |
+| 32 | `test_gemm_2ddp`         | `mod_dimspec_functions` |
+| 33 | `test_bb_list_so3_2ddp`  | `mod_bb_list_so3` |
+| 34 | `test_testutil_2ddp`     | `mod_testutil` |
+| 35 | `test_rotation_2ddp`     | `mod_rotation` |
+| 36 | `test_c_matrix_2ddp`     | `mod_c_matrix` |
+| 37 | `test_f_matrix_2ddp`     | `mod_f_matrix` |
+| 38 | `test_bb_block_2ddp`     | `mod_bb_block` |
+| 39 | `test_bb_list_2ddp`      | `mod_bb_list` |
+| 40 | `test_mobbrmsd_2ddp`     | `mod_mobbrmsd` |
 
-### 3D · double precision (Tests 48–56)
+### 3D · single precision (Tests 41–50)
 
 | # | Test name | Module under test |
 |---|-----------|-------------------|
-| 48 | `test_covdot_3ddp`    | `mod_covdot` |
-| 49 | `test_gemm_3ddp`      | `mod_dimspec_functions` |
-| 50 | `test_testutil_3ddp`  | `mod_testutil` |
-| 51 | `test_rotation_3ddp`  | `mod_rotation` |
-| 52 | `test_c_matrix_3ddp`  | `mod_c_matrix` |
-| 53 | `test_f_matrix_3ddp`  | `mod_f_matrix` |
-| 54 | `test_bb_block_3ddp`  | `mod_bb_block` |
-| 55 | `test_bb_list_3ddp`   | `mod_bb_list` |
-| 56 | `test_mobbrmsd_3ddp`  | `mod_mobbrmsd` |
+| 41 | `test_covdot_3dsp`       | `mod_dimspec_functions` |
+| 42 | `test_gemm_3dsp`         | `mod_dimspec_functions` |
+| 43 | `test_bb_list_so3_3dsp`  | `mod_bb_list_so3` — full SO3 quaternion DFS (sp) |
+| 44 | `test_testutil_3dsp`     | `mod_testutil` |
+| 45 | `test_rotation_3dsp`     | `mod_rotation` — includes SO3 routines: `build_K`, `eigh4`, `constrained_upper` |
+| 46 | `test_c_matrix_3dsp`     | `mod_c_matrix` |
+| 47 | `test_f_matrix_3dsp`     | `mod_f_matrix` |
+| 48 | `test_bb_block_3dsp`     | `mod_bb_block` |
+| 49 | `test_bb_list_3dsp`      | `mod_bb_list` |
+| 50 | `test_mobbrmsd_3dsp`     | `mod_mobbrmsd` |
 
-### xD · single precision (Tests 57–65)
+### 3D · double precision (Tests 51–60)
+
+| # | Test name | Module under test |
+|---|-----------|-------------------|
+| 51 | `test_covdot_3ddp`       | `mod_dimspec_functions` |
+| 52 | `test_gemm_3ddp`         | `mod_dimspec_functions` |
+| 53 | `test_bb_list_so3_3ddp`  | `mod_bb_list_so3` — full SO3 quaternion DFS (dp) |
+| 54 | `test_testutil_3ddp`     | `mod_testutil` |
+| 55 | `test_rotation_3ddp`     | `mod_rotation` — includes SO3 routines |
+| 56 | `test_c_matrix_3ddp`     | `mod_c_matrix` |
+| 57 | `test_f_matrix_3ddp`     | `mod_f_matrix` |
+| 58 | `test_bb_block_3ddp`     | `mod_bb_block` |
+| 59 | `test_bb_list_3ddp`      | `mod_bb_list` |
+| 60 | `test_mobbrmsd_3ddp`     | `mod_mobbrmsd` |
+
+### xD · single precision (Tests 61–70)
 
 xD tests use a runtime-configurable dimension D (currently exercised as D=4).
 
 | # | Test name | Module under test |
 |---|-----------|-------------------|
-| 57 | `test_covdot_xdsp`    | `mod_covdot` |
-| 58 | `test_gemm_xdsp`      | `mod_dimspec_functions` |
-| 59 | `test_testutil_xdsp`  | `mod_testutil` |
-| 60 | `test_rotation_xdsp`  | `mod_rotation` |
-| 61 | `test_c_matrix_xdsp`  | `mod_c_matrix` |
-| 62 | `test_f_matrix_xdsp`  | `mod_f_matrix` |
-| 63 | `test_bb_block_xdsp`  | `mod_bb_block` |
-| 64 | `test_bb_list_xdsp`   | `mod_bb_list` |
-| 65 | `test_mobbrmsd_xdsp`  | `mod_mobbrmsd` |
+| 61 | `test_covdot_xdsp`       | `mod_dimspec_functions` |
+| 62 | `test_gemm_xdsp`         | `mod_dimspec_functions` |
+| 63 | `test_bb_list_so3_xdsp`  | `mod_bb_list_so3` — SO3 B&B (xD stub: no-op) |
+| 64 | `test_testutil_xdsp`     | `mod_testutil` |
+| 65 | `test_rotation_xdsp`     | `mod_rotation` |
+| 66 | `test_c_matrix_xdsp`     | `mod_c_matrix` |
+| 67 | `test_f_matrix_xdsp`     | `mod_f_matrix` |
+| 68 | `test_bb_block_xdsp`     | `mod_bb_block` |
+| 69 | `test_bb_list_xdsp`      | `mod_bb_list` |
+| 70 | `test_mobbrmsd_xdsp`     | `mod_mobbrmsd` |
 
-### xD · double precision (Tests 66–74)
+### xD · double precision (Tests 71–80)
 
 | # | Test name | Module under test |
 |---|-----------|-------------------|
-| 66 | `test_covdot_xddp`    | `mod_covdot` |
-| 67 | `test_gemm_xddp`      | `mod_dimspec_functions` |
-| 68 | `test_testutil_xddp`  | `mod_testutil` |
-| 69 | `test_rotation_xddp`  | `mod_rotation` |
-| 70 | `test_c_matrix_xddp`  | `mod_c_matrix` |
-| 71 | `test_f_matrix_xddp`  | `mod_f_matrix` |
-| 72 | `test_bb_block_xddp`  | `mod_bb_block` |
-| 73 | `test_bb_list_xddp`   | `mod_bb_list` |
-| 74 | `test_mobbrmsd_xddp`  | `mod_mobbrmsd` |
+| 71 | `test_covdot_xddp`       | `mod_dimspec_functions` |
+| 72 | `test_gemm_xddp`         | `mod_dimspec_functions` |
+| 73 | `test_bb_list_so3_xddp`  | `mod_bb_list_so3` |
+| 74 | `test_testutil_xddp`     | `mod_testutil` |
+| 75 | `test_rotation_xddp`     | `mod_rotation` |
+| 76 | `test_c_matrix_xddp`     | `mod_c_matrix` |
+| 77 | `test_f_matrix_xddp`     | `mod_f_matrix` |
+| 78 | `test_bb_block_xddp`     | `mod_bb_block` |
+| 79 | `test_bb_list_xddp`      | `mod_bb_list` |
+| 80 | `test_mobbrmsd_xddp`     | `mod_mobbrmsd` |
 
 ---
 
-## Integration test (Test 75)
+## Integration test (Test 81)
 
 | # | Test name | What is checked |
 |---|-----------|-----------------|
-| 75 | `test_driver` | End-to-end Python–Fortran driver (`mobbrmsd_so3` module via `test_driver.f90`) |
+| 81 | `test_driver` | End-to-end Python–Fortran driver (`mobbrmsd_3ddp` module via `test_driver.f90`) |
 
 ---
 
-## SO3 rotation tests (Tests 76–77)
+## SO3 B&B sub-test details (`test_bb_list_so3_3d*`)
 
-Tests for `mod_rotation` in `mobbrmsd_so3_fortran` — the SO(3)-constrained
-upper-bound routines added in branch `bb_rmsd`.
-Source: `src/mobbrmsd_so3_fortran/test/test_rotation_so3.f90`
-
-| # | Test name | Sub-tests | What is checked |
-|---|-----------|-----------|-----------------|
-| 76 | `test_rotation_so3_sp` | 16 | `eigh4`, `secular_roots`, `constrained_upper`, `build_K`, `subregion_upper` (single precision) |
-| 77 | `test_rotation_so3_dp` | 16 | Same routines (double precision) |
-
-### Sub-test details (each precision)
+`test_bb_list_so3_3dsp` and `test_bb_list_so3_3ddp` verify the full SO3 quaternion
+Branch-and-Bound implemented in `mod_bb_list_so3` and the SO3-extended `mod_rotation`.
+Source: `src/mobbrmsd_fortran/test/test_bb_list_so3.f90`.
 
 | Sub | Subroutine | What is checked |
 |-----|------------|-----------------|
-|  1 | `test_identity`          | `eigh4` on I₄: λ=(1,1,1,1), V=I, ascending order |
-|  2 | `test_diagonal`          | `eigh4` on diag(-3,1,-1,2): eigenvalues exact, V orthonormal |
-|  3 | `test_known_block`       | `eigh4` on [[3,1],[1,3]]⊕[[0,2],[2,0]]: analytic eigenvalues -2,2,2,4 |
-|  4 | `test_random_sym`        | `eigh4` on 20 random symmetric 4×4 matrices: VᵀV=I, reconstruction |
-|  5 | `test_degenerate`        | `eigh4` with degenerate eigenvalue (λ₃=λ₄=5): reconstruction holds |
-|  6 | `test_secular`           | `secular_roots`: 3 roots in correct intervals, \|f(root)\|≈0 |
-|  7 | `test_null2`             | `null2` (local): unit vectors, mutually ⊥, ⊥ row space (10 trials) |
-|  8 | `test_null3`             | `null3` (local): unit null vector ⊥ 3 rows, correct direction |
-|  9 | `test_cu_no_constraint`  | `constrained_upper` n_cs=0: ub = λ_max exactly |
-| 10 | `test_cu_known_face`     | `constrained_upper` n_cs=2: analytic face optimum = 3.5 |
-| 11 | `test_cu_sampling`       | `constrained_upper`: ub ≥ all feasible samples (20×500) |
-| 12 | `test_cu_lam_max`        | `constrained_upper`: ub ≤ λ_max always (20 trials) |
-| 13 | `test_build_K_elements`  | `build_K`: exact element values for analytic C |
-| 14 | `test_build_K_identity`  | `build_K`: tr[RC] = qᵀKq for 5 quaternion pairs |
-| 15 | `test_subregion_consist` | `subregion_upper` matches manual build_K+eigh4+constrained_upper pipeline (20 trials) |
-| 16 | `test_subregion_samp`    | `subregion_upper` ≥ qᵀKq for all feasible q (20×500 samples) |
+|  1 | `test_so3_vs_vanilla`   | SO3 B&B RMSD = vanilla B&B RMSD for random single-mol pairs (tol ≤ 1e-6) |
+|  2 | `test_so3_multi_mol`    | Multi-molecule SO3 RMSD matches vanilla for nmol=2,3,4 |
+|  3 | `test_so3_sym`          | SO3 handles intra-molecular symmetry correctly |
+
+The 2D and xD variants (`test_bb_list_so3_2d*`, `test_bb_list_so3_xd*`) use stub
+implementations that immediately return without performing any B&B search.
+
+## `mod_rotation` SO3 routines tested via `test_rotation_3d*`
+
+Since `mobbrmsd_so3_fortran/` was merged into `mobbrmsd_fortran/mobbrmsd_3d/`
+(branch `bb_rmsd`), the SO3 constrained-rotation routines are now part of
+`mod_rotation` for the 3D dimension.  `test_rotation_3dsp` and `test_rotation_3ddp`
+cover both the unconstrained SVD path and the SO3 routines:
+
+| Subroutine | What is checked |
+|------------|-----------------|
+| `build_K`           | Exact element values for an analytic cross-covariance C |
+| `eigh4`             | Identity, diagonal, block, random symmetric, and degenerate cases |
+| `eigh3`             | Correctness on 3×3 symmetric inputs |
+| `constrained_upper` | n_cs=0 returns λ_max; n_cs=2 analytic face optimum; always ≥ sampled feasible q |
+| `subregion_upper`   | Consistent with manual build_K + eigh4 + constrained_upper pipeline |
+| `secular_roots`     | 3 roots in correct intervals, \|f(root)\|≈0 |
+| `feasible`          | Correct accept/reject for constraint half-spaces |
