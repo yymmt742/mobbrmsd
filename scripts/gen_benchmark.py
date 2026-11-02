@@ -186,17 +186,17 @@ def grmsd_rmsd(xyz_ref, xyz_trg, workdir: Path, grmsd_bin: str) -> float:
 
 # ── benchmark runners ────────────────────────────────────────────────────────
 
-def run_so3_benchmark(n_mols: list[int], n_samples: int, d_so3: int = 6) -> dict:
+def run_so3_benchmark(n_mols: list[int], n_samples: int) -> dict:
     """Returns timing stats for mobbrmsd with SO3 B&B (d=3 only)."""
     from mobbrmsd.dataclass import molecules
     from mobbrmsd.mobbrmsd import mobbrmsd as MobbRMSD
 
     results = {}
     for n_mol in n_mols:
-        print(f"  SO3    n_mol={n_mol} d_so3={d_so3} ... ", end="", flush=True)
+        print(f"  SO3    n_mol={n_mol} ... ", end="", flush=True)
         rng = np.random.default_rng(seed=n_mol * 17 + 3)
         try:
-            mrmsd = MobbRMSD(mols=molecules(n_apm=1, n_mol=n_mol), use_so3=True, d_so3=d_so3)
+            mrmsd = MobbRMSD(mols=molecules(n_apm=1, n_mol=n_mol), use_so3=True)
         except Exception as e:
             print(f"SKIP ({e})")
             continue
@@ -352,7 +352,7 @@ def plot_timing(n_mols_rd, rd_data, n_mols_gr, gr_data, n_mols_so3, so3_data, *,
         so3_med = [so3_data[n]["t_so3_median"] for n in so3_ns]
         so3_q25 = [so3_data[n]["t_so3_q25"]    for n in so3_ns]
         so3_q75 = [so3_data[n]["t_so3_q75"]    for n in so3_ns]
-        _errbar(ax, so3_ns, so3_med, so3_q25, so3_q75, color=C_SO3, marker="D", label="mobbrmsd (SO3 B&B, $d_{SO3}$=6)")
+        _errbar(ax, so3_ns, so3_med, so3_q25, so3_q75, color=C_SO3, marker="D", label="mobbrmsd (SO3 B&B)")
 
     if rd_data:
         rds  = [rd_data[n]["t_rdkit_median"] for n in n_mols_rd]
@@ -450,8 +450,6 @@ def parse_args():
                    help="Samples for GRMSD (subprocess overhead; default: 20)")
     p.add_argument("--so3", action="store_true", default=False,
                    help="Include SO3 B&B timing benchmark")
-    p.add_argument("--so3-d", type=int, default=6, metavar="D",
-                   help="SO3 subdivision depth d_so3 (default: 6)")
     p.add_argument("--so3-n-mol-max", type=int, default=8, metavar="M",
                    help="Maximum n_mol for SO3 benchmark (default: 8)")
     p.add_argument("--so3-n-samples", type=int, default=200, metavar="N",
@@ -501,8 +499,8 @@ def main():
     # ── SO3 ──
     if args.so3:
         n_mols_so3 = list(range(2, args.so3_n_mol_max + 1))
-        print(f"Running SO3 benchmark (n_mol={n_mols_so3}, d_so3={args.so3_d}, n_samples={args.so3_n_samples}) …")
-        so3_data = run_so3_benchmark(n_mols_so3, args.so3_n_samples, args.so3_d)
+        print(f"Running SO3 benchmark (n_mol={n_mols_so3}, n_samples={args.so3_n_samples}) …")
+        so3_data = run_so3_benchmark(n_mols_so3, args.so3_n_samples)
         if so3_data:
             results["so3"] = so3_data
     else:
