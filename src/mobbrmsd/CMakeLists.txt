@@ -109,8 +109,8 @@ if(SKBUILD)
     set(dims "3d")
     set(target ${PROJECT_NAME}_${dims}${prec}_so3_f2py)
     set(sofile "${CMAKE_CURRENT_BINARY_DIR}/mobbrmsd_${dims}${prec}_so3${Python_EXT_SUFFIX}")
-    set(so3_src "${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_so3_fortran/python_driver_so3.f90")
-    set(so3_moddir "${CMAKE_CURRENT_BINARY_DIR}/../mobbrmsd_so3_fortran/mod_${prec}")
+    set(so3_src "${CMAKE_CURRENT_SOURCE_DIR}/python_driver_so3.f90")
+    set(so3_moddir "${CMAKE_CURRENT_BINARY_DIR}/../mobbrmsd_fortran/3d${prec}/mod_files")
 
     set(lomp)
     set(fflags)
@@ -158,12 +158,12 @@ if(SKBUILD)
           $<$<CONFIG:Debug>:--debug-capi>
           "${so3_src}"
           -I${so3_moddir}
-          -L$<TARGET_FILE_DIR:mobbrmsd_so3_${prec}>
-          -lmobbrmsd_so3_${prec}
+          -L${CMAKE_CURRENT_BINARY_DIR}/../mobbrmsd_fortran/static
+          -lmobbrmsd_3d${prec}
           ${lomp}
           $<$<CONFIG:Debug>:--debug>
       WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-      DEPENDS "mobbrmsd_so3_${prec}"
+      DEPENDS "mobbrmsd_3d${prec}_static"
               "${CMAKE_CURRENT_SOURCE_DIR}/.f2py_f2cmap_${prec}"
               "${so3_src}"
       )

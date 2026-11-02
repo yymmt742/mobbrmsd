@@ -1,5 +1,6 @@
 program test_bb_list_so3
   use mod_params, only: IK, RK, RZERO
+  use mod_dimspec_functions, only: D
   use mod_bb_list_so3
   use mod_unittest
   implicit none
@@ -27,7 +28,7 @@ program test_bb_list_so3
   call test_three_kinds()
 
   ! memsize >= 1 and worksize >= 0 for all configs
-  call u%init('bb_list_so3: memsize/worksize contract')
+  call u%init('bb_list_so3: memsize/worksize/statsize contract')
   call test_workspace_contract()
 
   ! setup zeros W; run is no-op; upperbound == 0
@@ -58,6 +59,8 @@ contains
 
     call u%assert_true(allocated(b%q), 'q allocated after init')
     call u%assert_true(bb_list_so3_blocksize(b) > 0_IK, 'blocksize > 0')
+    call u%assert_true(bb_list_so3_statsize(b%q) >= 0_IK, 'statsize >= 0')
+    call u%assert_equal(nmol, bb_list_so3_statsize(b%q), 'statsize = nmol')
     call u%assert_equal(1_IK, bb_list_so3_n_kinds(b%q), 'n_kinds = 1')
     call u%assert_equal(nmol, bb_list_so3_total_nmol(b%q), 'total_nmol')
     call u%assert_equal(nmol * napm, bb_list_so3_total_natm(b%q), 'total_natm')
@@ -70,27 +73,19 @@ contains
     integer(IK), intent(in) :: nmol, napm
     type(bb_list_so3) :: b
     type(bb_list_so3_mol_spec) :: spec(1)
-    integer(IK) :: blk_nosym
 
-    ! first, get blocksize without symmetry
-    spec(1)%nmol = nmol; spec(1)%napm = napm; spec(1)%nsym = 1
-    call bb_list_so3_init(b, 1_IK, spec)
-    blk_nosym = bb_list_so3_blocksize(b)
-    call bb_list_so3_destroy(b)
-
-    ! now with nsym=2: one extra sym table of size napm
-    spec(1)%nsym = 2
+    spec(1)%nmol = nmol; spec(1)%napm = napm; spec(1)%nsym = 2
     allocate (spec(1)%sym(napm, 1))
     block
       integer(IK) :: ii
       do ii = 1, napm
-        spec(1)%sym(ii, 1) = napm - ii + 1  ! reverse permutation
+        spec(1)%sym(ii, 1) = napm - ii + 1
       end do
     end block
 
     call bb_list_so3_init(b, 1_IK, spec)
     call u%assert_true(allocated(b%q), 'q allocated (sym)')
-    call u%assert_true(bb_list_so3_blocksize(b) > blk_nosym, 'blocksize grows with sym')
+    call u%assert_equal(nmol, bb_list_so3_statsize(b%q), 'statsize = nmol (sym)')
     call u%assert_equal(1_IK, bb_list_so3_n_kinds(b%q), 'n_kinds = 1 (sym)')
     call u%assert_equal(nmol, bb_list_so3_total_nmol(b%q), 'total_nmol (sym)')
 
@@ -111,6 +106,7 @@ contains
     call u%assert_equal(2_IK, bb_list_so3_n_kinds(b%q), 'n_kinds = 2')
     call u%assert_equal(nm1 + nm2, bb_list_so3_total_nmol(b%q), 'total_nmol (2 kinds)')
     call u%assert_equal(nm1*na1 + nm2*na2, bb_list_so3_total_natm(b%q), 'total_natm (2 kinds)')
+    call u%assert_equal(nm1 + nm2, bb_list_so3_statsize(b%q), 'statsize = total_nmol (2 kinds)')
 
     call bb_list_so3_destroy(b)
   end subroutine test_two_kinds
@@ -132,6 +128,7 @@ contains
     call u%assert_equal(3_IK, bb_list_so3_n_kinds(b%q), 'n_kinds = 3')
     call u%assert_equal(6_IK, bb_list_so3_total_nmol(b%q), 'total_nmol (3 kinds)')  ! 2+3+1
     call u%assert_equal(20_IK, bb_list_so3_total_natm(b%q), 'total_natm (3 kinds)') ! 2*3+3*4+1*2=20
+    call u%assert_equal(6_IK, bb_list_so3_statsize(b%q), 'statsize = 6 (3 kinds)')
 
     call bb_list_so3_destroy(b)
     deallocate (spec(2)%sym)
@@ -140,39 +137,47 @@ contains
   subroutine test_workspace_contract()
     type(bb_list_so3) :: b
     type(bb_list_so3_mol_spec) :: spec(1)
-    integer(IK) :: ms, ws
+    integer(IK) :: ms, ws, ss
 
     call make_spec_nosym(5_IK, 3_IK, 1_IK, spec(1))
     call bb_list_so3_init(b, 1_IK, spec)
     ms = bb_list_so3_memsize(b%q)
     ws = bb_list_so3_worksize(b%q)
+    ss = bb_list_so3_statsize(b%q)
     call u%assert_true(ms >= 1_IK, 'memsize >= 1')
     call u%assert_true(ws >= 0_IK, 'worksize >= 0')
+    call u%assert_true(ss >= 0_IK, 'statsize >= 0')
+    call u%assert_equal(5_IK, ss, 'statsize = nmol')
     call bb_list_so3_destroy(b)
   end subroutine test_workspace_contract
 
   subroutine test_setup_run_upperbound()
     type(bb_list_so3) :: b
     type(bb_list_so3_mol_spec) :: spec(1)
-    real(RK), allocatable :: W(:)
-    real(RK) :: X_dummy(1), Y_dummy(1)
+    real(RK), allocatable :: W(:), X_dummy(:), Y_dummy(:)
+    integer(IK), allocatable :: S(:)
+    integer(IK) :: natm_total
 
     call make_spec_nosym(3_IK, 2_IK, 1_IK, spec(1))
     call bb_list_so3_init(b, 1_IK, spec)
 
+    natm_total = D * bb_list_so3_total_natm(b%q)
     allocate (W(bb_list_so3_memsize(b%q)))
-    W = -1.0_RK  ! poison fill to detect non-initialised reads
-
+    allocate (S(bb_list_so3_statsize(b%q)))
+    allocate (X_dummy(natm_total), Y_dummy(natm_total))
+    W = -1.0_RK
+    S = -1_IK
     X_dummy = RZERO; Y_dummy = RZERO
-    call bb_list_so3_setup(b%q, W, X_dummy, Y_dummy)
+
+    call bb_list_so3_setup(b%q, W, S, X_dummy, Y_dummy)
     call u%assert_almost_equal(RZERO, W(bb_list_so3_INDEX_UPPERBOUND), &
       &                        'W(UB) = 0 after setup', place=place)
 
-    call bb_list_so3_run(b%q, W)
+    call bb_list_so3_run(b%q, W, S)
     call u%assert_almost_equal(RZERO, bb_list_so3_upperbound(b%q, W), &
       &                        'upperbound = 0 after run (dummy)', place=place)
 
-    deallocate (W)
+    deallocate (W, S, X_dummy, Y_dummy)
     call bb_list_so3_destroy(b)
   end subroutine test_setup_run_upperbound
 

@@ -5,6 +5,7 @@ module driver_so3
   use mod_mobbrmsd_state
   use mod_mobbrmsd_batch_run
   use mod_mobbrmsd_mst
+  use mod_bb_list_so3
 
   implicit none
   private
@@ -18,6 +19,7 @@ module driver_so3
   public batch_run
   public batch_run_tri
   public min_span_tree
+  public so3_run_rmsd
 
 contains
 !   return attributes
@@ -418,4 +420,74 @@ contains
                              &)
 
   end subroutine min_span_tree
+
+!| Compute exact SO3 B&B RMSD from molecule spec seq(l) and coordinates X(*), Y(*).
+!  Returns rmsd = sqrt(max(0, (G_total + 2*W(1)) / n_total_atoms)).
+  subroutine so3_run_rmsd(l, seq, X, Y, rmsd)
+    integer(IK), intent(in)  :: l
+    integer(IK), intent(in)  :: seq(l)
+    real(RK), intent(in)     :: X(*)
+    real(RK), intent(in)     :: Y(*)
+    real(RK), intent(out)    :: rmsd
+
+    type(bb_list_so3) :: solver
+    type(bb_list_so3_mol_spec), allocatable :: spec(:)
+    real(RK), allocatable    :: W(:)
+    integer(IK), allocatable :: S(:)
+    real(RK)    :: g_total
+    integer(IK) :: n_total_atoms, n_kinds, k, i, n, m, s_, ns
+
+    n_kinds = 0_IK
+    i = 1_IK
+    do while (i < l)
+      n  = max(seq(i),         1_IK)
+      s_ = max(seq(i + 2_IK),  1_IK)
+      ns = n * (s_ - 1_IK)
+      n_kinds = n_kinds + 1_IK
+      i = i + 3_IK + ns
+    end do
+
+    allocate(spec(n_kinds))
+    k = 0_IK
+    i = 1_IK
+    do while (i < l)
+      k  = k + 1_IK
+      n  = max(seq(i),         1_IK)
+      m  = max(seq(i + 1_IK),  1_IK)
+      s_ = max(seq(i + 2_IK),  1_IK)
+      ns = n * (s_ - 1_IK)
+      spec(k)%napm = n
+      spec(k)%nmol = m
+      spec(k)%nsym = s_
+      if (s_ > 1_IK .and. ns > 0_IK) then
+        allocate(spec(k)%sym(n, s_ - 1_IK))
+        spec(k)%sym = RESHAPE(seq(i + 3_IK:i + 2_IK + ns), [n, s_ - 1_IK])
+      end if
+      i = i + 3_IK + ns
+    end do
+
+    call bb_list_so3_init(solver, n_kinds, spec)
+    deallocate(spec)
+
+    allocate(W(bb_list_so3_memsize(solver%q)))
+    allocate(S(bb_list_so3_statsize(solver%q)))
+
+    call bb_list_so3_setup(solver%q, W, S, X, Y)
+    g_total       = bb_list_so3_gtotal(solver%q, W)
+    n_total_atoms = bb_list_so3_total_natm(solver%q)
+
+    call bb_list_so3_run(solver%q, W, S)
+
+    if (n_total_atoms > 0_IK) then
+      rmsd = sqrt(max(ZERO, (g_total + 2.0_RK * bb_list_so3_upperbound(solver%q, W)) &
+                           & / real(n_total_atoms, RK)))
+    else
+      rmsd = ZERO
+    end if
+
+    deallocate(W, S)
+    call bb_list_so3_destroy(solver)
+
+  end subroutine so3_run_rmsd
+
 end module driver_so3

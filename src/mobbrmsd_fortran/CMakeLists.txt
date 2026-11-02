@@ -35,6 +35,12 @@ function( BUILD_LIB dims prec )
 
   ADDOPTS( ${target} ${dims} ${prec} 32 ${blas} 1 )
 
+  if( dims STREQUAL "3d" )
+    target_sources(${target} PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/mod_bb_list_so3.f90
+    )
+  endif()
+
   install(
     EXPORT ${target}-export
     NAMESPACE ${target}::
