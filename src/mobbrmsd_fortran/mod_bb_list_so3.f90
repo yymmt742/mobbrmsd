@@ -48,15 +48,20 @@ module mod_bb_list_so3
 !| Molecule-type specification.  sym(napm, nsym-1) lists atom permutations for sym ops 2..nsym.
   type bb_list_so3_mol_spec
     integer(IK) :: nmol = 0
+    !! number of molecules of this kind
     integer(IK) :: napm = 0
+    !! number of atoms per molecule
     integer(IK) :: nsym = 1
+    !! number of intra-molecular symmetry operations (including identity)
     integer(IK), allocatable :: sym(:, :)
+    !! atom-index permutations for sym ops 2..nsym, shape (napm, nsym-1)
   end type bb_list_so3_mol_spec
 
 !| Header type holding q(:).  Only init and destroy touch the allocatable.
   type bb_list_so3
     sequence
     integer(IK), allocatable :: q(:)
+    !! packed integer parameter block; sized by bb_list_so3_init
   end type bb_list_so3
 
 contains
@@ -153,6 +158,7 @@ contains
 
   ! ── public API ────────────────────────────────────────────────────────────────
 
+!| Initialise header from molecule-type specifications; allocates q(:).
   pure subroutine bb_list_so3_init(this, n_kinds, spec)
     type(bb_list_so3), intent(inout) :: this
     integer(IK), intent(in) :: n_kinds
@@ -186,6 +192,7 @@ contains
     end do
   end subroutine bb_list_so3_init
 
+!| Return the size of q(:) (0 if not yet initialised).
   pure function bb_list_so3_blocksize(this) result(res)
     type(bb_list_so3), intent(in) :: this
     integer(IK) :: res
@@ -206,6 +213,7 @@ contains
     end do
   end function bb_list_so3_memsize
 
+!| Additional real work array size (currently 0; reserved for future use).
   pure function bb_list_so3_worksize(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
@@ -243,6 +251,7 @@ contains
     call dfs_so3(q, W, S)
   end subroutine bb_list_so3_run
 
+!| Return the current best upper bound stored in W(1) (negative of best RMSD² / 2).
   pure function bb_list_so3_upperbound(q, W) result(res)
     integer(IK), intent(in) :: q(*)
     real(RK), intent(in)    :: W(*)
@@ -250,18 +259,21 @@ contains
     res = W(W_UPPERBOUND)
   end function bb_list_so3_upperbound
 
+!| Return the number of distinct molecule kinds.
   pure function bb_list_so3_n_kinds(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
     res = q(QI_NKIND)
   end function bb_list_so3_n_kinds
 
+!| Return the total number of molecules across all kinds.
   pure function bb_list_so3_total_nmol(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
     res = q(QI_TNMOL)
   end function bb_list_so3_total_nmol
 
+!| Return the total number of atoms across all molecules and kinds.
   pure function bb_list_so3_total_natm(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
@@ -286,6 +298,7 @@ contains
     end do
   end function bb_list_so3_gtotal
 
+!| Deallocate q(:); safe to call on an uninitialised header.
   pure elemental subroutine bb_list_so3_destroy(this)
     type(bb_list_so3), intent(inout) :: this
     if (allocated(this%q)) deallocate (this%q)

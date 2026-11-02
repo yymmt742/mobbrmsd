@@ -455,8 +455,10 @@ contains
 !   + sinusoidal edge max + vertex enumeration)
 ! ═══════════════════════════════════════════════════════════════════════════
 
-!| Cross-covariance C(3,3) → 4×4 Horn/Coutsias matrix K.
-!  tr[R C] = q^T K q for any rotation R with unit quaternion q.
+!| Build the 4×4 Horn/Coutsias correlation matrix K from cross-covariance C(3,3).
+!
+!  For any rotation R (represented by unit quaternion q), tr[RC] = q^T K q.
+!  K is real symmetric; its maximum eigenvalue equals max_{R∈SO(3)} tr[RC].
   pure subroutine build_K(C, K)
     real(RK), intent(in)  :: C(3, 3)
     real(RK), intent(out) :: K(4, 4)
@@ -475,8 +477,10 @@ contains
     K(4, 4) = -C(1, 1) - C(2, 2) + C(3, 3)
   end subroutine build_K
 
-!| 4×4 symmetric eigensystem by cyclic Jacobi sweeps.
-!  lam(4) ascending, V(:,k) = k-th eigenvector.
+!| Symmetric eigensystem of a real 4×4 matrix by cyclic Jacobi sweeps.
+!
+!  Returns eigenvalues lam(1)≤…≤lam(4) and corresponding eigenvectors V(:,k).
+!  Terminates when the sum of squared off-diagonal elements is below JACOBI_EPS.
   pure subroutine eigh4(A, lam, V)
     real(RK), intent(in)  :: A(4, 4)
     real(RK), intent(out) :: lam(4), V(4, 4)
@@ -559,7 +563,9 @@ contains
     end do
   end subroutine sort_eig4
 
-!| 3x3 symmetric eigensystem by cyclic Jacobi sweeps; eigenvalues ascending.
+!| Symmetric eigensystem of a real 3×3 matrix by cyclic Jacobi sweeps.
+!
+!  Returns eigenvalues lam(1)≤lam(2)≤lam(3) and eigenvectors V(:,k).
   pure subroutine eigh3(A, lam, V)
     real(RK), intent(in)  :: A(3, 3)
     real(RK), intent(out) :: lam(3), V(3, 3)
@@ -642,7 +648,10 @@ contains
     end do
   end subroutine sort_eig3
 
-!| Half-space feasibility check: c_k^T q >= -tol for all k.
+!| Check that quaternion q satisfies all half-space constraints c_k^T q ≥ −tol.
+!
+!  Returns ok=.true. if q is feasible (lies in or near the intersection of all
+!  half-spaces defined by the constraint normals), .false. otherwise.
   pure subroutine feasible(q, constraints, n_cs, tol, ok)
     real(RK), intent(in)  :: q(4), constraints(4, *), tol
     integer(IK), intent(in)  :: n_cs
@@ -666,7 +675,10 @@ contains
     end do
   end function secular_f
 
-!| Real roots of Σ_i c̃_i²/(λ_i−σ)=0 by bisection on each interval (λ_k, λ_{k+1}).
+!| Find roots of the secular equation Σ_i c̃_i²/(λ_i−σ)=0 by bisection.
+!
+!  One root is sought in each open interval (λ_k, λ_{k+1}) where the function
+!  changes sign.  Returns up to 3 roots in ascending order.
   pure subroutine secular_roots(lam, c_tilde, tol, roots, n_roots)
     real(RK), intent(in)     :: lam(4), c_tilde(4), tol
     real(RK), intent(out)    :: roots(3)
@@ -695,7 +707,10 @@ contains
     end do
   end subroutine secular_roots
 
-!| Secular roots using clustered eigenvalues and safeguarded Newton iteration.
+!| Find secular roots using merged near-degenerate eigenvalues and safeguarded Newton.
+!
+!  Collapses eigenvalues within gap_tol into weighted poles, then applies
+!  Newton steps bracketed by bisection for each inter-pole interval.
   pure subroutine secular_roots_newton(lam, c_tilde, tol, roots, n_roots)
     real(RK), intent(in)     :: lam(4), c_tilde(4), tol
     real(RK), intent(out)    :: roots(3)
@@ -776,7 +791,12 @@ contains
     end do
   end subroutine secular_roots_newton
 
-!| Constrained upper bound using eigenproblems restricted to each face.
+!| Upper bound on max_{q∈A} q^T K q subject to half-space constraints.
+!
+!  Checks (i) the unconstrained maximiser V(:,4), (ii) the restricted eigenproblem
+!  on each constraint face, (iii) sinusoidal maxima along each pair of constraint
+!  face normals (edges), and (iv) intersection points of three faces (vertices).
+!  Returns the tightest upper bound found over all candidates.
   pure subroutine constrained_upper(K, lam, V, constraints, n_cs, tol, ub)
     real(RK), intent(in)     :: K(4, 4), lam(4), V(4, 4)
     real(RK), intent(in)     :: constraints(4, *), tol
@@ -953,8 +973,11 @@ contains
     end do
   end subroutine null3
 
-!| max_{R ∈ A} tr[RC] over SO(3) subregion defined by half-space constraints.
-!  A = {q ∈ S³ : A(:,k)^T q >= 0, k=1..n_cs}.  n_cs=0 → full SO(3).
+!| Compute max_{R ∈ A} tr[RC] for a convex SO(3) subregion A.
+!
+!  A is described by n_cs half-space constraints: A = {q∈S³ : A(:,k)^T q ≥ 0, k=1..n_cs}.
+!  With n_cs=0 the full SO(3) group is searched and ret = λ_max(K).
+!  Internally calls build_K, eigh4, and constrained_upper.
   pure subroutine subregion_upper(C, A, n_cs, tol, ret)
     real(RK), intent(in)    :: C(3, 3), A(4, *), tol
     integer(IK), intent(in) :: n_cs
