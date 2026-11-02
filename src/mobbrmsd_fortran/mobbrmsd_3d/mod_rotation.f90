@@ -52,6 +52,7 @@ module mod_rotation
   real(RK), parameter :: SQRT2      = SQRT(2.0_RK)
   real(RK), parameter :: SQRT3      = SQRT(3.0_RK)
   real(RK), parameter :: HALFSQRT3  = HALF * SQRT3
+  real(RK), parameter :: PI         = acos(-ONE)
 #ifdef USE_REAL32
   real(RK), parameter :: THRESHOLD  = 1.0E-6_RK
   real(RK), parameter :: DEGENERACY = 1.0E-3_RK
@@ -477,11 +478,121 @@ contains
     K(4, 4) = -C(1, 1) - C(2, 2) + C(3, 3)
   end subroutine build_K
 
-!| Symmetric eigensystem of a real 4×4 matrix by cyclic Jacobi sweeps.
+!| Symmetric eigensystem of a real 4×4 traceless matrix via Ferrari's method.
 !
-!  Returns eigenvalues lam(1)≤…≤lam(4) and corresponding eigenvectors V(:,k).
-!  Terminates when the sum of squared off-diagonal elements is below JACOBI_EPS.
+!  Returns eigenvalues lam(1)≤…≤lam(4) and eigenvectors V(:,k).
+!  The K matrix (from build_K) always has tr(K)=0, so the characteristic
+!  polynomial is depressed: λ^4 + e2·λ^2 − e3·λ + e4 = 0.
+!  Ferrari reduces this to a resolvent cubic; eigenvalues emerge from two
+!  quadratics.  Eigenvectors are recovered via the adjugate of (K−λI).
+!  Falls back to cyclic Jacobi when Ferrari encounters a degenerate case.
   pure subroutine eigh4(A, lam, V)
+    real(RK), intent(in)  :: A(4, 4)
+    real(RK), intent(out) :: lam(4), V(4, 4)
+    real(RK) :: a11, a12, a13, a14, a22, a23, a24, a33, a34, a44
+    real(RK) :: e2, e3, e4, p, q, r
+    real(RK) :: P_c, Q_c, rho, phi, t_val, m_val, beta, c_val
+    real(RK) :: d1, d2, f
+    real(RK) :: b11, b12, b13, b14, b22, b23, b24, b33, b34, b44
+    real(RK) :: col(4), nrm
+    integer(IK) :: k
+
+    a11 = A(1,1); a22 = A(2,2); a33 = A(3,3); a44 = A(4,4)
+    a12 = HALF*(A(1,2)+A(2,1)); a13 = HALF*(A(1,3)+A(3,1))
+    a14 = HALF*(A(1,4)+A(4,1)); a23 = HALF*(A(2,3)+A(3,2))
+    a24 = HALF*(A(2,4)+A(4,2)); a34 = HALF*(A(3,4)+A(4,3))
+
+    ! Characteristic polynomial coefficients (tr=0 → no cubic term)
+    e2 = a11*a22 - a12**2 + a11*a33 - a13**2 + a11*a44 - a14**2 &
+       + a22*a33 - a23**2 + a22*a44 - a24**2 + a33*a44 - a34**2
+    e3 = a11*(a22*a33-a23**2) - a12*(a12*a33-a13*a23) + a13*(a12*a23-a22*a13) &
+       + a11*(a22*a44-a24**2) - a12*(a12*a44-a14*a24) + a14*(a12*a24-a22*a14) &
+       + a11*(a33*a44-a34**2) - a13*(a13*a44-a14*a34) + a14*(a13*a34-a33*a14) &
+       + a22*(a33*a44-a34**2) - a23*(a23*a44-a24*a34) + a24*(a23*a34-a33*a24)
+    e4 = a11*(a22*(a33*a44-a34**2) - a23*(a23*a44-a24*a34) + a24*(a23*a34-a24*a33)) &
+       - a12*(a12*(a33*a44-a34**2) - a23*(a13*a44-a14*a34) + a24*(a13*a34-a14*a33)) &
+       + a13*(a12*(a23*a44-a24*a34) - a22*(a13*a44-a14*a34) + a24*(a13*a24-a14*a23)) &
+       - a14*(a12*(a23*a34-a24*a33) - a22*(a13*a34-a14*a33) + a23*(a13*a24-a14*a23))
+
+    ! Ferrari: char poly is λ^4 + p·λ^2 + q·λ + r = 0 (p=e2, q=−e3, r=e4)
+    p = e2;  q = -e3;  r = e4
+
+    ! Resolvent cubic depressed form t^3 + P_c·t + Q_c = 0  (m = t + p/6)
+    P_c = -(p**2 / 12.0_RK + r)
+    Q_c =  p*r / THREE - p**3 / 108.0_RK - q**2 / EIGHT
+
+    ! Solve cubic for one real root (trigonometric or cbrt fallback)
+    rho = max(ZERO, -P_c * ONETHIRD)
+    rho = SQRT(rho)
+    if (rho < JACOBI_EPS) then
+      if (abs(Q_c) < JACOBI_EPS) then
+        t_val = ZERO
+      else
+        t_val = -sign(abs(Q_c)**ONETHIRD, Q_c)
+      end if
+    else
+      f = -Q_c / (TWO * rho**3)   ! cos(3θ) = -Q_c/(2ρ³)
+      f = max(-ONE, min(ONE, f))
+      phi = acos(f)
+      t_val = TWO * rho * cos(phi * ONETHIRD)
+    end if
+    m_val = t_val + p / SIX
+
+    ! Ferrari factors: (λ²+β·λ+(m+c))(λ²−β·λ+(m−c))
+    f = TWO*m_val - p
+    if (f < -JACOBI_EPS) then
+      call eigh4_jacobi(A, lam, V); return
+    end if
+    beta = SQRT(max(ZERO, f))
+    if (beta > JACOBI_EPS) then
+      c_val = -q / (TWO * beta)
+    else
+      if (abs(q) > JACOBI_EPS) then
+        call eigh4_jacobi(A, lam, V); return
+      end if
+      c_val = ZERO
+    end if
+
+    d1 = SQRT(max(ZERO, beta**2 - FOUR*(m_val + c_val)))
+    d2 = SQRT(max(ZERO, beta**2 - FOUR*(m_val - c_val)))
+    lam(1) = HALF*(-beta - d1)
+    lam(2) = HALF*(-beta + d1)
+    lam(3) = HALF*( beta - d2)
+    lam(4) = HALF*( beta + d2)
+    call sort_lam4(lam)
+
+    ! Eigenvectors via adjugate of B = A − lam(k)·I
+    do k = 1, 4
+      b11 = a11-lam(k); b22 = a22-lam(k); b33 = a33-lam(k); b44 = a44-lam(k)
+      b12 = a12; b13 = a13; b14 = a14; b23 = a23; b24 = a24; b34 = a34
+
+      ! Column 1 of adj(B)
+      col(1) = b22*(b33*b44-b34**2) - b23*(b23*b44-b24*b34) + b24*(b23*b34-b24*b33)
+      col(2) = -(b12*(b33*b44-b34**2) - b23*(b13*b44-b14*b34) + b24*(b13*b34-b14*b33))
+      col(3) = b12*(b23*b44-b24*b34) - b22*(b13*b44-b14*b34) + b24*(b13*b24-b14*b23)
+      col(4) = -(b12*(b23*b34-b24*b33) - b22*(b13*b34-b14*b33) + b23*(b13*b24-b14*b23))
+      nrm = dot_product(col, col)
+      if (nrm > JACOBI_EPS) then
+        V(:,k) = col / SQRT(nrm); cycle
+      end if
+
+      ! Column 2 of adj(B)
+      col(1) = -(b12*(b33*b44-b34**2) - b13*(b23*b44-b24*b34) + b14*(b23*b34-b24*b33))
+      col(2) = b11*(b33*b44-b34**2) - b13*(b13*b44-b14*b34) + b14*(b13*b34-b14*b33)
+      col(3) = -(b11*(b23*b44-b24*b34) - b12*(b13*b44-b14*b34) + b14*(b13*b24-b14*b23))
+      col(4) = b11*(b23*b34-b24*b33) - b12*(b13*b34-b14*b33) + b13*(b13*b24-b14*b23)
+      nrm = dot_product(col, col)
+      if (nrm > JACOBI_EPS) then
+        V(:,k) = col / SQRT(nrm); cycle
+      end if
+
+      ! Degenerate (≥2-fold repeated eigenvalue): fall back entirely to Jacobi
+      call eigh4_jacobi(A, lam, V); return
+    end do
+  end subroutine eigh4
+
+!| Cyclic Jacobi fallback for eigh4 (used when Ferrari encounters degeneracy).
+  pure subroutine eigh4_jacobi(A, lam, V)
     real(RK), intent(in)  :: A(4, 4)
     real(RK), intent(out) :: lam(4), V(4, 4)
     real(RK) :: B(4, 4), g, h, t, tau, c, s
@@ -542,7 +653,7 @@ contains
       lam(i) = B(i, i)
     end do
     call sort_eig4(lam, V)
-  end subroutine eigh4
+  end subroutine eigh4_jacobi
 
   pure subroutine sort_eig4(lam, V)
     real(RK), intent(inout) :: lam(4), V(4, 4)
@@ -563,70 +674,103 @@ contains
     end do
   end subroutine sort_eig4
 
-!| Symmetric eigensystem of a real 3×3 matrix by cyclic Jacobi sweeps.
+  pure subroutine sort_lam4(lam)
+    real(RK), intent(inout) :: lam(4)
+    real(RK) :: tmp
+    integer(IK) :: i, j
+    do i = 2, 4
+      tmp = lam(i); j = i - 1
+      do while (j >= 1)
+        if (lam(j) <= tmp) exit
+        lam(j + 1) = lam(j); j = j - 1
+      end do
+      lam(j + 1) = tmp
+    end do
+  end subroutine sort_lam4
+
+!| Symmetric eigensystem of a real 3×3 matrix via Cardano's trigonometric formula.
 !
 !  Returns eigenvalues lam(1)≤lam(2)≤lam(3) and eigenvectors V(:,k).
+!  Eigenvectors are recovered via the adjugate of (A−λI); columns are tried in
+!  order until a nonzero one is found.
   pure subroutine eigh3(A, lam, V)
     real(RK), intent(in)  :: A(3, 3)
     real(RK), intent(out) :: lam(3), V(3, 3)
-    real(RK) :: B(3, 3), g, h, t, tau, c, s
-    integer(IK) :: i, p, q, sweep
-    do p = 1, 3
-      do q = 1, 3
-        B(p, q) = HALF * (A(p, q) + A(q, p))
-      end do
+    real(RK) :: a11, a12, a13, a22, a23, a33
+    real(RK) :: I1, I2, I3, p3, q3, rho, phi, f
+    real(RK) :: b11, b12, b13, b22, b23, b33
+    real(RK) :: c1, c2, c3, nrm
+    integer(IK) :: k
+
+    a11 = A(1,1); a22 = A(2,2); a33 = A(3,3)
+    a12 = HALF*(A(1,2)+A(2,1))
+    a13 = HALF*(A(1,3)+A(3,1))
+    a23 = HALF*(A(2,3)+A(3,2))
+
+    ! Characteristic polynomial: λ^3 − I1·λ^2 + I2·λ − I3 = 0
+    I1 = a11 + a22 + a33
+    I2 = a11*a22 - a12**2 + a11*a33 - a13**2 + a22*a33 - a23**2
+    I3 = a11*(a22*a33-a23**2) - a12*(a12*a33-a13*a23) + a13*(a12*a23-a22*a13)
+
+    ! Depress: λ = t + I1/3  →  t^3 + p3·t + q3 = 0
+    p3 = I2 - I1**2 * ONETHIRD
+    q3 = TWO * I1**3 / 27.0_RK - I1 * I2 * ONETHIRD + I3
+
+    rho = max(ZERO, -p3 * ONETHIRD)  ! rho = −p3/3 ≥ 0 for 3 real roots
+    rho = SQRT(rho)
+    if (rho < JACOBI_EPS) then
+      ! Near-triple root: lam ≈ I1/3 for all three
+      f = I1 * ONETHIRD
+      lam(1) = f; lam(2) = f; lam(3) = f
+      V = ZERO; V(1,1) = ONE; V(2,2) = ONE; V(3,3) = ONE
+      return
+    end if
+
+    f = q3 / (TWO * rho**3)       ! argument of arccos ∈ [−1, 1]
+    f = max(-ONE, min(ONE, f))
+    phi = acos(f)
+    f = TWO * rho
+
+    ! Three roots in descending order (k=0 largest, k=2 smallest)
+    lam(3) = f * cos(phi * ONETHIRD)                    + I1 * ONETHIRD
+    lam(2) = f * cos(phi * ONETHIRD - TWOTHIRD * PI)    + I1 * ONETHIRD
+    lam(1) = f * cos(phi * ONETHIRD - FOURTHIRD * PI)   + I1 * ONETHIRD
+
+    ! Eigenvectors via adjugate columns of B = A − lam(k)·I
+    do k = 1, 3
+      b11 = a11-lam(k); b22 = a22-lam(k); b33 = a33-lam(k)
+      b12 = a12; b13 = a13; b23 = a23
+
+      ! Column 1 of adj(B)
+      c1 = b22*b33 - b23**2
+      c2 = b13*b23 - b12*b33
+      c3 = b12*b23 - b13*b22
+      nrm = c1**2 + c2**2 + c3**2
+      if (nrm > JACOBI_EPS) then
+        nrm = ONE/SQRT(nrm); V(1,k)=c1*nrm; V(2,k)=c2*nrm; V(3,k)=c3*nrm; cycle
+      end if
+
+      ! Column 2 of adj(B)
+      c1 = b13*b23 - b12*b33
+      c2 = b11*b33 - b13**2
+      c3 = b12*b13 - b11*b23
+      nrm = c1**2 + c2**2 + c3**2
+      if (nrm > JACOBI_EPS) then
+        nrm = ONE/SQRT(nrm); V(1,k)=c1*nrm; V(2,k)=c2*nrm; V(3,k)=c3*nrm; cycle
+      end if
+
+      ! Column 3 of adj(B)
+      c1 = b12*b23 - b13*b22
+      c2 = b12*b13 - b11*b23
+      c3 = b11*b22 - b12**2
+      nrm = c1**2 + c2**2 + c3**2
+      if (nrm > JACOBI_EPS) then
+        nrm = ONE/SQRT(nrm); V(1,k)=c1*nrm; V(2,k)=c2*nrm; V(3,k)=c3*nrm; cycle
+      end if
+
+      ! All adj(B) columns zero: degenerate (triple or near-triple) → standard basis
+      V(:,k) = ZERO; V(k,k) = ONE
     end do
-    V = ZERO
-    do i = 1, 3
-      V(i, i) = ONE
-    end do
-    do sweep = 1, MAX_SWEEP
-      g = ZERO
-      do p = 1, 2
-        do q = p + 1, 3
-          g = g + B(p, q)**2
-        end do
-      end do
-      if (g < JACOBI_EPS) exit
-      do p = 1, 2
-        do q = p + 1, 3
-          if (ABS(B(p, q)) < JACOBI_EPS * 0.01_RK) cycle
-          tau = (B(q, q) - B(p, p)) / (TWO * B(p, q))
-          if (tau >= ZERO) then
-            t = ONE / (tau + SQRT(ONE + tau**2))
-          else
-            t = -ONE / (-tau + SQRT(ONE + tau**2))
-          end if
-          c = ONE / SQRT(ONE + t**2)
-          s = t * c
-          tau = s / (ONE + c)
-          g = B(p, q)
-          B(p, p) = B(p, p) - t * g
-          B(q, q) = B(q, q) + t * g
-          B(p, q) = ZERO
-          B(q, p) = ZERO
-          do i = 1, 3
-            if (i == p .or. i == q) cycle
-            g = B(i, p)
-            h = B(i, q)
-            B(i, p) = g - s * (h + g * tau)
-            B(p, i) = B(i, p)
-            B(i, q) = h + s * (g - h * tau)
-            B(q, i) = B(i, q)
-          end do
-          do i = 1, 3
-            g = V(i, p)
-            h = V(i, q)
-            V(i, p) = g - s * (h + g * tau)
-            V(i, q) = h + s * (g - h * tau)
-          end do
-        end do
-      end do
-    end do
-    do i = 1, 3
-      lam(i) = B(i, i)
-    end do
-    call sort_eig3(lam, V)
   end subroutine eigh3
 
   pure subroutine sort_eig3(lam, V)
@@ -802,7 +946,7 @@ contains
     real(RK), intent(in)     :: constraints(4, *), tol
     integer(IK), intent(in)  :: n_cs
     real(RK), intent(out)    :: ub
-    real(RK) :: U(4, 3), B(3, 3), evals(3), evecs(3, 3), q(4)
+    real(RK) :: U(4, 3), B(3, 3), evals(3), evecs(3, 3), q(4), face_max
     integer(IK) :: i, j, jj, kk
     logical :: ok
 
@@ -814,23 +958,30 @@ contains
     call try_q(V(:, 4), K, constraints, n_cs, tol, ub)
     if (ub >= lam(4) - tol) return
 
+    face_max = -huge(ub)
     do j = 1, n_cs
       call constraint_null_basis(constraints(:, j), tol, U, ok)
       if (.not. ok) cycle
       B = matmul(transpose(U), matmul(K, U))
       call eigh3(B, evals, evecs)
+      face_max = max(face_max, evals(3))
       do i = 1, 3
         q = matmul(U, evecs(:, i))
         call try_q(q, K, constraints, n_cs, tol, ub)
+        if (ub >= lam(4) - tol) return
       end do
     end do
+    ! edge_max ≤ face_max and vertex_max ≤ face_max by geometry
+    if (face_max > -huge(ub) * HALF .and. ub >= face_max - tol) return
 
     if (n_cs >= 2) then
       do j = 1, n_cs - 1
         do kk = j + 1, n_cs
           call edge_candidate(K, constraints(:, j), constraints(:, kk), tol, q)
-          if (dot_product(q, q) > HALF) &
+          if (dot_product(q, q) > HALF) then
             call try_q(q, K, constraints, n_cs, tol, ub)
+            if (ub >= lam(4) - tol) return
+          end if
         end do
       end do
     end if
@@ -841,8 +992,10 @@ contains
           do kk = jj + 1, n_cs
             call vertex_candidate(constraints(:, j), constraints(:, jj), &
                 &                  constraints(:, kk), tol, q)
-            if (dot_product(q, q) > HALF) &
+            if (dot_product(q, q) > HALF) then
               call try_q(q, K, constraints, n_cs, tol, ub)
+              if (ub >= lam(4) - tol) return
+            end if
           end do
         end do
       end do
