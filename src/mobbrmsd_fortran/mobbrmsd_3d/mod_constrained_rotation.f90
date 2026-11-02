@@ -1,4 +1,4 @@
-!| SO3 constrained rotation upper bound module.
+﻿!| SO3 constrained rotation upper bound module.
 !
 !  Provides the K-matrix construction, eigensolvers (4×4 Ferrari, 3×3 Cardano),
 !  and constrained maximisation routines for the SO3 branch-and-bound.
@@ -84,7 +84,7 @@ contains
     a14 = HALF * (A(1, 4) + A(4, 1)); a23 = HALF * (A(2, 3) + A(3, 2))
     a24 = HALF * (A(2, 4) + A(4, 2)); a34 = HALF * (A(3, 4) + A(4, 3))
 
-    ! Characteristic polynomial coefficients (tr=0 → no cubic term)
+    ! Characteristic polynomial coefficients (tr=0, no cubic term)
     e2 = a11 * a22 - a12**2 + a11 * a33 - a13**2 + a11 * a44 - a14**2 &
          + a22 * a33 - a23**2 + a22 * a44 - a24**2 + a33 * a44 - a34**2
     e3 = a11 * (a22 * a33 - a23**2) - a12 * (a12 * a33 - a13 * a23) + a13 * (a12 * a23 - a22 * a13) &
@@ -96,16 +96,16 @@ contains
          + a13 * (a12 * (a23 * a44 - a24 * a34) - a22 * (a13 * a44 - a14 * a34) + a24 * (a13 * a24 - a14 * a23)) &
          - a14 * (a12 * (a23 * a34 - a24 * a33) - a22 * (a13 * a34 - a14 * a33) + a23 * (a13 * a24 - a14 * a23))
 
-    ! Ferrari: char poly is λ^4 + p·λ^2 + q·λ + r = 0 (p=e2, q=−e3, r=e4)
+    ! Ferrari: char poly is lam^4 + p*lam^2 + q*lam + r = 0  (p=e2, q=-e3, r=e4)
     p = e2; q = -e3; r = e4
 
-    ! Resolvent cubic depressed form t^3 + P_c·t + Q_c = 0  (m = t + p/6)
+    ! Resolvent cubic depressed form: t^3 + P_c*t + Q_c = 0  (m = t + p/6)
     P_c = -(p**2 / 12.0_RK + r)
     Q_c = p * r / THREE - p**3 / 108.0_RK - q**2 / EIGHT
 
-    ! Solve cubic for one real root (trigonometric or cbrt fallback)
-    rho = MAX(ZERO, -P_c * ONETHIRD)
-    rho = SQRT(rho)
+    ! Solve resolvent cubic t^3 + P_c*t + Q_c = 0 for one real root.
+    ! Ferrari's resolvent always has three real roots; use cos_acos with clamped arg.
+    rho = SQRT(MAX(ZERO, -P_c * ONETHIRD))
     if (rho < JACOBI_EPS) then
       if (ABS(Q_c) < JACOBI_EPS) then
         t_val = ZERO
@@ -113,14 +113,13 @@ contains
         t_val = -SIGN(ABS(Q_c)**ONETHIRD, Q_c)
       end if
     else
-      f = -Q_c / (TWO * rho**3)   ! cos(3θ) = -Q_c/(2ρ³)
-      f = MAX(-ONE, MIN(ONE, f))
-      call cos_acos(f, t_val, phi, c_val)  ! t_val = cos(acos(f)/3); phi,c_val are scratch
+      f = MAX(-ONE, MIN(ONE, -Q_c / (TWO * rho**3)))
+      call cos_acos(f, t_val, phi, c_val)
       t_val = TWO * rho * t_val
     end if
     m_val = t_val + p / SIX
 
-    ! Ferrari factors: (λ²+β·λ+(m+c))(λ²−β·λ+(m−c))
+    ! Ferrari factors: (lam^2 + beta*lam + (m+c))(lam^2 - beta*lam + (m-c))
     f = TWO * m_val - p
     if (f < -JACOBI_EPS) then
       call eigh4_jacobi(A, lam, V); return
@@ -143,7 +142,7 @@ contains
     lam(4) = HALF * (beta + d2)
     call sort_lam4(lam)
 
-    ! Eigenvectors via adjugate of B = A − lam(k)·I
+    ! Eigenvectors via adjugate of B = A - lam(k)*I
     do k = 1, 4
       b11 = a11 - lam(k); b22 = a22 - lam(k); b33 = a33 - lam(k); b44 = a44 - lam(k)
       b12 = a12; b13 = a13; b14 = a14; b23 = a23; b24 = a24; b34 = a34
@@ -172,7 +171,7 @@ contains
         cycle
       end if
 
-      ! Degenerate (≥2-fold repeated eigenvalue): fall back entirely to Jacobi
+      ! Degenerate (2+ fold repeated eigenvalue): fall back entirely to Jacobi
       call eigh4_jacobi(A, lam, V); return
     end do
   end subroutine eigh4
@@ -313,15 +312,15 @@ contains
 
     W(14) = W(11) / (TWO * W(12)**3)
     W(14) = MAX(-ONE, MIN(ONE, W(14)))
-    ! cos_acos: W(13)=cos(φ/3) without ACOS; W(8),W(9) are scratch
+    ! cos_acos: W(13) = cos(acos(W(14))/3); W(8),W(9) are scratch
     call cos_acos(W(14), W(13), W(8), W(9))
-    W(14) = TWO * W(12)                        ! 2ρ
+    W(14) = TWO * W(12)                        ! 2*rho
 
-    ! Cardano: cos(φ/3-2kπ/3) via addition formula — no trig calls
-    ! sin(φ/3) = sqrt(1-cos²(φ/3)) since φ/3 ∈ [0,π/3] → sin ≥ 0
-    W(9) = W(14) * W(13)                       ! 2ρ·cos(φ/3)
-    W(10) = W(14) * SQRT(ONE - W(13)**2) * SQR3H  ! 2ρ·sin(φ/3)·√3/2
-    W(8) = W(7) * ONETHIRD                     ! shift I₁/3
+    ! Cardano roots via addition formula; no trig calls
+    ! sin(phi/3) = sqrt(1 - cos^2(phi/3))  [phi/3 in [0,pi/3] so sin >= 0]
+    W(9) = W(14) * W(13)                       ! 2*rho*cos(phi/3)
+    W(10) = W(14) * SQRT(ONE - W(13)**2) * SQR3H  ! 2*rho*sin(phi/3)*sqrt(3)/2
+    W(8) = W(7) * ONETHIRD                     ! shift = I_1/3
     lam(3) =  W(9) + W(8)
     lam(2) = -HALF * W(9) + W(10) + W(8)
     lam(1) = -HALF * W(9) - W(10) + W(8)
@@ -551,7 +550,7 @@ contains
         if (ub >= lam(4) - tol) return
       end do
     end do
-    ! edge_max ≤ face_max and vertex_max ≤ face_max by geometry
+    ! edge_max <= face_max and vertex_max <= face_max by geometry
     if (W(38) > -HUGE(ub) * HALF .and. ub >= W(38) - tol) return
 
     if (n_cs >= 2) then
@@ -652,7 +651,7 @@ contains
             + K(1, 4) * (W(1) * W(8) + W(4) * W(5)) + K(2, 3) * (W(2) * W(7) + W(3) * W(6)) &
             + K(2, 4) * (W(2) * W(8) + W(4) * W(6)) + K(3, 4) * (W(3) * W(8) + W(4) * W(7))
     W(11) = HALF * ATAN2(W(10), W(9))
-    W(9) = COS(W(11)); W(10) = SIN(W(11))   ! cache — W(9,10) no longer needed as B,C coefs
+    W(9) = COS(W(11)); W(10) = SIN(W(11))   ! cache; W(9,10) no longer hold B,C coefficients
     q(1) = W(9)*W(1) + W(10)*W(5)
     q(2) = W(9)*W(2) + W(10)*W(6)
     q(3) = W(9)*W(3) + W(10)*W(7)

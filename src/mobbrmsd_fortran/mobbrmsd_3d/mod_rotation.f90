@@ -9,14 +9,14 @@ module mod_rotation
   implicit none
   private
 
-  ! 笏笏 unconstrained rotation 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
+  ! --- unconstrained rotation ---
   public :: sdmin_worksize
   public :: estimate_rcmax
   public :: estimate_sdmin
   public :: rotation_worksize
   public :: estimate_rotation
 
-  ! 笏笏 constants (unconstrained rotation) 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
+  ! --- constants (unconstrained rotation) ---
   real(RK), parameter :: ZERO       = 0.0_RK
   real(RK), parameter :: QUARTER    = 0.25_RK
   real(RK), parameter :: HALF       = 0.5_RK
@@ -52,8 +52,8 @@ module mod_rotation
 
 contains
 
-! 笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊・!  Unconstrained rotation routines
-! 笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊絶武笊・
+! --- Unconstrained rotation routines ---
+
 !| Inquire function for memory size of estimate_sdmin.
   pure elemental function sdmin_worksize() result(res)
     integer(IK) :: res
@@ -158,7 +158,7 @@ contains
     rot(9) = w(v11) - w(v22) - w(v33) + w(v44)
   end subroutine estimate_rotation
 
-! 笏笏 private helpers (unconstrained) 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
+! --- private helpers ---
 
   pure subroutine find_lambda_max(g, cov, w)
     real(RK), intent(in)    :: g, cov(*)
@@ -248,191 +248,17 @@ contains
     end do
   end subroutine find_a_quartic_root
 
-  pure subroutine find_a_cubic_root(p, q, x, w1, w2, w3, w4)
-    real(RK), intent(in)    :: p, q
-    real(RK), intent(inout) :: x, w1, w2, w3, w4
-    if (ABS(p) < THRESHOLD) then
-      if (ABS(q) < THRESHOLD) then
-        x = ZERO
-      else
-        call invcbrt(q, x, w1)
-        x = -ONE / x
-      end if
-      return
-    elseif (ABS(q) < THRESHOLD) then
-      if (p < ZERO) then
-        x = SQRT(-p)
-      else
-        x = SQRT(p)
-      end if
-    elseif (p < ZERO) then
-      w1 = TWO * SQRT(p * (-ONETHIRD))
-      w2 = -ONETHIRD * p * w1
-      if (w2 < ABS(q)) then
-        if (q < ZERO) then
-          w2 = -w2 / q
-          call cosh_acosh(w2, x, w3, w4)
-          x = w1 * x
-        else
-          w2 = w2 / q
-          call cosh_acosh(w2, x, w3, w4)
-          x = -w1 * x
-        end if
-      else
-        w2 = -q / w2
-        call cos_acos(w2, x, w3, w4)
-        x = w1 * x
-      end if
-    else
-      w1 = TWO * SQRT(ONETHIRD * p)
-      w2 = THREE * q / (p * w1)
-      call sinh_asinh(w2, x, w3)
-      x = -w1 * x
-    end if
-  end subroutine find_a_cubic_root
+#include "find_cubic_root.f90"
 
-  pure subroutine find_null_vector(a00, a10, a11, a20, a21, a22, a30, a31, a32, a33, q0, q1, q2, q3, w)
-    real(RK), intent(inout) :: a00
-    real(RK), intent(inout) :: a10, a11
-    real(RK), intent(inout) :: a20, a21, a22
-    real(RK), intent(inout) :: a30, a31, a32, a33
-    real(RK), intent(inout) :: q0, q1, q2, q3, w(*)
-    integer(IK), parameter  :: d3 = 1
-    integer(IK), parameter  :: l1 = 1, l2 = 2, l3 = 3
-    if (ABS(a00) < THRESHOLD) then
-      a00 = ZERO
-      call det3(a11, a21, a31, a21, a22, a32, a31, a32, a33, w(d3)); q0 = w(d3); a00 = a00 + w(d3) * w(d3)
-      call det3(a10, a21, a31, a30, a32, a33, a20, a22, a32, w(d3)); q1 = w(d3); a00 = a00 + w(d3) * w(d3)
-      call det3(a10, a11, a31, a20, a21, a32, a30, a31, a33, w(d3)); q2 = w(d3); a00 = a00 + w(d3) * w(d3)
-      call det3(a10, a11, a21, a30, a31, a32, a20, a21, a22, w(d3)); q3 = w(d3); a00 = a00 + w(d3) * w(d3)
-      a00 = ONE / SQRT(a00)
-      q0 = q0 * a00;  q1 = q1 * a00;  q2 = q2 * a00;  q3 = q3 * a00
-      return
-    end if
-    a00 = ONE / a00
-    w(l1) = -a10 * a00
-    w(l2) = -a20 * a00
-    w(l3) = -a30 * a00
-    a11 = a11 + a10 * w(l1)
-    a21 = a21 + a20 * w(l1);  a22 = a22 + a20 * w(l2)
-    a31 = a31 + a30 * w(l1);  a32 = a32 + a30 * w(l2);  a33 = a33 + a30 * w(l3)
-    q1 = a22 * a33 - a32 * a32
-    q2 = a31 * a32 - a21 * a33
-    q3 = a21 * a32 - a31 * a22
-    a00 = ABS(q1) + ABS(q2) + ABS(q3)
-    if (a00 < DEGENERACY) then
-      q1 = ZERO
-      q2 = a11 * a33 - a31 * a31
-      q3 = a21 * a31 - a11 * a32
-      a00 = ABS(q2) + ABS(q3)
-      if (a00 < DEGENERACY) then
-        a00 = ABS(a11 * a22 - a21 * a21)
-        if (a00 < DEGENERACY) then
-          if (ABS(a11) > DEGENERACY) then
-            q0 = w(l1) * a21 - w(l2) * a11
-            q1 = a21;  q2 = -a11;  q3 = ZERO
-            a00 = ONE / SQRT(q0 * q0 + q1 * q1 + q2 * q2)
-            q0 = q0 * a00;  q1 = q1 * a00;  q2 = q2 * a00
-          elseif (ABS(a22) > DEGENERACY) then
-            q0 = w(l2) * a32 - w(l3) * a22
-            q2 = a32;  q3 = -a22
-            a00 = ONE / SQRT(q0 * q0 + q2 * q2 + q3 * q3)
-            q0 = q0 * a00;  q2 = q2 * a00;  q3 = q3 * a00
-          elseif (ABS(a33) > DEGENERACY) then
-            q0 = w(l1) * a33 - w(l3) * a31
-            q1 = a33;  q2 = ZERO;  q3 = -a31
-            a00 = ONE / SQRT(q0 * q0 + q1 * q1 + q3 * q3)
-            q0 = q0 * a00;  q1 = q1 * a00;  q3 = q3 * a00
-          else
-            q0 = ONE;  q2 = ZERO;  q3 = ZERO
-          end if
-        else
-          q2 = ZERO
-          q3 = ONE / SQRT(ONE + w(l3) * w(l3))
-          q0 = w(l3) * q3
-        end if
-      else
-        q0 = w(l2) * q2 + w(l3) * q3
-        a00 = ONE / SQRT(q0 * q0 + q2 * q2 + q3 * q3)
-        q0 = q0 * a00;  q2 = q2 * a00;  q3 = q3 * a00
-      end if
-    else
-      q0 = w(l1) * q1 + w(l2) * q2 + w(l3) * q3
-      a00 = ONE / SQRT(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3)
-      q0 = q0 * a00;  q1 = q1 * a00;  q2 = q2 * a00;  q3 = q3 * a00
-    end if
-  end subroutine find_null_vector
+#include "find_null_vector.f90"
 
-  pure subroutine det3(a11, a12, a13, a21, a22, a23, a31, a32, a33, w)
-    real(RK), intent(in)    :: a11, a12, a13
-    real(RK), intent(in)    :: a21, a22, a23
-    real(RK), intent(in)    :: a31, a32, a33
-    real(RK), intent(inout) :: w(*)
-    w(1) = ABS(a11);  w(2) = ABS(a21);  w(3) = ABS(a31)
-    if (w(1) > w(2)) then
-      if (w(1) > w(2)) then
-        if (w(1) < THRESHOLD) then;  w(1) = ZERO;  return;  end if
-        w(1) = ABS(a22);  w(2) = ABS(a32)
-        if (w(1) > w(2)) then
-          call det3p(a11, a12, a13, a21, a22, a23, a31, a32, a33, w(1));  return
-        else
-          call det3m(a11, a12, a13, a31, a32, a33, a21, a22, a23, w(1));  return
-        end if
-      end if
-    else
-      if (w(3) < w(2)) then
-        w(1) = ZERO
-        if (w(2) < THRESHOLD) then;  w(1) = ZERO;  return;  end if
-        w(1) = ABS(a12);  w(2) = ABS(a32)
-        if (w(1) > w(2)) then
-          call det3m(a21, a22, a23, a11, a12, a13, a31, a32, a33, w(1));  return
-        else
-          call det3p(a21, a22, a23, a31, a32, a33, a11, a12, a13, w(1));  return
-        end if
-      end if
-    end if
-    if (w(3) < THRESHOLD) then;  w(1) = ZERO;  return;  end if
-    w(1) = ABS(a12);  w(2) = ABS(a22)
-    if (w(1) < w(2)) then
-      call det3p(a31, a32, a33, a11, a12, a13, a21, a22, a23, w(1));  return
-    else
-      call det3m(a31, a32, a33, a21, a22, a23, a11, a12, a13, w(1));  return
-    end if
-  end subroutine det3
-
-  pure elemental subroutine det3p(a11, a12, a13, a21, a22, a23, a31, a32, a33, ret)
-    real(RK), intent(in)    :: a11, a12, a13, a21, a22, a23, a31, a32, a33
-    real(RK), intent(inout) :: ret
-    ret = ((a11 * a22 - a21 * a12) * (a11 * a33 - a31 * a13) &
-   &     - (a11 * a23 - a21 * a13) * (a11 * a32 - a31 * a12)) / a11
-  end subroutine det3p
-
-  pure elemental subroutine det3m(a11, a12, a13, a21, a22, a23, a31, a32, a33, ret)
-    real(RK), intent(in)    :: a11, a12, a13, a21, a22, a23, a31, a32, a33
-    real(RK), intent(inout) :: ret
-    ret = -((a11 * a22 - a21 * a12) * (a11 * a33 - a31 * a13) &
-   &      - (a11 * a23 - a21 * a13) * (a11 * a32 - a31 * a12)) / a11
-  end subroutine det3m
+#include "det3.f90"
 
 #include "cos_acos.f90"
 #include "cosh_acosh.f90"
 #include "sinh_asinh.f90"
 
-!| https://www.mdpi.com/1996-1073/14/4/1058
-  pure elemental subroutine invcbrt(x, res, c)
-    use mod_params, only: I4, R4
-    implicit none
-    real(RK), intent(in)    :: x
-    real(RK), intent(inout) :: res, c
-    real(R4)                :: y
-    y   = ABS(x)
-    res = SIGN(ONE, x) * TRANSFER(INT(z"548C2B4B", I4) - TRANSFER(y, 0_I4) / 3, y)
-    c   = res * res * res * x
-    res = res * (1.752319676_RK - c * (1.2509524245_RK - 0.5093818292_RK * c))
-    c   = ONE - res * res * res * x
-    res = res * (ONE + ONETHIRD * c)
-  end subroutine invcbrt
+#include "invcbrt.f90"
 
 end module mod_rotation
 
-!| Build the 4ﾃ・ Horn/Coutsias correlation matrix K from cross-covariance C(3,3).
