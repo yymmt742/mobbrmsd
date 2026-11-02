@@ -37,6 +37,7 @@ function( BUILD_LIB dims prec )
 
   if( dims STREQUAL "3d" )
     target_sources(${target} PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/mobbrmsd_3d/mod_constrained_rotation.f90
       ${CMAKE_CURRENT_SOURCE_DIR}/mod_bb_list_so3.f90
     )
   endif()

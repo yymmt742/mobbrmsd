@@ -1,7 +1,7 @@
 !> Quick correctness test for the refactored eigh4 (Ferrari) and eigh3 (Cardano).
 !  Uses mod_rotation module compiled separately.
 program test_eigsolvers
-  use mod_rotation, only: eigh4, eigh3
+  use mod_constrained_rotation, only: eigh4, eigh3
   use mod_kinds, only: RK, IK
   implicit none
 

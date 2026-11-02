@@ -3,7 +3,7 @@
 !  Interface: q(*) static params, W(*) real workspace (xcov + UB), S(*) integer state (best perm).
 module mod_bb_list_so3
   use mod_dimspec_functions, only: D, DD, compute_com
-  use mod_rotation, only: build_K, eigh4, constrained_upper
+  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper
   use mod_Hungarian, only: Hungarian
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   implicit none
