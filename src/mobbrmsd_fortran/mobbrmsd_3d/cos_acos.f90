@@ -1,3 +1,16 @@
+!| Compute \(\cos(\arccos(x)/3)\) for \(x \in [-1, 1]\).
+!
+!  Solves the Chebyshev identity \(4t^3 - 3t = x\) for \(t = \cos(\arccos(x)/3)\).
+!  The result satisfies \(t \in [1/2, 1]\).
+!
+!  Implementation: piecewise degree-4 polynomial initial guess over eight
+!  subintervals of \([-1, 1]\), followed by Newton refinement
+!  \(t \leftarrow t - (4t^3-3t-x)/(12t^2-3)\) until \(|\Delta t| < \text{THRESHOLD}\).
+!
+!  Boundary behaviour: if \(x < -1\) or \(x > 1\), the subroutine returns
+!  immediately without modifying \texttt{res}; the caller is responsible for clamping.
+!
+!  Requires \texttt{THRESHOLD}, \texttt{ONE}, \texttt{MAXITER} to be in module scope.
   pure elemental subroutine cos_acos(x, res, yy, df)
     real(RK), intent(in)    :: x
     real(RK), intent(inout) :: res, yy, df

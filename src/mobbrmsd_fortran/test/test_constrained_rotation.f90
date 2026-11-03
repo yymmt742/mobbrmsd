@@ -16,7 +16,11 @@ program test_constrained_rotation
   ! ── tuning ──────────────────────────────────────────────────────────────
   integer, parameter :: NREP   = 100000
   integer, parameter :: NTRIAL = 10000
-  real(RK), parameter :: TOL   = 1.0e-8_RK
+#ifdef USE_REAL32
+  real(RK), parameter :: TOL = 5.0e-2_RK
+#else
+  real(RK), parameter :: TOL = 1.0e-8_RK
+#endif
 
   ! ── local ────────────────────────────────────────────────────────────────
   integer  :: trial, i, j, fail4, fail3

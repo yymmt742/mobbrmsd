@@ -1,3 +1,20 @@
+!| Compute \(\cosh(\mathrm{arccosh}(1/x)/3)\) for \(x \in (0, 1]\).
+!
+!  Solves \(4t^3 - 3t = 1/x\) for \(t = \cosh(\mathrm{arccosh}(1/x)/3)\).
+!  Since \(1/x \ge 1\), the solution satisfies \(t \ge 1\).
+!
+!  This is the hyperbolic analogue of \texttt{cos\_acos}, used when the depressed
+!  cubic \(t^3 + pt + q = 0\) has \(p < 0\) but only one real root
+!  (i.e.\ \(|q| > 2\rho^3\) where \(\rho = \sqrt{-p/3}\)).
+!
+!  Implementation: piecewise degree-4 polynomial initial guess corrected by an
+!  \texttt{invcbrt}-based term, then up to 5 Newton steps
+!  \(t \leftarrow t - (4t^3-3t-1/x)/(12t^2-3)\).
+!
+!  Boundary behaviour: returns without modifying \texttt{res} when \(x \le 0\)
+!  or \(x > 1\).  The caller (find\_a\_cubic\_root) guarantees \(x \in (0,1]\).
+!
+!  Requires \texttt{ZERO}, \texttt{ONE}, \texttt{invcbrt} to be in module scope.
   pure elemental subroutine cosh_acosh(x, res, yy, df)
     real(RK), intent(in)    :: x
     real(RK), intent(inout) :: res, yy, df
