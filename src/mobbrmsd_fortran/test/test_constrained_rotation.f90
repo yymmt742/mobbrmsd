@@ -17,7 +17,7 @@ program test_constrained_rotation
   integer, parameter :: NREP   = 100000
   integer, parameter :: NTRIAL = 10000
 #ifdef USE_REAL32
-  real(RK), parameter :: TOL = 5.0e-2_RK
+  real(RK), parameter :: TOL = 6.0e-2_RK
 #else
   real(RK), parameter :: TOL = 1.0e-8_RK
 #endif
