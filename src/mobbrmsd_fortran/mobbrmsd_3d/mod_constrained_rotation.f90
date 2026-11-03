@@ -13,7 +13,6 @@ module mod_constrained_rotation
   public :: eigh3
   public :: subregion_upper
   public :: constrained_upper
-  public :: secular_roots_newton
   public :: feasible
 
   real(RK), parameter :: ZERO = 0.0_RK
@@ -155,7 +154,7 @@ contains
       call dot_product_4(col, col, nrm)
       if (nrm > JACOBI_EPS) then
         nrm = ONE / SQRT(nrm)
-        V(1,k) = col(1)*nrm; V(2,k) = col(2)*nrm; V(3,k) = col(3)*nrm; V(4,k) = col(4)*nrm
+        V(1, k) = col(1) * nrm; V(2, k) = col(2) * nrm; V(3, k) = col(3) * nrm; V(4, k) = col(4) * nrm
         cycle
       end if
 
@@ -167,7 +166,7 @@ contains
       call dot_product_4(col, col, nrm)
       if (nrm > JACOBI_EPS) then
         nrm = ONE / SQRT(nrm)
-        V(1,k) = col(1)*nrm; V(2,k) = col(2)*nrm; V(3,k) = col(3)*nrm; V(4,k) = col(4)*nrm
+        V(1, k) = col(1) * nrm; V(2, k) = col(2) * nrm; V(3, k) = col(3) * nrm; V(4, k) = col(4) * nrm
         cycle
       end if
 
@@ -321,7 +320,7 @@ contains
     W(9) = W(14) * W(13)                       ! 2*rho*cos(phi/3)
     W(10) = W(14) * SQRT(ONE - W(13)**2) * SQR3H  ! 2*rho*sin(phi/3)*sqrt(3)/2
     W(8) = W(7) * ONETHIRD                     ! shift = I_1/3
-    lam(3) =  W(9) + W(8)
+    lam(3) = W(9) + W(8)
     lam(2) = -HALF * W(9) + W(10) + W(8)
     lam(1) = -HALF * W(9) - W(10) + W(8)
 
@@ -398,94 +397,6 @@ contains
     end do
   end subroutine feasible
 
-!| Find roots of the secular equation Σ_i c̃_i²/(λ_i−σ)=0 using Newton's method.
-!
-!  One root is sought in each open interval (λ_k, λ_{k+1}) where the function
-!  changes sign.  Returns up to 3 roots in ascending order.
-!| Find secular roots using merged near-degenerate eigenvalues and safeguarded Newton.
-!
-!  Collapses eigenvalues within gap_tol into weighted poles, then applies
-!  Newton steps bracketed by bisection for each inter-pole interval.
-  pure subroutine secular_roots_newton(lam, c_tilde, tol, roots, n_roots)
-    real(RK), intent(in)     :: lam(4), c_tilde(4), tol
-    real(RK), intent(out)    :: roots(3)
-    integer(IK), intent(out) :: n_roots
-    real(RK) :: mu(4), weight(4), scale, gap_tol, lo, hi, x, trial
-    real(RK) :: dscale, f, df, step, width
-    integer(IK) :: i, n_unique, r, iter
-    integer(IK), parameter :: MAX_ITER = 100_IK
-
-    roots = ZERO
-    n_roots = 0_IK
-    scale = MAX(ONE, MAXVAL(ABS(lam)))
-    gap_tol = 64.0_RK * EPSILON(ONE) * scale
-
-    n_unique = 0_IK
-    do i = 1, 4
-      if (n_unique == 0_IK) then
-        n_unique = 1_IK
-        mu(n_unique) = lam(i)
-        weight(n_unique) = c_tilde(i)**2
-      else if (ABS(lam(i) - mu(n_unique)) <= gap_tol) then
-        weight(n_unique) = weight(n_unique) + c_tilde(i)**2
-      else
-        n_unique = n_unique + 1_IK
-        mu(n_unique) = lam(i)
-        weight(n_unique) = c_tilde(i)**2
-      end if
-    end do
-
-    do i = n_unique, 1, -1
-      if (weight(i) > TINY(ONE)) cycle
-      do r = i, n_unique - 1
-        mu(r) = mu(r + 1)
-        weight(r) = weight(r + 1)
-      end do
-      n_unique = n_unique - 1
-    end do
-    if (n_unique < 2_IK) return
-
-    do r = 1, n_unique - 1
-      lo = mu(r)
-      hi = mu(r + 1)
-      x = lo + HALF * (hi - lo)
-      do iter = 1, MAX_ITER
-        dscale = ZERO
-        do i = 1, n_unique
-          dscale = MAX(dscale, ABS(mu(i) - x))
-        end do
-        if (dscale <= ZERO) exit
-        f = ZERO
-        df = ZERO
-        do i = 1, n_unique
-          trial = dscale / (mu(i) - x)
-          f = f + weight(i) * trial
-          df = df + weight(i) * trial * trial
-        end do
-        if (f < ZERO) then
-          lo = x
-        else
-          hi = x
-        end if
-        width = hi - lo
-        if (width <= MAX(tol, 8.0_RK * EPSILON(ONE) * MAX(ONE, ABS(x)))) exit
-        if (df > ZERO) then
-          step = dscale * f / df
-          trial = x - step
-        else
-          trial = lo + HALF * width
-        end if
-        if (trial <= lo .or. trial >= hi .or. trial /= trial) &
-          trial = lo + HALF * width
-        if (trial == x) trial = lo + HALF * width
-        if (trial == x) exit
-        x = trial
-      end do
-      n_roots = n_roots + 1_IK
-      roots(n_roots) = lo + HALF * (hi - lo)
-    end do
-  end subroutine secular_roots_newton
-
 !| Upper bound on max_{q∈A} q^T K q subject to half-space constraints.
 !
 !  Checks (i) the unconstrained maximiser V(:,4), (ii) the restricted eigenproblem
@@ -505,7 +416,7 @@ contains
     !   W(34:37) = q(4)
     !   W(38)    = face_max
     !   W(39:70) = callee scratch (max 32 elements)
-    real(RK) :: W(70)
+    real(RK) :: W(70), tol2
     integer(IK) :: i, j, jj, kk, ii
     logical :: ok
 
@@ -517,9 +428,10 @@ contains
     call try_q(V(:, 4), K, constraints, n_cs, tol, ub, W(39))
     if (ub >= lam(4) - tol) return
 
+    tol2 = tol * tol
     W(38) = -HUGE(ub)
     do j = 1, n_cs
-      call constraint_null_basis(constraints(:, j), tol, W(1), ok)
+      call constraint_null_basis(constraints(:, j), tol2, W(1), ok)
       if (.not. ok) cycle
       ! Compute KU(4,3) into W(39:50): KU(ii,jj) = K(ii,:) . U(:,jj)
       do jj = 1, 3
@@ -556,7 +468,7 @@ contains
     if (n_cs >= 2) then
       do j = 1, n_cs - 1
         do kk = j + 1, n_cs
-          call edge_candidate(K, constraints(:, j), constraints(:, kk), tol, W(34), W(39))
+          call edge_candidate(K, constraints(:, j), constraints(:, kk), tol2, W(34), W(39))
           call dot_product_4(W(34), W(34), W(39))
           if (W(39) > HALF) then
             call try_q(W(34), K, constraints, n_cs, tol, ub, W(39))
@@ -571,7 +483,7 @@ contains
         do jj = j + 1, n_cs - 1
           do kk = jj + 1, n_cs
             call vertex_candidate(constraints(:, j), constraints(:, jj), &
-                &                  constraints(:, kk), tol, W(34), W(39))
+                &                  constraints(:, kk), tol2, W(34), W(39))
             call dot_product_4(W(34), W(34), W(39))
             if (W(39) > HALF) then
               call try_q(W(34), K, constraints, n_cs, tol, ub, W(39))
@@ -583,15 +495,15 @@ contains
     end if
   end subroutine constrained_upper
 
-  pure subroutine constraint_null_basis(c, tol, U, ok)
-    real(RK), intent(in)  :: c(4), tol
+  pure subroutine constraint_null_basis(c, tol2, U, ok)
+    real(RK), intent(in)  :: c(4), tol2
     real(RK), intent(out) :: U(4, 3)
     logical, intent(out)  :: ok
     real(RK) :: v(4), nrm, v2, sgn
     integer(IK) :: j
     call dot_product_4(c, c, nrm)
     U = ZERO
-    ok = nrm > tol * tol
+    ok = nrm > tol2
     if (.not. ok) return
     v = c / SQRT(nrm)
     sgn = ONE
@@ -625,19 +537,19 @@ contains
     end do
   end subroutine try_q
 
-  pure subroutine edge_candidate(K, ci, cj, tol, q, W)
-    real(RK), intent(in)    :: K(4, 4), ci(4), cj(4), tol
+  pure subroutine edge_candidate(K, ci, cj, tol2, q, W)
+    real(RK), intent(in)    :: K(4, 4), ci(4), cj(4), tol2
     real(RK), intent(out)   :: q(4)
     real(RK), intent(inout) :: W(*)
     ! W layout (32 elements):
     !   W(1:4)   = null vector 1 (u), W(5:8) = null vector 2 (v)  [ns(4,2) by seq assoc]
     !   W(9)     = B_coef, W(10) = C_coef, W(11) = t_star
-    !   W(12:32) = null2 workspace (21 elements)
+    !   W(9:29) = null2 workspace (21 elements)
     q = ZERO
-    call null2(ci, cj, W(1), tol, W(12))
-    ! null2 writes ns(4,2): ns(:,1)=W(1:4), ns(:,2)=W(5:8)
-    if (W(1)**2 + W(2)**2 + W(3)**2 + W(4)**2 < HALF) return
-    ! B_coef = HALF*(u^T K u - v^T K v)
+    call null2(ci, cj, W(1), tol2, W(9)) ! null2 writes ns(4,2): ns(:,1)=W(1:4), ns(:,2)=W(5:8)
+    call dot_product_4(W(1), W(1), W(9))
+    if (W(9) < HALF) return
+    ! B_coef = HALF * (u^T K u - v^T K v)
     W(9) = HALF * ( &
            K(1, 1) * W(1)**2 + K(2, 2) * W(2)**2 + K(3, 3) * W(3)**2 + K(4, 4) * W(4)**2 &
            + 2 * (K(1, 2) * W(1) * W(2) + K(1, 3) * W(1) * W(3) + K(1, 4) * W(1) * W(4) &
@@ -652,14 +564,14 @@ contains
             + K(2, 4) * (W(2) * W(8) + W(4) * W(6)) + K(3, 4) * (W(3) * W(8) + W(4) * W(7))
     W(11) = HALF * ATAN2(W(10), W(9))
     W(9) = COS(W(11)); W(10) = SIN(W(11))   ! cache; W(9,10) no longer hold B,C coefficients
-    q(1) = W(9)*W(1) + W(10)*W(5)
-    q(2) = W(9)*W(2) + W(10)*W(6)
-    q(3) = W(9)*W(3) + W(10)*W(7)
-    q(4) = W(9)*W(4) + W(10)*W(8)
+    q(1) = W(9) * W(1) + W(10) * W(5)
+    q(2) = W(9) * W(2) + W(10) * W(6)
+    q(3) = W(9) * W(3) + W(10) * W(7)
+    q(4) = W(9) * W(4) + W(10) * W(8)
   end subroutine edge_candidate
 
-  pure subroutine vertex_candidate(ci, cj, ck, tol, q, W)
-    real(RK), intent(in)    :: ci(4), cj(4), ck(4), tol
+  pure subroutine vertex_candidate(ci, cj, ck, tol2, q, W)
+    real(RK), intent(in)    :: ci(4), cj(4), ck(4), tol2
     real(RK), intent(out)   :: q(4)
     real(RK), intent(inout) :: W(*)
     ! W layout (22 elements):
@@ -667,16 +579,17 @@ contains
     !   W(5)    = nrm
     !   W(6:22) = null3 workspace (17 elements)
     q = ZERO
-    call null3(ci, cj, ck, W(1), tol, W(6))
-    W(5) = W(1)**2 + W(2)**2 + W(3)**2 + W(4)**2
-    W(5) = SQRT(W(5))
-    if (W(5) > tol) then
-      q(1) = W(1) / W(5); q(2) = W(2) / W(5); q(3) = W(3) / W(5); q(4) = W(4) / W(5)
+    call null3(ci, cj, ck, W(1), tol2, W(6))
+    call dot_product_4(W(1), W(1), W(5))
+    ! W(5) = W(1)**2 + W(2)**2 + W(3)**2 + W(4)**2
+    if (W(5) > tol2) then
+      W(5) = ONE / SQRT(W(5))
+      q(1) = W(1) * W(5); q(2) = W(2) * W(5); q(3) = W(3) * W(5); q(4) = W(4) * W(5)
     end if
   end subroutine vertex_candidate
 
-  pure subroutine null2(ci, cj, ns, tol, W)
-    real(RK), intent(in)    :: ci(4), cj(4), tol
+  pure subroutine null2(ci, cj, ns, tol2, W)
+    real(RK), intent(in)    :: ci(4), cj(4), tol2
     real(RK), intent(out)   :: ns(4, 2)
     ! ns(:,1) and ns(:,2) are the two null vectors (contiguous columns)
     real(RK), intent(inout) :: W(*)
@@ -685,45 +598,57 @@ contains
     !   W(17:20) = work(4)
     !   W(21)    = nrm (scalar, reused)
     integer(IK) :: i, k, n_onb, n_null
+
     ns = ZERO; n_onb = 0; n_null = 0
-    W(21) = ci(1)**2 + ci(2)**2 + ci(3)**2 + ci(4)**2
-    W(21) = SQRT(W(21))
-    if (W(21) < tol) return
+
+    call dot_product_4(ci, ci, W(21))
+    if (W(21) < tol2) return
+
     n_onb = 1
-    W(1) = ci(1) / W(21); W(2) = ci(2) / W(21); W(3) = ci(3) / W(21); W(4) = ci(4) / W(21)
-    W(17) = cj(1); W(18) = cj(2); W(19) = cj(3); W(20) = cj(4)
+
+    W(21) = ONE / SQRT(W(21))
+    call assign_4(ci, W(1))    ! W(1:4) = ci
+    call vscale_4(W(21), W(1)) ! W(1:4) = ci / |ci|
+
+    call assign_4(cj, W(17)) ! W(17:20) = cj
     do k = 1, n_onb
-      W(21) = W(17) * W(4 * k - 3) + W(18) * W(4 * k - 2) + W(19) * W(4 * k - 1) + W(20) * W(4 * k)
+      call dot_product_4(W(17), W(4 * k - 3), W(21))
       W(17) = W(17) - W(21) * W(4 * k - 3); W(18) = W(18) - W(21) * W(4 * k - 2)
       W(19) = W(19) - W(21) * W(4 * k - 1); W(20) = W(20) - W(21) * W(4 * k)
     end do
-    W(21) = W(17)**2 + W(18)**2 + W(19)**2 + W(20)**2
-    W(21) = SQRT(W(21))
-    if (W(21) < tol) return
+
+    call dot_product_4(W(17), W(17), W(21))
+    if (W(21) < tol2) return
+
     n_onb = 2
-    W(5) = W(17) / W(21); W(6) = W(18) / W(21); W(7) = W(19) / W(21); W(8) = W(20) / W(21)
+
+    W(21) = ONE / SQRT(W(21))
+    W(5) = W(17) * W(21); W(6) = W(18) * W(21); W(7) = W(19) * W(21); W(8) = W(20) * W(21)
     do i = 1, 4
       if (n_null == 2) exit
       W(17) = ZERO; W(18) = ZERO; W(19) = ZERO; W(20) = ZERO; W(16 + i) = ONE
+
       do k = 1, n_onb
-        W(21) = W(17) * W(4 * k - 3) + W(18) * W(4 * k - 2) + W(19) * W(4 * k - 1) + W(20) * W(4 * k)
+        call dot_product_4(W(17), W(4 * k - 3), W(21))
         W(17) = W(17) - W(21) * W(4 * k - 3); W(18) = W(18) - W(21) * W(4 * k - 2)
         W(19) = W(19) - W(21) * W(4 * k - 1); W(20) = W(20) - W(21) * W(4 * k)
       end do
-      W(21) = W(17)**2 + W(18)**2 + W(19)**2 + W(20)**2
-      W(21) = SQRT(W(21))
-      if (W(21) < tol) cycle
-      W(17) = W(17) / W(21); W(18) = W(18) / W(21); W(19) = W(19) / W(21); W(20) = W(20) / W(21)
+
+      call dot_product_4(W(17), W(17), W(21))
+      if (W(21) < tol2) cycle
+      W(21) = ONE / SQRT(W(21))
+      call vscale_4(W(21), W(17))
+
       n_onb = n_onb + 1
-      W(4 * n_onb - 3) = W(17); W(4 * n_onb - 2) = W(18); W(4 * n_onb - 1) = W(19); W(4 * n_onb) = W(20)
+      call assign_4(W(17), W(4 * n_onb - 3))
       n_null = n_null + 1
-      ns(1, n_null) = W(17); ns(2, n_null) = W(18); ns(3, n_null) = W(19); ns(4, n_null) = W(20)
+      call assign_4(W(17), ns(1, n_null))
     end do
     if (n_null < 2) ns = ZERO
   end subroutine null2
 
-  pure subroutine null3(ci, cj, ck, ns, tol, W)
-    real(RK), intent(in)    :: ci(4), cj(4), ck(4), tol
+  pure subroutine null3(ci, cj, ck, ns, tol2, W)
+    real(RK), intent(in)    :: ci(4), cj(4), ck(4), tol2
     real(RK), intent(out)   :: ns(4, 1)
     ! ns(:,1) is the null vector (contiguous column)
     real(RK), intent(inout) :: W(*)
@@ -743,8 +668,8 @@ contains
         W(4 * k - 1) = W(4 * k - 1) - W(17) * W(4 * i - 1); W(4 * k) = W(4 * k) - W(17) * W(4 * i)
       end do
       W(17) = W(4 * k - 3)**2 + W(4 * k - 2)**2 + W(4 * k - 1)**2 + W(4 * k)**2
+      if (W(17) < tol2) return
       W(17) = SQRT(W(17))
-      if (W(17) < tol) return
       W(4 * k - 3) = W(4 * k - 3) / W(17); W(4 * k - 2) = W(4 * k - 2) / W(17)
       W(4 * k - 1) = W(4 * k - 1) / W(17); W(4 * k) = W(4 * k) / W(17)
     end do
@@ -756,10 +681,11 @@ contains
         W(15) = W(15) - W(17) * W(4 * k - 1); W(16) = W(16) - W(17) * W(4 * k)
       end do
       W(17) = W(13)**2 + W(14)**2 + W(15)**2 + W(16)**2
-      W(17) = SQRT(W(17))
-      if (W(17) > tol) then
-        ns(1, 1) = W(13) / W(17); ns(2, 1) = W(14) / W(17)
-        ns(3, 1) = W(15) / W(17); ns(4, 1) = W(16) / W(17)
+      if (W(17) > tol2) then
+        W(17) = ONE / SQRT(W(17))
+        call vscale_4(W(17), ns(1, 1))
+        ns(1, 1) = W(13) * W(17); ns(2, 1) = W(14) * W(17)
+        ns(3, 1) = W(15) * W(17); ns(4, 1) = W(16) * W(17)
         return
       end if
     end do
@@ -780,6 +706,27 @@ contains
     call constrained_upper(K, lam, V, A, n_cs, tol, ret)
   end subroutine subregion_upper
 
+!| Compute B = A
+  pure subroutine assign_4(A, B)
+    real(RK), intent(in)    :: A(4)
+    real(RK), intent(inout) :: B(4)
+    B(1) = A(1)
+    B(2) = A(2)
+    B(3) = A(3)
+    B(4) = A(4)
+  end subroutine assign_4
+
+!| Compute A = c * A
+  pure subroutine vscale_4(c, A)
+    real(RK), intent(in)    :: c
+    real(RK), intent(inout) :: A(4)
+    A(1) = A(1) * c
+    A(2) = A(2) * c
+    A(3) = A(3) * c
+    A(4) = A(4) * c
+  end subroutine vscale_4
+
+!| Compute ret = DOT_PRODUCT(A, B)
   pure subroutine dot_product_4(A, B, ret)
     real(RK), intent(in)    :: A(4), B(4)
     real(RK), intent(inout) :: ret

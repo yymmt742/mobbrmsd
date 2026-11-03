@@ -17,38 +17,34 @@ module mod_rotation
   public :: estimate_rotation
 
   ! --- constants (unconstrained rotation) ---
-  real(RK), parameter :: ZERO       = 0.0_RK
-  real(RK), parameter :: QUARTER    = 0.25_RK
-  real(RK), parameter :: HALF       = 0.5_RK
-  real(RK), parameter :: ONE        = 1.0_RK
-  real(RK), parameter :: TWO        = 2.0_RK
-  real(RK), parameter :: THREE      = 3.0_RK
-  real(RK), parameter :: FOUR       = 4.0_RK
-  real(RK), parameter :: SIX        = 6.0_RK
-  real(RK), parameter :: EIGHT      = 8.0_RK
-  real(RK), parameter :: SIXTEEN    = 16.0_RK
-  real(RK), parameter :: ONETHIRD   = 1.0_RK / 3.0_RK
-  real(RK), parameter :: ONESIX     = 1.0_RK / 6.0_RK
+  real(RK), parameter :: ZERO = 0.0_RK
+  real(RK), parameter :: QUARTER = 0.25_RK
+  real(RK), parameter :: HALF = 0.5_RK
+  real(RK), parameter :: ONE = 1.0_RK
+  real(RK), parameter :: TWO = 2.0_RK
+  real(RK), parameter :: THREE = 3.0_RK
+  real(RK), parameter :: FOUR = 4.0_RK
+  real(RK), parameter :: SIX = 6.0_RK
+  real(RK), parameter :: EIGHT = 8.0_RK
+  real(RK), parameter :: SIXTEEN = 16.0_RK
+  real(RK), parameter :: ONETHIRD = 1.0_RK / 3.0_RK
+  real(RK), parameter :: ONESIX = 1.0_RK / 6.0_RK
   real(RK), parameter :: ONEQUARTER = 0.25_RK
-  real(RK), parameter :: ONEEIGHT   = 0.125_RK
-  real(RK), parameter :: EIGHTNINE  = 8.0_RK / 9.0_RK
-  real(RK), parameter :: TWOTHIRD   = 2.0_RK / 3.0_RK
-  real(RK), parameter :: FOURTHIRD  = 4.0_RK / 3.0_RK
-  real(RK), parameter :: SQRT2      = SQRT(2.0_RK)
-  real(RK), parameter :: SQRT3      = SQRT(3.0_RK)
-  real(RK), parameter :: HALFSQRT3  = HALF * SQRT3
-  real(RK), parameter :: PI         = acos(-ONE)
+  real(RK), parameter :: ONEEIGHT = 0.125_RK
+  real(RK), parameter :: EIGHTNINE = 8.0_RK / 9.0_RK
+  real(RK), parameter :: TWOTHIRD = 2.0_RK / 3.0_RK
+  real(RK), parameter :: FOURTHIRD = 4.0_RK / 3.0_RK
+  real(RK), parameter :: SQRT2 = SQRT(2.0_RK)
+  real(RK), parameter :: SQRT3 = SQRT(3.0_RK)
+  real(RK), parameter :: HALFSQRT3 = HALF * SQRT3
+  real(RK), parameter :: PI = ACOS(-ONE)
 #ifdef USE_REAL32
-  real(RK), parameter :: THRESHOLD  = 1.0E-6_RK
+  real(RK), parameter :: THRESHOLD = 1.0E-6_RK
   real(RK), parameter :: DEGENERACY = 1.0E-3_RK
-  real(RK), parameter :: JACOBI_EPS = 1.0E-7_RK
 #else
-  real(RK), parameter :: THRESHOLD  = 1.0E-12_RK
+  real(RK), parameter :: THRESHOLD = 1.0E-12_RK
   real(RK), parameter :: DEGENERACY = 1.0E-6_RK
-  real(RK), parameter :: JACOBI_EPS = 1.0E-15_RK
 #endif
-  integer(IK), parameter :: MAXITER   = 10_IK
-  integer(IK), parameter :: MAX_SWEEP = 50_IK
 
 contains
 
@@ -95,8 +91,8 @@ contains
     integer(IK), parameter  :: v11 = 5, v21 = 6, v31 = 7, v41 = 8
     integer(IK), parameter  :: v22 = 9, v32 = 10, v42 = 11, v33 = 12, v43 = 13, v44 = 14
     if (g < THRESHOLD) then
-      rot(1) = ONE;  rot(2) = ZERO; rot(3) = ZERO
-      rot(4) = ZERO; rot(5) = ONE;  rot(6) = ZERO
+      rot(1) = ONE; rot(2) = ZERO; rot(3) = ZERO
+      rot(4) = ZERO; rot(5) = ONE; rot(6) = ZERO
       rot(7) = ZERO; rot(8) = ZERO; rot(9) = ONE
       return
     end if
@@ -110,8 +106,8 @@ contains
     w(a22) = w(m2d) - w(m01)
     w(a33) = w(p2d) - w(p01)
     w(a10) = cov(8) - cov(6)
-    w(a20) = cov(3) - cov(7);  w(a21) = cov(2) + cov(4)
-    w(a30) = cov(4) - cov(2);  w(a31) = cov(7) + cov(3);  w(a32) = cov(6) + cov(8)
+    w(a20) = cov(3) - cov(7); w(a21) = cov(2) + cov(4)
+    w(a30) = cov(4) - cov(2); w(a31) = cov(7) + cov(3); w(a32) = cov(6) + cov(8)
     w(abs00) = ABS(w(a00))
     w(abs22) = ABS(w(a22))
     if (w(abs00) > w(abs22)) then
@@ -168,7 +164,7 @@ contains
     integer(IK), parameter  :: p = 3, r = 2, q = 1, rr = 5
     integer(IK), parameter  :: w1 = 5, w2 = 6, w3 = 7, w4 = 8, w5 = 9
     if (g < THRESHOLD) then
-      w(x) = ZERO;  return
+      w(x) = ZERO; return
     end if
     call det3(cov(1), cov(2), cov(3), cov(4), cov(5), cov(6), cov(7), cov(8), cov(9), w(q))
     w(d11) = cov(1) * cov(1) + cov(2) * cov(2) + cov(3) * cov(3)
@@ -180,7 +176,7 @@ contains
     w(p) = w(d22) + w(d33)
     w(r) = w(d11) + w(p)
     if (w(r) < THRESHOLD) then
-      w(x) = ZERO;  return
+      w(x) = ZERO; return
     end if
     w(p) = w(p) * w(d11)
     w(d22) = w(d22) * w(d33)
@@ -209,14 +205,14 @@ contains
   pure elemental subroutine find_a_quartic_root(a, b, x, w1, w2, w3, w4, w5)
     real(RK), intent(in)    :: a, b
     real(RK), intent(inout) :: x, w1, w2, w3, w4, w5
-    real(RK), parameter     :: ONESQRT3     = ONE / SQRT3
-    real(RK), parameter     :: ONESIX_LCL   = ONE / SIX
+    real(RK), parameter     :: ONESQRT3 = ONE / SQRT3
+    real(RK), parameter     :: ONESIX_LCL = ONE / SIX
     real(RK), parameter     :: QUARTERSQRT3 = QUARTER * SQRT3
     real(RK), parameter     :: TWOTHIRD_LCL = TWO / THREE
     real(RK), parameter     :: CONST = -5.0_RK * SQRT3 / 36.0_RK + ONESQRT3
     integer(IK)             :: i
     if (ABS(a) < THRESHOLD) then
-      x = SQRT(ONE + SQRT(MAX(ONE - b, ZERO)));  return
+      x = SQRT(ONE + SQRT(MAX(ONE - b, ZERO))); return
     end if
     call find_a_cubic_root(-ONE, QUARTER * a, x, w1, w2, w3, w4)
     w5 = x * x
