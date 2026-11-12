@@ -3,9 +3,19 @@
 !  Interface: q(*) static params, W(*) real workspace (xcov + UB), S(*) integer state (best perm).
 module mod_bb_list_so3
   use mod_dimspec_functions, only: D, DD, compute_com
-  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper
+  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper, &
+                                      constrained_upper_flat, constrained_upper_rad, &
+                                      constrained_upper_rad_full
   use mod_Hungarian, only: Hungarian
+  use mod_so3_axis, only: so3_axis, sb_init, sb_axis, sb_update, sb_split_pair, &
+                          rad_init, rad_decode, rad_midpoint_r, rad_update
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
+  use mod_bb_block, only: bb_block, bb_block_init, bb_block_destroy
+  use mod_bb_list, only: vanilla_bb_list => bb_list, &
+                          vanilla_bb_list_init => bb_list_init, &
+                          vanilla_bb_list_destroy => bb_list_destroy, &
+                          bb_list_memsize, bb_list_setup, bb_list_run, &
+                          bb_list_INDEX_TO_UPPERBOUND
   implicit none
   private
 
@@ -39,11 +49,52 @@ module mod_bb_list_so3
   integer(IK), parameter :: bb_list_so3_INDEX_UPPERBOUND = W_UPPERBOUND
 
   ! SO3 DFS parameters
-  integer(IK), parameter :: D_CONV_E = 9_IK
-  integer(IK), parameter :: MAX_NCS_E = D_CONV_E + 2_IK
-  integer(IK), parameter :: STK_SIZE_E = D_CONV_E + 3_IK
+  ! D_CONV_E: depth-based fallback leaf threshold (matches bac201e semantics for the 4-cycle DFS).
+  ! 4-cycle: phases 0-2 add a halfplane constraint each, phase 3 is a radial split (no new constraint).
+  ! D_CONV_E=20 → ~17 halfplane constraints at leaf ≈ bac201e's 10 constraints with adaptive splitting.
+  integer(IK), parameter :: D_CONV_E = 20_IK
+  integer(IK), parameter :: MAX_NCS_E = 60_IK
+  integer(IK), parameter :: STK_SIZE_E = 80_IK
   real(RK), parameter :: SO3_TOL = 1.0E-8_RK
+  ! Convergence: leaf when CU(K_perm, CS) ≥ LAP_UB - CU_CONV_TOL (gap ≈ 0 → perm is CS-optimal)
+  real(RK), parameter :: CU_CONV_TOL = 1.0E-6_RK
   integer(IK), parameter :: MAX_NMOL = 20_IK
+
+  !| Debug: when > 0, DFS exits early after this many nodes (for distribution studies).
+  integer(IK) :: so3_debug_max_nodes  = 0_IK
+  !| Debug: node count after last DFS run (read by caller for distribution studies).
+  integer(IK) :: so3_debug_last_nodes = 0_IK
+  !| Debug: when > 0, write per-node trace to stderr (unit 0) for DFS visualization.
+  !  Format: N,{id},{depth},{ncs},{c0..cncs-1 each w x y z},{LB},{UB},{status},{qrep 4 values}
+  !  status: P=pruned(CU), R=pruned(radial), L=leaf, E=expanded
+  integer(IK) :: so3_debug_trace = 0_IK
+  !| Depth histogram: so3_debug_depth_hist(d) = total nodes visited at depth d across all runs.
+  !  Reset by the caller before a run series. Size = DEPTH_HIST_SZ.
+  integer(IK), parameter :: DEPTH_HIST_SZ = 128_IK
+  integer(IK) :: so3_debug_depth_hist(0:DEPTH_HIST_SZ - 1) = 0_IK
+  !| Forced leaf counter: incremented when a leaf is created solely by D_CONV_E (not gap/delta).
+  !  Reset at the start of each dfs_so3 call.
+  integer(IK) :: so3_debug_forced_leaves = 0_IK
+  !| Tight B&B prune counter: nodes pruned by tight bound (max_σ cu(K_σ,CS) < val_best).
+  !  Reset at the start of each dfs_so3 call.
+  integer(IK) :: so3_debug_tight_prunes = 0_IK
+  !| Leaf q_star trace: records the DFS leaf's cost-optimal quaternion for each leaf.
+  integer(IK), parameter :: MAX_LEAF_TRACE = 5000_IK
+  integer(IK) :: so3_debug_leaf_count = 0_IK
+  real(RK)    :: so3_debug_leaf_q(4, MAX_LEAF_TRACE) = RZERO
+  integer(IK) :: so3_debug_leaf_forced(MAX_LEAF_TRACE) = 0_IK
+  !| Streaming grid-point classifier: load query points before a DFS run; each leaf checks them.
+  !  After the run, so3_debug_grid_result(i) = 0 (natural) or 1 (forced).
+  !  -1 means q_pt is outside every leaf CS (can happen for points outside the DFS hemisphere).
+  integer(IK), parameter :: MAX_GRID_PTS = 4096_IK
+  integer(IK) :: so3_debug_grid_ngrid = 0_IK
+  real(RK)    :: so3_debug_grid_pts(4, MAX_GRID_PTS) = RZERO
+  integer(IK) :: so3_debug_grid_result(MAX_GRID_PTS) = -1_IK
+  public :: so3_debug_max_nodes, so3_debug_last_nodes, so3_debug_trace
+  public :: so3_debug_depth_hist, DEPTH_HIST_SZ
+  public :: so3_debug_forced_leaves, so3_debug_tight_prunes
+  public :: MAX_LEAF_TRACE, so3_debug_leaf_count, so3_debug_leaf_q, so3_debug_leaf_forced
+  public :: MAX_GRID_PTS, so3_debug_grid_ngrid, so3_debug_grid_pts, so3_debug_grid_result
 
 !| Molecule-type specification.  sym(napm, nsym-1) lists atom permutations for sym ops 2..nsym.
   type bb_list_so3_mol_spec
@@ -234,15 +285,41 @@ contains
     integer(IK), intent(inout) :: S(*)
     real(RK), intent(in)       :: X(*), Y(*)
     integer(IK) :: k
-    W(W_UPPERBOUND) = RZERO
     S(1:q(QI_TNMOL)) = 0_IK
     do k = 1, q(QI_NKIND)
       call xcov_setup_kind(q, k, W, X(xy_kind_off(q, k)), Y(xy_kind_off(q, k)))
     end do
+    ! Initialise W(W_UPPERBOUND) with vanilla bb_list greedy solution (maxeval=0)
+    if (D == 3 .and. q(QI_NKIND) == 1) then
+      block
+        type(vanilla_bb_list) :: bblst
+        type(bb_block)        :: blk
+        real(RK), allocatable :: bb_W(:)
+        integer(IK) :: napm_k, nmol_k, nsym_k, sym_b
+        napm_k = kind_napm(q, 1); nmol_k = kind_nmol(q, 1); nsym_k = kind_nsym(q, 1)
+        if (nsym_k > 1) then
+          sym_b = kind_sym_base(q, 1)
+          call bb_block_init(blk, napm_k, nmol_k, &
+            sym=RESHAPE(q(sym_b:sym_b + napm_k*(nsym_k - 1) - 1), [napm_k, nsym_k - 1]))
+        else
+          call bb_block_init(blk, napm_k, nmol_k)
+        end if
+        call vanilla_bb_list_init(bblst, 1, [blk])
+        allocate(bb_W(bb_list_memsize(bblst%q)))
+        call bb_list_setup(bblst%q, bblst%s, X, Y, bb_W)
+        call bb_list_run(bblst%q, bblst%s, bb_W, maxeval=0_IK)
+        W(W_UPPERBOUND) = bb_W(bb_list_INDEX_TO_UPPERBOUND)
+        call bb_block_destroy(blk)
+        call vanilla_bb_list_destroy(bblst)
+        deallocate(bb_W)
+      end block
+    else
+      W(W_UPPERBOUND) = RZERO
+    end if
   end subroutine bb_list_so3_setup
 
 !| Run SO3 DFS (single-kind, D=3 only).
-  pure subroutine bb_list_so3_run(q, W, S)
+  subroutine bb_list_so3_run(q, W, S)
     integer(IK), intent(in)    :: q(*)
     real(RK), intent(inout)    :: W(*)
     integer(IK), intent(inout) :: S(*)
@@ -390,20 +467,35 @@ contains
 
 !| Ported from bb_list_run_exact_so3bb_for_sigma with l=0 (no fixed prefix), single kind.
 !  All remaining molecules start unassigned; S(1:nmol) = best perm sigma on return.
-  pure subroutine dfs_so3(q, W, S)
+  subroutine dfs_so3(q, W, S)
     integer(IK), intent(in)    :: q(*)
     real(RK), intent(inout)    :: W(*)
     integer(IK), intent(inout) :: S(*)
 
     real(RK)    :: stk_CS(4, MAX_NCS_E, STK_SIZE_E)
     integer(IK) :: stk_ncs(STK_SIZE_E), stk_depth(STK_SIZE_E), stk_oct(3, STK_SIZE_E)
+    integer(IK) :: stk_sb(4, 3, STK_SIZE_E)
+    integer(IK) :: stk_rad(2, STK_SIZE_E)
+    integer(IK) :: stk_pid(STK_SIZE_E)   ! parent node ID for trace
+    integer(IK) :: cur_pid                ! parent ID of current node
     integer(IK) :: sp, d_cur, ncs_cur, oct_cur(3), oct_child(3)
+    integer(IK) :: sb_cur(4, 3), sb_child(4, 3)
+    integer(IK) :: rad_cur(2)
+    integer(IK) :: pair_cur
+    real(RK)    :: r1_cur, r2_cur, r_mid_cur, r_star
+    logical      :: is_leaf, gap_leaf
     real(RK)    :: CS_cur(4, MAX_NCS_E), axis(4)
     integer(IK) :: nmol, nmol_rem, ia, ib
+    integer(IK) :: n_nodes, max_ncs_seen
     integer(IK) :: rem_mols(MAX_NMOL), rem_pos(MAX_NMOL)
     integer(IK) :: perm_full(MAX_NMOL), perm_rem(MAX_NMOL)
     real(RK)    :: G_rem_val, xL_rem, delta_lb_dummy
     real(RK)    :: Fa_rem(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: q_star(4), Cmat_star(9)
+    real(RK)    :: q_rep(4), q_rep_nrm  ! representative quaternion for trace output
+    integer(IK) :: perm_star(MAX_NMOL), perm_delta(MAX_NMOL)
+    real(RK)    :: Fa_delta_rem(MAX_NMOL, MAX_NMOL)
+    logical      :: have_delta
 
     nmol = kind_nmol(q, 1)
     if (nmol < 1 .or. nmol > MAX_NMOL) return
@@ -422,20 +514,50 @@ contains
       call cmat_add_perm(q, 1, W, nmol, perm_tmp, G_rem_val, Cmat_tmp)
     end block
 
-    ! DFS root: CS = {(1,0,0,0)}, depth = 0
+    n_nodes = 0; max_ncs_seen = 0
+    so3_debug_forced_leaves = 0_IK
+    so3_debug_tight_prunes = 0_IK
+    so3_debug_leaf_count = 0_IK
+    ! DFS root: CS = {(1,0,0,0)}, depth = 0, radial interval [0,1]
     sp = 1
     stk_ncs(sp) = 1
     stk_CS(:, 1, sp) = RZERO
     stk_CS(1, 1, sp) = RONE
     stk_depth(sp) = 0
     stk_oct(:, sp) = 0
+    call sb_init(stk_sb(:, :, sp))
+    call rad_init(stk_rad(:, sp))
+    stk_pid(sp) = 0_IK  ! root has no parent
 
     do while (sp > 0)
+      if (so3_debug_max_nodes > 0_IK .and. n_nodes >= so3_debug_max_nodes) exit
       d_cur = stk_depth(sp)
       ncs_cur = stk_ncs(sp)
       CS_cur(:, 1:ncs_cur) = stk_CS(:, 1:ncs_cur, sp)
       oct_cur = stk_oct(:, sp)
+      sb_cur  = stk_sb(:, :, sp)
+      rad_cur = stk_rad(:, sp)
+      cur_pid = stk_pid(sp)
+      call rad_decode(rad_cur, r1_cur, r2_cur)
       sp = sp - 1
+      n_nodes = n_nodes + 1
+      if (ncs_cur > max_ncs_seen) max_ncs_seen = ncs_cur
+      if (d_cur < DEPTH_HIST_SZ) so3_debug_depth_hist(d_cur) = so3_debug_depth_hist(d_cur) + 1_IK
+      if (so3_debug_trace > 0_IK .and. MOD(n_nodes, 1000_IK) == 0_IK) &
+        write(*, '(A,I0,A,I0,A,I0,A,F12.8)') &
+          "  [dfs] n=", n_nodes, " ncs=", ncs_cur, &
+          " sp=", sp, " bestUB=", -W(W_UPPERBOUND)
+
+      ! Compute CS centroid as representative quaternion for trace output
+      if (so3_debug_trace > 0_IK) then
+        q_rep = RZERO
+        do ia = 1, ncs_cur
+          q_rep = q_rep + CS_cur(:, ia)
+        end do
+        if (ncs_cur == 0) q_rep(1) = RONE
+        q_rep_nrm = sqrt(sum(q_rep**2))
+        if (q_rep_nrm > 1.0E-12_RK) q_rep = q_rep / q_rep_nrm
+      end if
 
       call fa_eval_cs(q, 1, W, nmol_rem, rem_mols, rem_pos, ncs_cur, CS_cur(:, 1:ncs_cur), Fa_rem)
       if (nmol_rem > 1) then
@@ -445,68 +567,519 @@ contains
       end if
 
       ! Standard B&B pruning: CU-LAP upper bound cannot beat current best → skip subtree
-      if (xL_rem > W(W_UPPERBOUND)) cycle
+      if (xL_rem > W(W_UPPERBOUND)) then
+        if (so3_debug_trace > 0_IK) then
+          write(0, '(a,i0,3(",",i0),3(",",es25.12))') &
+            'N,', n_nodes, cur_pid, d_cur, ncs_cur, xL_rem, -W(W_UPPERBOUND), -9.0_RK
+          do ia = 1, ncs_cur
+            write(0, '(a,i0,4(",",f17.12))') 'C,', n_nodes, CS_cur(:, ia)
+          end do
+          write(0, '(a,i0,4(",",f17.12))') 'Q,', n_nodes, q_rep
+          flush(0)
+        end if
+        cycle
+      end if
 
-      if (d_cur >= D_CONV_E) then
+      ! Tight B&B: for nmol_rem=3 enumerate all 3!=6 permutations and compute
+      ! constrained_upper(K_σ, CS) for each. Prune if max_σ ub_σ < val_best.
+      ! Hypothesis: q* ∉ CS → max_{q∈CS} max_σ val(σ,q) < val_star → prune.
+      if (nmol_rem == 3_IK) then
         block
-          integer(IK) :: perm_try(MAX_NMOL), perm_full_rem(MAX_NMOL)
-          real(RK)    :: Cmat_rem(9), G_dummy, K_tot(4, 4), lam_tot(4), V_tot(4, 4), ub_tot
-          integer(IK) :: n_try, itry
+          integer(IK) :: i1t, i2t, i3t, ia2t, ipost, addrt
+          integer(IK) :: cb_kdt, cl_kdt, woffdt
+          real(RK)    :: C_t(3, 3), K_t(4, 4), K_enum(4, 4)
+          real(RK)    :: lam_t(4), V_t(4, 4), ub_t, ub_max_t
+          cb_kdt = xcov_cb(q, 1); cl_kdt = xcov_cl(q, 1); woffdt = xcov_woff(q, 1)
+          ub_max_t = -RHUGE
+          do i1t = 1_IK, 3_IK
+            do i2t = 1_IK, 3_IK
+              if (i2t == i1t) cycle
+              i3t = 6_IK - i1t - i2t
+              K_enum = RZERO
+              do ia2t = 1_IK, 3_IK
+                select case (ia2t)
+                  case (1_IK); ipost = i1t
+                  case (2_IK); ipost = i2t
+                  case default; ipost = i3t
+                end select
+                addrt = woffdt + cl_kdt * (rem_pos(ipost) - 1) &
+                       + cb_kdt * (rem_mols(ia2t) - 1) + 1
+                C_t = RESHAPE(W(addrt:addrt + 8), [3, 3])
+                call build_K(C_t, K_t)
+                K_enum = K_enum + K_t
+              end do
+              call eigh4(K_enum, lam_t, V_t)
+              call constrained_upper_flat(K_enum, lam_t, V_t, CS_cur(:, 1:ncs_cur), &
+                                          ncs_cur, SO3_TOL, ub_t)
+              if (ub_t > ub_max_t) ub_max_t = ub_t
+            end do
+          end do
+          ! -ub_max_t > W(W_UPPERBOUND)  ⟺  ub_max_t < val_best  ⟹ prune
+          if (-ub_max_t > W(W_UPPERBOUND)) then
+            so3_debug_tight_prunes = so3_debug_tight_prunes + 1_IK
+            cycle
+          end if
+        end block
+      end if
 
-          n_try = MERGE(2, 1, nmol_rem == 2)
-          do itry = 1, n_try
-            if (itry == 1) then
-              perm_try(1:nmol_rem) = perm_rem(1:nmol_rem)
-            else
-              perm_try(1) = perm_rem(2); perm_try(2) = perm_rem(1)
-            end if
-            perm_full_rem(1:nmol) = 0_IK
+      ! Evaluate exact UB for LAP-suggested perm(s); declare leaf when perm is CS-optimal.
+      block
+        integer(IK) :: perm_try(MAX_NMOL), perm_full_rem(MAX_NMOL)
+        real(RK)    :: Cmat_rem(9), G_dummy, K_tot(4, 4), lam_tot(4), V_tot(4, 4), ub_tot
+        integer(IK) :: n_try, itry
+        real(RK)    :: ub_best
+
+        n_try = MERGE(2, 1, nmol_rem == 2)
+        ub_best = -RHUGE
+        do itry = 1, n_try
+          if (itry == 1) then
+            perm_try(1:nmol_rem) = perm_rem(1:nmol_rem)
+          else
+            perm_try(1) = perm_rem(2); perm_try(2) = perm_rem(1)
+          end if
+          perm_full_rem(1:nmol) = 0_IK
+          do ia = 1, nmol_rem
+            ib = perm_try(ia)
+            if (ib >= 1 .and. ib <= nmol_rem) perm_full_rem(rem_mols(ia)) = rem_pos(ib)
+          end do
+          G_dummy = RZERO; Cmat_rem = RZERO
+          call cmat_add_perm(q, 1, W, nmol, perm_full_rem, G_dummy, Cmat_rem)
+          call build_K(RESHAPE(Cmat_rem, [3, 3]), K_tot)
+          call eigh4(K_tot, lam_tot, V_tot)
+          call constrained_upper_flat(K_tot, lam_tot, V_tot, CS_cur(:, 1:ncs_cur), &
+                                      ncs_cur, SO3_TOL, ub_tot)
+          if (ub_tot > ub_best) then
+            ub_best = ub_tot
+            q_star = V_tot(:, 4)
+            Cmat_star = Cmat_rem
+            perm_star(1:nmol_rem) = perm_try(1:nmol_rem)
+          end if
+          if (-ub_tot < W(W_UPPERBOUND)) then
+            W(W_UPPERBOUND) = -ub_tot
+            perm_full(1:nmol) = 0_IK
             do ia = 1, nmol_rem
               ib = perm_try(ia)
-              if (ib >= 1 .and. ib <= nmol_rem) perm_full_rem(rem_mols(ia)) = rem_pos(ib)
+              if (ib >= 1 .and. ib <= nmol_rem) perm_full(rem_mols(ia)) = rem_pos(ib)
             end do
-            G_dummy = RZERO; Cmat_rem = RZERO
-            call cmat_add_perm(q, 1, W, nmol, perm_full_rem, G_dummy, Cmat_rem)
-            call build_K(RESHAPE(Cmat_rem, [3, 3]), K_tot)
-            call eigh4(K_tot, lam_tot, V_tot)
-            call constrained_upper(K_tot, lam_tot, V_tot, CS_cur(:, 1:ncs_cur), &
-                                   ncs_cur, SO3_TOL, ub_tot)
-            if (-ub_tot < W(W_UPPERBOUND)) then
-              W(W_UPPERBOUND) = -ub_tot
-              perm_full(1:nmol) = 0_IK
-              do ia = 1, nmol_rem
-                ib = perm_try(ia)
-                if (ib >= 1 .and. ib <= nmol_rem) perm_full(rem_mols(ia)) = rem_pos(ib)
-              end do
-              S(1:nmol) = perm_full(1:nmol)
+            S(1:nmol) = perm_full(1:nmol)
+          end if
+          ! At forced leaf: constrained_upper may underestimate max_eig when q* is near a
+          ! halfplane boundary. Use the unconstrained max eigenvalue (already computed by eigh4)
+          ! so the perm with the highest true max_eig is tracked, not just the best in CS.
+          ! This is sound: max_eig(K_perm) ≥ obj(K_perm), so using it tightens W without
+          ! incorrect pruning (subtrees with higher LAP UB still survive).
+          if (d_cur >= D_CONV_E .and. -lam_tot(4) < W(W_UPPERBOUND)) then
+            W(W_UPPERBOUND) = -lam_tot(4)
+            perm_full(1:nmol) = 0_IK
+            do ia = 1, nmol_rem
+              ib = perm_try(ia)
+              if (ib >= 1 .and. ib <= nmol_rem) perm_full(rem_mols(ia)) = rem_pos(ib)
+            end do
+            S(1:nmol) = perm_full(1:nmol)
+          end if
+        end do
+
+        ! Leaf when perm_rem is globally optimal for CS: standard CU gap ≈ 0.
+        is_leaf = (ub_best >= -xL_rem - CU_CONV_TOL)
+        gap_leaf = is_leaf
+      end block
+
+      ! r_star: vector-part norm of global CS argmax q_star (for radial S-procedure)
+      r_star = RONE - q_star(1)**2
+
+      ! LAP_delta leaf condition (nsym=1 only):
+      ! min-assignment on Fa_delta ≥ 0 → no σ≠σ* beats σ* over all of CS → σ* globally optimal.
+      ! Uses constrained_upper_rad for tighter bounds via radial S-procedure.
+      have_delta = .false.
+      if (.not. is_leaf .and. nmol_rem >= 2 .and. kind_nsym(q, 1) == 1) then
+        block
+          real(RK) :: xL_delta_val
+          call fa_eval_cs_delta_rad(q, 1, W, nmol_rem, rem_mols, rem_pos, ncs_cur, &
+                                    CS_cur(:, 1:ncs_cur), perm_star, r_star, Fa_delta_rem)
+          call xL_root(nmol_rem, Fa_delta_rem, xL_delta_val, perm_delta)
+          ! Conservative: if Hungarian guard fired (returned RHUGE), skip leaf marking.
+          if (xL_delta_val < 0.5_RK * RHUGE) then
+            is_leaf = (xL_delta_val >= -CU_CONV_TOL)
+          end if
+          have_delta = .true.
+        end block
+      end if
+
+      ! Clearance pruning: σ* dominates all competitors throughout CS ⟹ confirmed optimal.
+      ! Condition: ∀σ_i≠σ* : max_{q∈CS∩S³} q^T(K_{σ_i}−K_{σ*})q ≤ 0
+      !   ⟺ constrained_upper_flat(K_{σ_i}−K_{σ*}, CS, ncs) ≤ 0
+      ! Rigorous for nmol_rem=2 (perm_delta is the only competitor).
+      ! For nmol_rem=3: all 5 competitors enumerated explicitly.
+      if (.not. is_leaf .and. have_delta) then
+        block
+          integer(IK) :: ia2, perm_cl(MAX_NMOL), i1, i2
+          integer(IK) :: cb_kd, cl_kd, woffd, addr_ib, addr_sig
+          real(RK)    :: dC_cl(3, 3), Cij_cl(3, 3), Csig_cl(3, 3)
+          real(RK)    :: dK_cl(4, 4), ldK_cl(4), VdK_cl(4, 4), ubK_cl
+          logical     :: all_cleared
+          cb_kd = xcov_cb(q, 1); cl_kd = xcov_cl(q, 1); woffd = xcov_woff(q, 1)
+          all_cleared = .true.
+          ! Check perm_delta (the best competitor from LAP_delta; sole competitor if nmol_rem=2)
+          dC_cl = RZERO
+          do ia2 = 1, nmol_rem
+            if (perm_delta(ia2) /= perm_star(ia2)) then
+              addr_ib = woffd + cl_kd * (rem_pos(perm_delta(ia2)) - 1) &
+                       + cb_kd * (rem_mols(ia2) - 1) + 1
+              Cij_cl = RESHAPE(W(addr_ib:addr_ib + 8), [3, 3])
+              addr_sig = woffd + cl_kd * (rem_pos(perm_star(ia2)) - 1) &
+                        + cb_kd * (rem_mols(ia2) - 1) + 1
+              Csig_cl = RESHAPE(W(addr_sig:addr_sig + 8), [3, 3])
+              dC_cl = dC_cl + Cij_cl - Csig_cl
             end if
           end do
+          call build_K(dC_cl, dK_cl)
+          call eigh4(dK_cl, ldK_cl, VdK_cl)
+          call constrained_upper_flat(dK_cl, ldK_cl, VdK_cl, CS_cur(:, 1:ncs_cur), &
+                                      ncs_cur, SO3_TOL, ubK_cl)
+          if (ubK_cl > RZERO) all_cleared = .false.
+          ! For nmol_rem=3: enumerate remaining 4 competitors (all 6 perms minus perm_star, perm_delta)
+          if (all_cleared .and. nmol_rem == 3_IK) then
+            do i1 = 1_IK, 3_IK
+              do i2 = 1_IK, 3_IK
+                if (i2 == i1) cycle
+                perm_cl(1) = i1; perm_cl(2) = i2; perm_cl(3) = 6_IK - i1 - i2
+                if (all(perm_cl(1:3) == perm_star(1:3))) cycle
+                if (all(perm_cl(1:3) == perm_delta(1:3))) cycle
+                dC_cl = RZERO
+                do ia2 = 1_IK, 3_IK
+                  if (perm_cl(ia2) /= perm_star(ia2)) then
+                    addr_ib = woffd + cl_kd * (rem_pos(perm_cl(ia2)) - 1) &
+                             + cb_kd * (rem_mols(ia2) - 1) + 1
+                    Cij_cl = RESHAPE(W(addr_ib:addr_ib + 8), [3, 3])
+                    addr_sig = woffd + cl_kd * (rem_pos(perm_star(ia2)) - 1) &
+                              + cb_kd * (rem_mols(ia2) - 1) + 1
+                    Csig_cl = RESHAPE(W(addr_sig:addr_sig + 8), [3, 3])
+                    dC_cl = dC_cl + Cij_cl - Csig_cl
+                  end if
+                end do
+                call build_K(dC_cl, dK_cl)
+                call eigh4(dK_cl, ldK_cl, VdK_cl)
+                call constrained_upper_flat(dK_cl, ldK_cl, VdK_cl, CS_cur(:, 1:ncs_cur), &
+                                            ncs_cur, SO3_TOL, ubK_cl)
+                if (ubK_cl > RZERO) then
+                  all_cleared = .false.; exit
+                end if
+              end do
+              if (.not. all_cleared) exit
+            end do
+          end if
+          if (all_cleared) then
+            is_leaf = .true.
+            gap_leaf = .true.
+          end if
         end block
-      else
-        if (sp + 2 <= STK_SIZE_E) then
-          call so3_next_axis(d_cur, oct_cur, axis)
+      end if
+
+      ! Depth-based fallback: at d_cur >= D_CONV_E treat as leaf regardless of gap.
+      ! Guarantees finite termination (like bac201e). Gap condition above is early termination only.
+      if (d_cur >= D_CONV_E .and. .not. is_leaf) &
+        so3_debug_forced_leaves = so3_debug_forced_leaves + 1_IK
+      is_leaf = is_leaf .or. (d_cur >= D_CONV_E)
+
+      ! [DISABLED for speed testing] Radial-tighter LAP via [r1_cur, r2_cur] S-procedure.
+
+      ! Record leaf q_star and type (capped at MAX_LEAF_TRACE).
+      if (is_leaf .and. so3_debug_leaf_count < MAX_LEAF_TRACE) then
+        so3_debug_leaf_count = so3_debug_leaf_count + 1_IK
+        so3_debug_leaf_q(:, so3_debug_leaf_count) = q_star
+        so3_debug_leaf_forced(so3_debug_leaf_count) = &
+          merge(1_IK, 0_IK, (d_cur >= D_CONV_E) .and. .not. gap_leaf)
+      end if
+      ! Streaming grid-point classification: at each leaf, check unclassified grid points
+      ! against the CURRENT CS (CS_cur(1:ncs_cur)) and assign result in-place.
+      ! Checks both q and -q (antipodal), since q ≡ -q in SO(3) but DFS covers only q(1)>=0.
+      if (is_leaf .and. so3_debug_grid_ngrid > 0_IK) then
+        block
+          integer(IK) :: igp, ic2
+          integer(IK) :: leaf_type
+          logical :: in_cs2
+          real(RK) :: q_try(4)
+          leaf_type = merge(1_IK, 0_IK, (d_cur >= D_CONV_E) .and. .not. gap_leaf)
+          do igp = 1, so3_debug_grid_ngrid
+            if (so3_debug_grid_result(igp) >= 0_IK) cycle   ! already classified
+            q_try = so3_debug_grid_pts(:, igp)
+            in_cs2 = .true.
+            do ic2 = 1, ncs_cur
+              if (dot_product(q_try, CS_cur(:, ic2)) < -1.0e-6_RK) then
+                in_cs2 = .false.;  exit
+              end if
+            end do
+            ! Try antipodal if not matched
+            if (.not. in_cs2) then
+              q_try = -so3_debug_grid_pts(:, igp)
+              in_cs2 = .true.
+              do ic2 = 1, ncs_cur
+                if (dot_product(q_try, CS_cur(:, ic2)) < -1.0e-6_RK) then
+                  in_cs2 = .false.;  exit
+                end if
+              end do
+            end if
+            if (in_cs2) so3_debug_grid_result(igp) = leaf_type
+          end do
+        end block
+      end if
+
+      if (is_leaf .and. so3_debug_trace > 0_IK) then
+        write(0, '(a,i0,3(",",i0),3(",",es25.12))') &
+          'N,', n_nodes, cur_pid, d_cur, ncs_cur, xL_rem, -W(W_UPPERBOUND), -1.0_RK
+        do ia = 1, ncs_cur
+          write(0, '(a,i0,4(",",f17.12))') 'C,', n_nodes, CS_cur(:, ia)
+        end do
+        write(0, '(a,i0,4(",",f17.12))') 'Q,', n_nodes, q_star  ! q_star for leaf
+        flush(0)
+      end if
+
+      if (.not. is_leaf .and. so3_debug_trace > 0_IK) then
+        write(0, '(a,i0,3(",",i0),3(",",es25.12))') &
+          'N,', n_nodes, cur_pid, d_cur, ncs_cur, xL_rem, -W(W_UPPERBOUND), 0.0_RK
+        do ia = 1, ncs_cur
+          write(0, '(a,i0,4(",",f17.12))') 'C,', n_nodes, CS_cur(:, ia)
+        end do
+        write(0, '(a,i0,4(",",f17.12))') 'Q,', n_nodes, q_star  ! q_star for expanded
+        flush(0)
+      end if
+
+      if (.not. is_leaf .and. sp + 2 <= STK_SIZE_E) then
+        if (d_cur < 3_IK) then
+          ! Axis-aligned split; oct records the sign choice; SB state unchanged.
+          if (ncs_cur + 1 > MAX_NCS_E) goto 100
+          call so3_axis(d_cur, oct_cur, axis)
+          ! RIGHT child (-axis)
           sp = sp + 1
-          stk_depth(sp) = d_cur + 1
-          stk_ncs(sp) = ncs_cur + 1
+          stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
           stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
           stk_CS(:, ncs_cur + 1, sp) = -axis
-          oct_child = oct_cur
-          if (d_cur < 3) oct_child(d_cur + 1) = -1_IK
+          oct_child = oct_cur; oct_child(d_cur + 1) = -1_IK
           stk_oct(:, sp) = oct_child
+          stk_sb(:, :, sp) = sb_cur
+          stk_rad(:, sp) = rad_cur
+          stk_pid(sp) = n_nodes
+          ! LEFT child (+axis)
           sp = sp + 1
-          stk_depth(sp) = d_cur + 1
-          stk_ncs(sp) = ncs_cur + 1
+          stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
           stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
           stk_CS(:, ncs_cur + 1, sp) = axis
-          oct_child = oct_cur
-          if (d_cur < 3) oct_child(d_cur + 1) = +1_IK
+          oct_child = oct_cur; oct_child(d_cur + 1) = +1_IK
           stk_oct(:, sp) = oct_child
+          stk_sb(:, :, sp) = sb_cur
+          stk_rad(:, sp) = rad_cur
+          stk_pid(sp) = n_nodes
+        else if (MOD(d_cur - 3_IK, 4_IK) == 3_IK) then
+          ! Phase 3 in 4-cycle: radial split (no new halfplane constraint).
+          call rad_decode(rad_cur, r1_cur, r2_cur)
+          call rad_midpoint_r(r1_cur, r2_cur, r_mid_cur)
+          ! RIGHT child [r_mid_cur, r2_cur]
+          sp = sp + 1
+          stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur
+          stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+          stk_oct(:, sp) = oct_cur
+          stk_sb(:, :, sp) = sb_cur
+          call rad_update(rad_cur, .false., stk_rad(:, sp))
+          stk_pid(sp) = n_nodes
+          ! LEFT child [r1_cur, r_mid_cur]
+          sp = sp + 1
+          stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur
+          stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+          stk_oct(:, sp) = oct_cur
+          stk_sb(:, :, sp) = sb_cur
+          call rad_update(rad_cur, .true., stk_rad(:, sp))
+          stk_pid(sp) = n_nodes
+        else if (MOD(d_cur - 3_IK, 4_IK) == 0_IK) then
+          ! Phase 0 in 4-cycle: adaptive σ-boundary split (V1 halfplane).
+          if (ncs_cur + 1 > MAX_NCS_E) goto 100
+          ! Adaptive σ-boundary split: align halfplane with σ₁/σ₂ boundary at q_star.
+          ! Challenger σ₂ comes from perm_delta (LAP_delta) when available; else fa_eval_qc.
+          block
+            integer(IK) :: perm2(MAX_NMOL), perm2_full(MAX_NMOL), ia2, ib2
+            real(RK)    :: G_tmp, Cmat2(9), dC(3, 3), dK(4, 4)
+            real(RK)    :: ax(4), ax_nrm
+            if (have_delta) then
+              ! Full ΔC = Σ_ia (C_{ia,perm_delta(ia)} - C_{ia,perm_star(ia)}) for K_σ₂ - K_σ₁.
+              block
+                integer(IK) :: ia2
+                integer(IK) :: cb_kd, cl_kd, woffd, addr_ib, addr_sig
+                real(RK)    :: Cij_d(3, 3), Csig_d(3, 3)
+                cb_kd = xcov_cb(q, 1); cl_kd = xcov_cl(q, 1); woffd = xcov_woff(q, 1)
+                dC = RZERO
+                do ia2 = 1, nmol_rem
+                  if (perm_delta(ia2) /= perm_star(ia2)) then
+                    addr_ib = woffd + cl_kd * (rem_pos(perm_delta(ia2)) - 1) &
+                             + cb_kd * (rem_mols(ia2) - 1) + 1
+                    Cij_d = RESHAPE(W(addr_ib:addr_ib + 8), [3, 3])
+                    addr_sig = woffd + cl_kd * (rem_pos(perm_star(ia2)) - 1) &
+                              + cb_kd * (rem_mols(ia2) - 1) + 1
+                    Csig_d = RESHAPE(W(addr_sig:addr_sig + 8), [3, 3])
+                    dC = dC + Cij_d - Csig_d
+                  end if
+                end do
+              end block
+            else
+              block
+                real(RK) :: Fa_qc(MAX_NMOL, MAX_NMOL), xL_qc_d
+                call fa_eval_qc(q, 1, W, nmol_rem, rem_mols, rem_pos, q_star, Fa_qc)
+                call xL_root(nmol_rem, Fa_qc, xL_qc_d, perm2)
+              end block
+              ! Build Cmat for challenger σ₂ via full permutation
+              perm2_full(1:nmol) = 0_IK
+              do ia2 = 1, nmol_rem
+                ib2 = perm2(ia2)
+                if (ib2 >= 1 .and. ib2 <= nmol_rem) &
+                  perm2_full(rem_mols(ia2)) = rem_pos(ib2)
+              end do
+              G_tmp = RZERO; Cmat2 = RZERO
+              call cmat_add_perm(q, 1, W, nmol, perm2_full, G_tmp, Cmat2)
+              dC = RESHAPE(Cmat2 - Cmat_star, [3, 3])
+            end if
+            ! ΔK = K(ΔC); axis = normalize(ΔK q₂*) where q₂* = argmax_{q∈CS} q^T ΔK q
+            call build_K(dC, dK)
+            if (have_delta) then
+              ! q₂* is where σ₂ beats σ₁ the most in CS → best σ-boundary direction
+              block
+                real(RK) :: ldK(4), VdK(4, 4), q2star(4), ubK
+                call eigh4(dK, ldK, VdK)
+                call constrained_upper_flat(dK, ldK, VdK, CS_cur(:, 1:ncs_cur), ncs_cur, SO3_TOL, ubK, q2star)
+                if (ubK > -SO3_TOL) then
+                  ax = MATMUL(dK, q2star)
+                else
+                  ax = MATMUL(dK, q_star)
+                end if
+              end block
+            else
+              ax = MATMUL(dK, q_star)
+            end if
+            ax_nrm = SQRT(DOT_PRODUCT(ax, ax))
+            if (ax_nrm > SO3_TOL) then
+              axis = ax / ax_nrm
+            else
+              axis = RZERO
+              axis(MOD(d_cur, 4_IK) + 1_IK) = RONE
+            end if
+          end block
+          ! RIGHT child (−axis)
+          sp = sp + 1
+          stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
+          stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+          stk_CS(:, ncs_cur + 1, sp) = -axis
+          stk_oct(:, sp) = oct_cur
+          stk_sb(:, :, sp) = sb_cur
+          stk_rad(:, sp) = rad_cur
+          stk_pid(sp) = n_nodes
+          ! LEFT child (+axis)
+          sp = sp + 1
+          stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
+          stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+          stk_CS(:, ncs_cur + 1, sp) = axis
+          stk_oct(:, sp) = oct_cur
+          stk_sb(:, :, sp) = sb_cur
+          stk_rad(:, sp) = rad_cur
+          stk_pid(sp) = n_nodes
+        else
+          ! Phase 1 or 2 in 4-cycle: Stern-Brocot axis split (V2/V3 halfplane).
+          if (ncs_cur + 1 > MAX_NCS_E) goto 100
+          pair_cur = sb_split_pair(d_cur)
+          call sb_axis(sb_cur, pair_cur, oct_cur, axis)
+          block
+            real(RK) :: ax_nrm2
+            ax_nrm2 = SQRT(DOT_PRODUCT(axis, axis))
+            if (ax_nrm2 > SO3_TOL) then
+              axis = axis / ax_nrm2
+            else
+              axis = RZERO
+              axis(MOD(d_cur, 4_IK) + 1_IK) = RONE
+            end if
+          end block
+          ! RIGHT child (−axis): hi = mediant
+          sp = sp + 1
+          stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
+          stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+          stk_CS(:, ncs_cur + 1, sp) = -axis
+          stk_oct(:, sp) = oct_cur
+          call sb_update(sb_cur, pair_cur, .false., stk_sb(:, :, sp))
+          stk_rad(:, sp) = rad_cur
+          stk_pid(sp) = n_nodes
+          ! LEFT child (+axis): lo = mediant
+          sp = sp + 1
+          stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
+          stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+          stk_CS(:, ncs_cur + 1, sp) = axis
+          stk_oct(:, sp) = oct_cur
+          call sb_update(sb_cur, pair_cur, .true., stk_sb(:, :, sp))
+          stk_rad(:, sp) = rad_cur
+          stk_pid(sp) = n_nodes
         end if
+100     continue
       end if
     end do
+    so3_debug_last_nodes = n_nodes
   end subroutine dfs_so3
 
-  ! fa_eval_cs: Fa(ia, ib) = -max_s CU(K_{rem_mols(ia), rem_pos(ib), s}, CS)
+  ! fa_eval_cs_delta_rad: Fa_delta(ia,ib) = -CU_rad(K_{ia,ib} - K_{ia,perm_star(ia)}, CS, r_star)
+  ! Tighter bound than fa_eval_cs_delta via radial S-procedure with Δ_r = P - r_star*I.
+  pure subroutine fa_eval_cs_delta_rad(q, k, W, nmol_rem, rem_mols, rem_pos, ncs, CS, perm_star, r_star, Fa_delta)
+    integer(IK), intent(in) :: q(*), k, nmol_rem, rem_mols(nmol_rem), rem_pos(nmol_rem), ncs
+    real(RK), intent(in)    :: W(*), CS(4, ncs), r_star
+    integer(IK), intent(in) :: perm_star(nmol_rem)
+    real(RK), intent(out)   :: Fa_delta(MAX_NMOL, MAX_NMOL)
+    integer(IK) :: cb_k, cl_k, woff, ia, ib, addr, addr_star
+    real(RK)    :: Kij(4, 4), Kstar(4, 4), Kdelta(4, 4), ldelta(4), Vdelta(4, 4)
+    real(RK)    :: Cij(3, 3), Cstar(3, 3), ub_d
+    cb_k = xcov_cb(q, k)
+    cl_k = xcov_cl(q, k)
+    woff = xcov_woff(q, k)
+    do ib = 1, nmol_rem
+      do ia = 1, nmol_rem
+        addr = woff + cl_k * (rem_pos(ib) - 1) + cb_k * (rem_mols(ia) - 1) + 1
+        Cij = RESHAPE(W(addr:addr + 8), [3, 3])
+        call build_K(Cij, Kij)
+        addr_star = woff + cl_k * (rem_pos(perm_star(ia)) - 1) + cb_k * (rem_mols(ia) - 1) + 1
+        Cstar = RESHAPE(W(addr_star:addr_star + 8), [3, 3])
+        call build_K(Cstar, Kstar)
+        Kdelta = Kij - Kstar
+        call eigh4(Kdelta, ldelta, Vdelta)
+        call constrained_upper_rad(Kdelta, ldelta, Vdelta, CS, ncs, SO3_TOL, r_star, ub_d)
+        Fa_delta(ia, ib) = -ub_d
+      end do
+    end do
+  end subroutine fa_eval_cs_delta_rad
+
+  ! fa_eval_cs_delta: Fa_delta(ia,ib) = -CU(K_{ia,ib} - K_{ia,perm_star(ia)}, CS)
+  ! Only valid for nsym=1. Gives the constrained CU of the difference matrix:
+  ! positive Fa_delta(ia,ib) means K_{ia,ib} is WORSE than K_{ia,σ*(ia)} in CS.
+  ! LAP on Fa_delta: if optimal value ≥ 0, no σ can beat σ* → leaf.
+  pure subroutine fa_eval_cs_delta(q, k, W, nmol_rem, rem_mols, rem_pos, ncs, CS, perm_star, Fa_delta)
+    integer(IK), intent(in) :: q(*), k, nmol_rem, rem_mols(nmol_rem), rem_pos(nmol_rem), ncs
+    real(RK), intent(in)    :: W(*), CS(4, ncs)
+    integer(IK), intent(in) :: perm_star(nmol_rem)
+    real(RK), intent(out)   :: Fa_delta(MAX_NMOL, MAX_NMOL)
+    integer(IK) :: cb_k, cl_k, woff, ia, ib, addr, addr_star
+    real(RK)    :: Kij(4, 4), Kstar(4, 4), Kdelta(4, 4), ldelta(4), Vdelta(4, 4)
+    real(RK)    :: Cij(3, 3), Cstar(3, 3), ub_d
+    cb_k = xcov_cb(q, k)
+    cl_k = xcov_cl(q, k)
+    woff = xcov_woff(q, k)
+    do ib = 1, nmol_rem
+      do ia = 1, nmol_rem
+        addr = woff + cl_k * (rem_pos(ib) - 1) + cb_k * (rem_mols(ia) - 1) + 1
+        Cij = RESHAPE(W(addr:addr + 8), [3, 3])
+        call build_K(Cij, Kij)
+        addr_star = woff + cl_k * (rem_pos(perm_star(ia)) - 1) + cb_k * (rem_mols(ia) - 1) + 1
+        Cstar = RESHAPE(W(addr_star:addr_star + 8), [3, 3])
+        call build_K(Cstar, Kstar)
+        Kdelta = Kij - Kstar
+        call eigh4(Kdelta, ldelta, Vdelta)
+        call constrained_upper_flat(Kdelta, ldelta, Vdelta, CS, ncs, SO3_TOL, ub_d)
+        Fa_delta(ia, ib) = -ub_d
+      end do
+    end do
+  end subroutine fa_eval_cs_delta
+
+  ! fa_eval_cs: Fa(ia, ib) = -max_s CU(K_{rem_mols(ia), rem_pos(ib), s}, CS)  [halfplane only]
+  ! Used for primary LAP bound and is_leaf criterion.
   pure subroutine fa_eval_cs(q, k, W, nmol_rem, rem_mols, rem_pos, ncs, CS, Fa)
     integer(IK), intent(in) :: q(*), k, nmol_rem, rem_mols(nmol_rem), rem_pos(nmol_rem), ncs
     real(RK), intent(in)    :: W(*), CS(4, ncs)
@@ -525,13 +1098,42 @@ contains
           Cij = RESHAPE(W(addr:addr + 8), [3, 3])
           call build_K(Cij, Kij)
           call eigh4(Kij, lij, Vij)
-          call constrained_upper(Kij, lij, Vij, CS, ncs, SO3_TOL, ub_s)
+          call constrained_upper_flat(Kij, lij, Vij, CS, ncs, SO3_TOL, ub_s)
           if (ub_s > ub_max) ub_max = ub_s
         end do
         Fa(ia, ib) = -ub_max
       end do
     end do
   end subroutine fa_eval_cs
+
+  ! fa_eval_cs_rad_full: radial-interval LAP using combined [r1, r2] S-procedure.
+  ! Used only for additional pruning (NOT for is_leaf, which uses fa_eval_cs).
+  pure subroutine fa_eval_cs_rad_full(q, k, W, nmol_rem, rem_mols, rem_pos, ncs, CS, r1, r2, Fa)
+    integer(IK), intent(in) :: q(*), k, nmol_rem, rem_mols(nmol_rem), rem_pos(nmol_rem), ncs
+    real(RK), intent(in)    :: W(*), CS(4, ncs), r1, r2
+    real(RK), intent(out)   :: Fa(MAX_NMOL, MAX_NMOL)
+    integer(IK) :: nsym, cb_k, cl_k, woff, ia, ib, s, addr
+    real(RK)    :: Kij(4, 4), lij(4), Vij(4, 4), Cij(3, 3), ub_s, ub_max
+    nsym = kind_nsym(q, k)
+    cb_k = xcov_cb(q, k)
+    cl_k = xcov_cl(q, k)
+    woff = xcov_woff(q, k)
+    do ib = 1, nmol_rem
+      do ia = 1, nmol_rem
+        ub_max = -RHUGE
+        do s = 1, nsym
+          addr = woff + cl_k * (rem_pos(ib) - 1) + cb_k * (rem_mols(ia) - 1) + 9 * (s - 1) + 1
+          Cij = RESHAPE(W(addr:addr + 8), [3, 3])
+          call build_K(Cij, Kij)
+          call eigh4(Kij, lij, Vij)
+          call constrained_upper_rad_full(Kij, lij, Vij, CS, ncs, SO3_TOL, r1, r2, ub_s)
+          if (ub_s > ub_max) ub_max = ub_s
+        end do
+        Fa(ia, ib) = -ub_max
+      end do
+    end do
+  end subroutine fa_eval_cs_rad_full
+
 
   ! fa_eval_qc: Fa(ia,ib) = -max_s q_c^T K_{rem_mols(ia),rem_pos(ib),s} q_c  (exact at q_c)
   pure subroutine fa_eval_qc(q, k, W, nmol_rem, rem_mols, rem_pos, q_c, Fa)
@@ -688,7 +1290,7 @@ contains
         Cij = RESHAPE(W(addr:addr + 8), [3, 3])
         call build_K(Cij, Kij)
         call eigh4(Kij, lij, Vij)
-        call constrained_upper(Kij, lij, Vij, CS, ncs, SO3_TOL, ub_s)
+        call constrained_upper_flat(Kij, lij, Vij, CS, ncs, SO3_TOL, ub_s)
         if (ub_s > ub_best) then
           ub_second = ub_best; ub_best = ub_s
         else if (ub_s > ub_second) then
@@ -730,25 +1332,5 @@ contains
     end do
   end subroutine cmat_add_perm
 
-  ! so3_next_axis: copied from mod_bb_list.f90 (private there)
-  pure subroutine so3_next_axis(depth, oct, axis)
-    integer(IK), intent(in) :: depth, oct(3)
-    real(RK), intent(out)   :: axis(4)
-    integer(IK) :: sd
-    axis = RZERO
-    if (depth < 3) then
-      axis(depth + 2) = RONE
-    else
-      sd = MOD(depth - 3_IK, 6_IK)
-      select case (sd)
-      case (0); axis(2) = real(oct(1), RK); axis(3) = -real(oct(2), RK)
-      case (1); axis(2) = real(oct(1), RK); axis(4) = -real(oct(3), RK)
-      case (2); axis(3) = real(oct(2), RK); axis(4) = -real(oct(3), RK)
-      case (3); axis(2) = real(oct(1), RK); axis(3) = real(oct(2), RK); axis(4) = -real(oct(3), RK)
-      case (4); axis(2) = real(oct(1), RK); axis(3) = -real(oct(2), RK); axis(4) = real(oct(3), RK)
-      case (5); axis(2) = -real(oct(1), RK); axis(3) = real(oct(2), RK); axis(4) = real(oct(3), RK)
-      end select
-    end if
-  end subroutine so3_next_axis
 
 end module mod_bb_list_so3

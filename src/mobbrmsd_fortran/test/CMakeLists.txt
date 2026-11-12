@@ -62,9 +62,17 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_${dims}/mod_dimspec_functions.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_group_permutation.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_mol_block.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_Hungarian.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_rotation.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_c_matrix.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_f_matrix.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_tree.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_bb_block.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_bb_list.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so3_axis.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_bb_list_so3.f90
         )
     endif()
@@ -73,11 +81,68 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
       ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list_so3.f90
       )
     if(dims STREQUAL "3d")
+      ADDTEST(profile_so3_dfs_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/profile_so3_dfs.f90
+        )
+      ADDTEST(test_node_distribution_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_node_distribution.f90
+        )
+      ADDTEST(test_dfs_depth3_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_dfs_depth3.f90
+        )
+      ADDTEST(test_sigma_slice_nmol3_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_sigma_slice_nmol3.f90
+        )
+      ADDTEST(test_dfs_trace_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_dfs_trace.f90
+        )
+      ADDTEST(test_so3_nodecount_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_nodecount.f90
+        )
+      ADDTEST(test_sigma_gap_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_sigma_gap.f90
+        )
       ADDTEST(test_constrained_rotation_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/test_constrained_rotation.f90
+        )
+      ADDTEST(test_sigma_boundary_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_sigma_boundary.f90
+        )
+      ADDTEST(test_so3_axis_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so3_axis.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_axis.f90
+        )
+      ADDTEST(test_so3_radius_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so3_axis.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_radius.f90
+        )
+      ADDTEST(test_convergence_n5_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_convergence_n5.f90
+        )
+      ADDTEST(test_gap_scaling_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so3_axis.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_gap_scaling.f90
         )
     endif()
     list(APPEND sources

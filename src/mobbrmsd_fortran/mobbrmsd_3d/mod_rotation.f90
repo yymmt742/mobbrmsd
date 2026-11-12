@@ -37,7 +37,8 @@ module mod_rotation
   real(RK), parameter :: SQRT2 = SQRT(2.0_RK)
   real(RK), parameter :: SQRT3 = SQRT(3.0_RK)
   real(RK), parameter :: HALFSQRT3 = HALF * SQRT3
-  real(RK), parameter :: PI = ACOS(-ONE)
+  real(RK), parameter    :: PI = ACOS(-ONE)
+  integer(IK), parameter :: MAXITER = 10_IK
 #ifdef USE_REAL32
   real(RK), parameter :: THRESHOLD = 1.0E-6_RK
   real(RK), parameter :: DEGENERACY = 1.0E-3_RK

@@ -1,5 +1,5 @@
 program test_bb_list_so3
-  use mod_params, only: IK, RK, RZERO
+  use mod_params, only: IK, RK, RZERO, RHUGE
   use mod_dimspec_functions, only: D
   use mod_bb_list_so3
   use mod_unittest
@@ -34,6 +34,11 @@ program test_bb_list_so3
   ! setup zeros W; run is no-op; upperbound == 0
   call u%init('bb_list_so3: setup/run/upperbound dummy contract')
   call test_setup_run_upperbound()
+
+#ifdef USE_DIM3
+  call u%init('bb_list_so3: correctness vs brute-force (nmol=3,4,5, napm=1)')
+  call test_correctness_vs_brute_force()
+#endif
 
   call u%finish_and_terminate()
 
@@ -180,5 +185,253 @@ contains
     deallocate (W, S, X_dummy, Y_dummy)
     call bb_list_so3_destroy(b)
   end subroutine test_setup_run_upperbound
+
+#ifdef USE_DIM3
+  ! ── correctness test: compare B&B result to brute-force over all n! perms (3D only) ──
+
+  subroutine test_correctness_vs_brute_force()
+    integer(IK) :: nmol
+    do nmol = 3, 5
+      call test_one_size(nmol)
+    end do
+  end subroutine test_correctness_vs_brute_force
+
+  subroutine test_one_size(nmol)
+    integer(IK), intent(in) :: nmol
+    type(bb_list_so3)        :: b
+    type(bb_list_so3_mol_spec) :: spec(1)
+    real(RK), allocatable    :: W(:), X(:), Y(:)
+    integer(IK), allocatable :: S(:)
+    integer(IK) :: natm_total, i_trial, n_trials
+    real(RK)    :: bb_ub, bf_ub
+    character(len=64) :: msg
+
+    spec(1)%nmol = nmol; spec(1)%napm = 1_IK; spec(1)%nsym = 1_IK
+    call bb_list_so3_init(b, 1_IK, spec)
+
+    natm_total = D * bb_list_so3_total_natm(b%q)
+    allocate(W(bb_list_so3_memsize(b%q)))
+    allocate(S(bb_list_so3_statsize(b%q)))
+    allocate(X(natm_total), Y(natm_total))
+
+    n_trials = 5
+    do i_trial = 1, n_trials
+      call random_coords(nmol, X, Y)
+      call bb_list_so3_setup(b%q, W, S, X, Y)
+      call bb_list_so3_run(b%q, W, S)
+      bb_ub = -W(bb_list_so3_INDEX_UPPERBOUND)   ! = max_sigma lambda_max(K_sigma) per B&B
+      call brute_force_max(nmol, X, Y, bf_ub)
+      if (ABS(bf_ub - bb_ub) > 1.0E-4_RK) then
+        call debug_failure(nmol, X, Y, S, bb_ub, bf_ub)
+      end if
+      write(msg, '(a,i0,a,i0)') 'BB=brute_force nmol=', nmol, ' trial=', i_trial
+      call u%assert_almost_equal(bf_ub, bb_ub, trim(msg), place=place)
+    end do
+
+    deallocate(W, S, X, Y)
+    call bb_list_so3_destroy(b)
+  end subroutine test_one_size
+
+  subroutine debug_failure(nmol, X, Y, S, bb_ub, bf_ub)
+    use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat
+    integer(IK), intent(in) :: nmol, S(*)
+    real(RK),    intent(in) :: X(*), Y(*), bb_ub, bf_ub
+    integer(IK) :: perm(nmol), i, tmp, ii, jj
+    real(RK)    :: CX(3), CY(3), Kmat(4,4), lam(4), V(4,4), val, lam_S
+    real(RK)    :: Cmat(3,3), xi(3), yj(3)
+    integer(IK) :: a, b, j
+    real(RK)    :: root_CS(4,1), ub_root, best_lam_overall
+    integer(IK) :: best_perm(nmol)
+
+    write(*,'(a,f12.8,a,f12.8)') '  DEBUG: bb_ub=', bb_ub, '  bf_ub=', bf_ub
+    write(*,'(a,*(i3))') '  B&B perm S=', (S(i), i=1, nmol)
+
+    CX = 0.0_RK; CY = 0.0_RK
+    do i = 1, nmol
+      CX = CX + X(3*i-2:3*i)
+      CY = CY + Y(3*i-2:3*i)
+    end do
+    CX = CX / real(nmol, RK)
+    CY = CY / real(nmol, RK)
+
+    ! Compute max_eig for B&B's chosen perm S
+    Cmat = 0.0_RK
+    do i = 1, nmol
+      j = S(i)
+      xi = X(3*i-2:3*i) - CX
+      yj = Y(3*j-2:3*j) - CY
+      do b = 1, 3; do a = 1, 3
+        Cmat(a, b) = Cmat(a, b) + xi(a) * yj(b)
+      end do; end do
+    end do
+    call build_K(Cmat, Kmat)
+    call eigh4(Kmat, lam, V)
+    lam_S = lam(4)
+    write(*,'(a,f12.8,a,f12.8)') '  max_eig(K_{S})=', lam_S, '  vs bb_ub=', bb_ub
+
+    ! Print all permutations and their max_eig
+    do i = 1, nmol; perm(i) = i; end do
+    write(*,'(a)') '  All permutations:'
+    do
+      Cmat = 0.0_RK
+      do i = 1, nmol
+        j = perm(i)
+        xi = X(3*i-2:3*i) - CX
+        yj = Y(3*j-2:3*j) - CY
+        do b = 1, 3; do a = 1, 3
+          Cmat(a, b) = Cmat(a, b) + xi(a) * yj(b)
+        end do; end do
+      end do
+      call build_K(Cmat, Kmat)
+      call eigh4(Kmat, lam, V)
+      write(*,'(a,*(i2))', advance='no') '    perm=', (perm(i), i=1,nmol)
+      write(*,'(a,f12.8)') '  max_eig=', lam(4)
+      ! next_permutation
+      ii = nmol - 1
+      do while (ii >= 1)
+        if (perm(ii) < perm(ii+1)) exit
+        ii = ii - 1
+      end do
+      if (ii < 1) exit
+      jj = nmol
+      do while (perm(jj) <= perm(ii)); jj = jj - 1; end do
+      tmp = perm(ii); perm(ii) = perm(jj); perm(jj) = tmp
+      ii = ii + 1; jj = nmol
+      do while (ii < jj)
+        tmp = perm(ii); perm(ii) = perm(jj); perm(jj) = tmp
+        ii = ii + 1; jj = jj - 1
+      end do
+    end do
+
+    ! Find the best permutation and test constrained_upper over root CS
+    best_lam_overall = -1.0E30_RK
+    do i = 1, nmol; perm(i) = i; end do
+    do
+      Cmat = 0.0_RK
+      do i = 1, nmol
+        j = perm(i)
+        xi = X(3*i-2:3*i) - CX
+        yj = Y(3*j-2:3*j) - CY
+        do b = 1, 3; do a = 1, 3
+          Cmat(a, b) = Cmat(a, b) + xi(a) * yj(b)
+        end do; end do
+      end do
+      call build_K(Cmat, Kmat)
+      call eigh4(Kmat, lam, V)
+      if (lam(4) > best_lam_overall) then
+        best_lam_overall = lam(4)
+        best_perm(1:nmol) = perm(1:nmol)
+      end if
+      ii = nmol - 1
+      do while (ii >= 1)
+        if (perm(ii) < perm(ii+1)) exit
+        ii = ii - 1
+      end do
+      if (ii < 1) exit
+      jj = nmol
+      do while (perm(jj) <= perm(ii)); jj = jj - 1; end do
+      tmp = perm(ii); perm(ii) = perm(jj); perm(jj) = tmp
+      ii = ii + 1; jj = nmol
+      do while (ii < jj)
+        tmp = perm(ii); perm(ii) = perm(jj); perm(jj) = tmp
+        ii = ii + 1; jj = jj - 1
+      end do
+    end do
+
+    ! Compute constrained_upper for the globally best perm over root CS (q0>=0)
+    Cmat = 0.0_RK
+    do i = 1, nmol
+      j = best_perm(i)
+      xi = X(3*i-2:3*i) - CX
+      yj = Y(3*j-2:3*j) - CY
+      do b = 1, 3; do a = 1, 3
+        Cmat(a, b) = Cmat(a, b) + xi(a) * yj(b)
+      end do; end do
+    end do
+    call build_K(Cmat, Kmat)
+    call eigh4(Kmat, lam, V)
+    root_CS(:,1) = [1.0_RK, 0.0_RK, 0.0_RK, 0.0_RK]
+    call constrained_upper_flat(Kmat, lam, V, root_CS, 1_IK, 1.0E-8_RK, ub_root)
+    write(*,'(a,*(i3))') '  Best perm (bf)=', (best_perm(i), i=1,nmol)
+    write(*,'(a,f12.8)') '  lam_max(K_best)=', lam(4)
+    write(*,'(a,f12.8)') '  constrained_upper_flat(K_best, root_CS)=', ub_root
+  end subroutine debug_failure
+
+  ! Fill X(3,nmol) and Y(3,nmol) with reproducible pseudo-random values.
+  subroutine random_coords(nmol, X, Y)
+    integer(IK), intent(in)  :: nmol
+    real(RK),    intent(out) :: X(*), Y(*)
+    call random_number(X(1:3*nmol))
+    call random_number(Y(1:3*nmol))
+    X(1:3*nmol) = X(1:3*nmol) * 4.0_RK - 2.0_RK
+    Y(1:3*nmol) = Y(1:3*nmol) * 4.0_RK - 2.0_RK
+  end subroutine random_coords
+
+  ! Compute max over all nmol! permutations of max_eigenvalue(K(C_sigma)).
+  subroutine brute_force_max(nmol, X, Y, best_lam)
+    integer(IK), intent(in)  :: nmol
+    real(RK),    intent(in)  :: X(*), Y(*)    ! (3, nmol) each
+    real(RK),    intent(out) :: best_lam
+    integer(IK) :: perm(nmol), i, tmp, ii, jj
+    real(RK)    :: CX(3), CY(3), Kmat(4,4), lam(4), V(4,4)
+
+    ! Compute centers of mass
+    CX = 0.0_RK; CY = 0.0_RK
+    do i = 1, nmol
+      CX = CX + X(3*i-2:3*i)
+      CY = CY + Y(3*i-2:3*i)
+    end do
+    CX = CX / real(nmol, RK)
+    CY = CY / real(nmol, RK)
+
+    best_lam = -RHUGE
+    ! Start with identity permutation; iterate all permutations via next_permutation
+    do i = 1, nmol; perm(i) = i; end do
+    do
+      call eval_perm(nmol, X, Y, CX, CY, perm, Kmat, lam, V, best_lam)
+      ! next_permutation (lexicographic): find rightmost ascent
+      ! Note: avoid .and. with array access -- Fortran does not guarantee short-circuit
+      ii = nmol - 1
+      do while (ii >= 1)
+        if (perm(ii) < perm(ii+1)) exit
+        ii = ii - 1
+      end do
+      if (ii < 1) exit   ! all permutations done
+      jj = nmol
+      do while (perm(jj) <= perm(ii))
+        jj = jj - 1
+      end do
+      tmp = perm(ii); perm(ii) = perm(jj); perm(jj) = tmp
+      ! reverse perm(ii+1..nmol)
+      ii = ii + 1; jj = nmol
+      do while (ii < jj)
+        tmp = perm(ii); perm(ii) = perm(jj); perm(jj) = tmp
+        ii = ii + 1; jj = jj - 1
+      end do
+    end do
+  end subroutine brute_force_max
+
+  subroutine eval_perm(nmol, X, Y, CX, CY, perm, Kmat, lam, V, best_lam)
+    use mod_constrained_rotation, only: build_K, eigh4
+    integer(IK), intent(in)    :: nmol, perm(nmol)
+    real(RK),    intent(in)    :: X(*), Y(*), CX(3), CY(3)
+    real(RK),    intent(inout) :: Kmat(4,4), lam(4), V(4,4), best_lam
+    real(RK)    :: Cmat(3,3), xi(3), yj(3)
+    integer(IK) :: i, j, a, b
+    Cmat = 0.0_RK
+    do i = 1, nmol
+      j = perm(i)
+      xi = X(3*i-2:3*i) - CX
+      yj = Y(3*j-2:3*j) - CY
+      do b = 1, 3; do a = 1, 3
+        Cmat(a, b) = Cmat(a, b) + xi(a) * yj(b)
+      end do; end do
+    end do
+    call build_K(Cmat, Kmat)
+    call eigh4(Kmat, lam, V)
+    if (lam(4) > best_lam) best_lam = lam(4)
+  end subroutine eval_perm
+
+#endif /* USE_DIM3 */
 
 end program test_bb_list_so3

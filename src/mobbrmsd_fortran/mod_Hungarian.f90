@@ -77,7 +77,7 @@ contains
 !
     res = ZERO
 !
-    do j = 1, m
+    j_loop: do j = 1, m
 !
       do concurrent(i=1:l)
         is_visited(i) = 0
@@ -113,6 +113,11 @@ contains
           end if
         end do
         ic = ix
+        if (ic == -1) then
+          ! NaN/Inf in cost matrix: augmenting path search failed.
+          res = RHUGE
+          exit j_loop
+        end if
       end do
 !
       do concurrent(i=1:n)
@@ -130,7 +135,7 @@ contains
         ic = i
       end do
 !
-    end do
+    end do j_loop
 !
   end subroutine get_piv
 !
@@ -152,7 +157,7 @@ contains
 !
     res = ZERO
 !
-    do j = 1, n
+    j_loop: do j = 1, n
 !
       do concurrent(i=1:l)
         is_visited(i) = 0
@@ -190,6 +195,11 @@ contains
           end if
         end do
         ic = ix
+        if (ic == -1) then
+          ! NaN/Inf in cost matrix: augmenting path search failed.
+          res = RHUGE
+          exit j_loop
+        end if
       end do
 !
       do concurrent(i=1:m)
@@ -207,7 +217,7 @@ contains
         ic = i
       end do
 !
-    end do
+    end do j_loop
 !
   end subroutine get_piv_T
 !
