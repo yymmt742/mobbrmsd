@@ -31,6 +31,7 @@ module mod_bb_list_so3
   public :: bb_list_so3_statsize
   public :: bb_list_so3_setup
   public :: bb_list_so3_run
+  public :: bb_list_so3_run_joint
   public :: bb_list_so3_upperbound
   public :: bb_list_so3_n_kinds
   public :: bb_list_so3_total_nmol
@@ -1417,5 +1418,274 @@ contains
     end do
   end subroutine cmat_add_perm
 
+
+!| Public entry: joint σ-SO3 B&B (single-kind, D=3, nsym=1 only).
+  subroutine bb_list_so3_run_joint(q, W, S)
+    integer(IK), intent(in)    :: q(*)
+    real(RK), intent(inout)    :: W(*)
+    integer(IK), intent(inout) :: S(*)
+    if (D /= 3 .or. q(QI_NKIND) /= 1 .or. kind_nsym(q, 1) /= 1) return
+    call dfs_so3_joint(q, W, S)
+  end subroutine bb_list_so3_run_joint
+
+!| Joint σ-SO3 DFS: σ-branch when nmol_rem>0; SO3-branch at σ-leaves (nmol_rem=0).
+!  Stack carries per-frame σ state (K_prefix, rem_mols, rem_pos, perm_full)
+!  plus the standard SO3 state (CS, ncs, depth, oct, sb, rad).
+  subroutine dfs_so3_joint(q, W, S)
+    integer(IK), intent(in)    :: q(*)
+    real(RK), intent(inout)    :: W(*)
+    integer(IK), intent(inout) :: S(*)
+
+    integer(IK), parameter :: STK_SIZE_J = 500_IK
+
+    ! SO3 state arrays (same layout as dfs_so3); SAVE avoids 1.4 MB stack allocation.
+    ! Subroutine is not re-entrant, so SAVE is safe.
+    real(RK),    save :: stk_CS(4, MAX_NCS_E, STK_SIZE_J)
+    integer(IK), save :: stk_ncs(STK_SIZE_J), stk_depth(STK_SIZE_J)
+    integer(IK), save :: stk_oct(3, STK_SIZE_J), stk_sb(4, 3, STK_SIZE_J)
+    integer(IK), save :: stk_rad(2, STK_SIZE_J)
+
+    ! σ state arrays (new for joint B&B)
+    real(RK),    save :: stk_K_pref(4, 4, STK_SIZE_J)
+    real(RK),    save :: stk_lam_pref(4, STK_SIZE_J)
+    real(RK),    save :: stk_V_pref(4, 4, STK_SIZE_J)
+    integer(IK), save :: stk_nmol_rem(STK_SIZE_J)
+    integer(IK), save :: stk_rem_mols(MAX_NMOL, STK_SIZE_J)
+    integer(IK), save :: stk_rem_pos(MAX_NMOL, STK_SIZE_J)
+    integer(IK), save :: stk_perm_full(MAX_NMOL, STK_SIZE_J)
+
+    ! Current frame locals
+    integer(IK) :: sp, d_cur, ncs_cur, nmol, nmol_rem_cur
+    integer(IK) :: oct_cur(3), sb_cur(4, 3), rad_cur(2), pair_cur
+    real(RK)    :: CS_cur(4, MAX_NCS_E), axis(4)
+    real(RK)    :: K_pref_cur(4, 4), lam_pref_cur(4), V_pref_cur(4, 4)
+    integer(IK) :: rem_mols_cur(MAX_NMOL), rem_pos_cur(MAX_NMOL)
+    integer(IK) :: perm_full_cur(MAX_NMOL)
+    real(RK)    :: cu_prefix, xL_rem
+    real(RK)    :: Fa_rem(MAX_NMOL, MAX_NMOL)
+    integer(IK) :: perm_rem(MAX_NMOL)
+    logical      :: is_leaf
+    integer(IK) :: n_nodes, ia, ib, ic
+    integer(IK) :: cb_k, cl_k, woff, addr
+    real(RK)    :: r1_cur, r2_cur, r_mid_cur, ax_nrm
+
+    nmol = kind_nmol(q, 1)
+    if (nmol < 1 .or. nmol > MAX_NMOL) return
+
+    cb_k = xcov_cb(q, 1); cl_k = xcov_cl(q, 1); woff = xcov_woff(q, 1)
+    n_nodes = 0
+
+    ! Push root: l=0, nmol_rem=nmol, K_prefix=0, CS=full hemisphere
+    sp = 1
+    stk_K_pref(:, :, sp) = RZERO
+    stk_lam_pref(:, sp)  = RZERO
+    stk_V_pref(:, :, sp) = RZERO
+    stk_nmol_rem(sp) = nmol
+    do ia = 1, nmol
+      stk_rem_mols(ia, sp) = ia; stk_rem_pos(ia, sp) = ia
+    end do
+    stk_perm_full(:, sp) = 0_IK
+    stk_ncs(sp) = 1
+    stk_CS(:, 1, sp) = RZERO; stk_CS(1, 1, sp) = RONE
+    stk_depth(sp) = 0_IK; stk_oct(:, sp) = 0_IK
+    call sb_init(stk_sb(:, :, sp))
+    call rad_init(stk_rad(:, sp))
+
+    do while (sp > 0)
+      ! Pop current frame
+      nmol_rem_cur = stk_nmol_rem(sp)
+      K_pref_cur   = stk_K_pref(:, :, sp)
+      lam_pref_cur = stk_lam_pref(:, sp)
+      V_pref_cur   = stk_V_pref(:, :, sp)
+      if (nmol_rem_cur > 0) then
+        rem_mols_cur(1:nmol_rem_cur) = stk_rem_mols(1:nmol_rem_cur, sp)
+        rem_pos_cur(1:nmol_rem_cur)  = stk_rem_pos(1:nmol_rem_cur, sp)
+      end if
+      perm_full_cur = stk_perm_full(:, sp)
+      ncs_cur = stk_ncs(sp)
+      CS_cur(:, 1:ncs_cur) = stk_CS(:, 1:ncs_cur, sp)
+      d_cur   = stk_depth(sp)
+      oct_cur = stk_oct(:, sp)
+      sb_cur  = stk_sb(:, :, sp)
+      rad_cur = stk_rad(:, sp)
+      call rad_decode(rad_cur, r1_cur, r2_cur)
+      sp = sp - 1
+      n_nodes = n_nodes + 1
+
+      if (nmol_rem_cur > 0) then
+        ! === σ-branch node ===
+        ! Combined UB = cu(K_prefix, CS) + LAP(rem, CS)
+        call fa_eval_cs(q, 1, W, nmol_rem_cur, rem_mols_cur(1:nmol_rem_cur), &
+                        rem_pos_cur(1:nmol_rem_cur), ncs_cur, CS_cur(:, 1:ncs_cur), Fa_rem)
+        call xL_root(nmol_rem_cur, Fa_rem, xL_rem, perm_rem)
+        ! cu(K_prefix, CS): 0 when K_prefix = 0 (l = 0)
+        if (nmol_rem_cur == nmol) then
+          cu_prefix = RZERO
+        else
+          call constrained_upper_flat(K_pref_cur, lam_pref_cur, V_pref_cur, &
+                                       CS_cur(:, 1:ncs_cur), ncs_cur, SO3_TOL, cu_prefix)
+        end if
+        ! Prune: cu_prefix + LAP < val_best ↔ (xL_rem - cu_prefix) > W(W_UPPERBOUND)
+        if (xL_rem - cu_prefix > W(W_UPPERBOUND)) cycle
+
+        ! σ-branch: enumerate all assignments for rem_mols_cur(1) = ia
+        ia = rem_mols_cur(1)
+        do ib = 1, nmol_rem_cur
+          block
+            integer(IK) :: pos_j, new_nmol_rem, new_perm(MAX_NMOL)
+            integer(IK) :: new_rem_mols(MAX_NMOL), new_rem_pos(MAX_NMOL)
+            real(RK)    :: Cij(3, 3), K_ij(4, 4), K_child(4, 4)
+            real(RK)    :: lam_child(4), V_child(4, 4)
+
+            pos_j = rem_pos_cur(ib)
+            addr  = woff + cl_k * (pos_j - 1) + cb_k * (ia - 1) + 1
+            Cij   = RESHAPE(W(addr:addr + 8), [3, 3])
+            call build_K(Cij, K_ij)
+            K_child = K_pref_cur + K_ij
+            call eigh4(K_child, lam_child, V_child)
+
+            ! Build new rem: drop rem_mols(1) from mols, rem_pos(ib) from pos
+            new_nmol_rem = nmol_rem_cur - 1
+            new_rem_mols(1:new_nmol_rem) = rem_mols_cur(2:nmol_rem_cur)
+            do ic = 1, ib - 1
+              new_rem_pos(ic) = rem_pos_cur(ic)
+            end do
+            do ic = ib, new_nmol_rem
+              new_rem_pos(ic) = rem_pos_cur(ic + 1)
+            end do
+            new_perm = perm_full_cur
+            new_perm(ia) = pos_j
+
+            if (sp + 1 > STK_SIZE_J) cycle  ! stack full: skip child
+            sp = sp + 1
+            stk_K_pref(:, :, sp)   = K_child
+            stk_lam_pref(:, sp)    = lam_child
+            stk_V_pref(:, :, sp)   = V_child
+            stk_nmol_rem(sp)       = new_nmol_rem
+            if (new_nmol_rem > 0) then
+              stk_rem_mols(1:new_nmol_rem, sp) = new_rem_mols(1:new_nmol_rem)
+              stk_rem_pos(1:new_nmol_rem, sp)  = new_rem_pos(1:new_nmol_rem)
+            end if
+            stk_perm_full(:, sp)   = new_perm
+            ! Inherit SO3 state unchanged
+            stk_ncs(sp) = ncs_cur
+            stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+            stk_depth(sp) = d_cur
+            stk_oct(:, sp) = oct_cur
+            stk_sb(:, :, sp) = sb_cur
+            stk_rad(:, sp) = rad_cur
+          end block
+        end do
+
+      else
+        ! === SO3-branch node (nmol_rem_cur == 0): K_pref_cur = K_full ===
+        call constrained_upper_flat(K_pref_cur, lam_pref_cur, V_pref_cur, &
+                                     CS_cur(:, 1:ncs_cur), ncs_cur, SO3_TOL, cu_prefix)
+        ! Prune: cu_prefix < val_best ↔ -cu_prefix > W(W_UPPERBOUND)
+        if (-cu_prefix > W(W_UPPERBOUND)) cycle
+        ! Update best: cu_prefix >= val_best (strict >: improvement; =: same value, record perm)
+        W(W_UPPERBOUND) = -cu_prefix
+        S(1:nmol) = perm_full_cur(1:nmol)
+        ! Also update with max_eig(K_full) which is tighter at any CS region
+        if (-lam_pref_cur(4) < W(W_UPPERBOUND)) then
+          W(W_UPPERBOUND) = -lam_pref_cur(4)
+          S(1:nmol) = perm_full_cur(1:nmol)
+        end if
+
+        ! is_leaf: gap closed or depth limit
+        is_leaf = (d_cur >= D_CONV_E) .or. &
+                  (cu_prefix >= lam_pref_cur(4) - CU_CONV_TOL)
+        if (.not. is_leaf .and. sp + 2 <= STK_SIZE_J) then
+          if (d_cur < 3_IK) then
+            ! Axis-aligned octant split
+            if (ncs_cur + 1 <= MAX_NCS_E) then
+              block
+                integer(IK) :: oct_child(3)
+                call so3_axis(d_cur, oct_cur, axis)
+                ! RIGHT child (−axis)
+                sp = sp + 1
+                stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
+                stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+                stk_CS(:, ncs_cur + 1, sp) = -axis
+                oct_child = oct_cur; oct_child(d_cur + 1) = -1_IK
+                stk_oct(:, sp) = oct_child
+                stk_sb(:, :, sp) = sb_cur; stk_rad(:, sp) = rad_cur
+                stk_K_pref(:, :, sp) = K_pref_cur
+                stk_lam_pref(:, sp) = lam_pref_cur; stk_V_pref(:, :, sp) = V_pref_cur
+                stk_nmol_rem(sp) = 0_IK; stk_perm_full(:, sp) = perm_full_cur
+                ! LEFT child (+axis)
+                sp = sp + 1
+                stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
+                stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+                stk_CS(:, ncs_cur + 1, sp) = axis
+                oct_child = oct_cur; oct_child(d_cur + 1) = +1_IK
+                stk_oct(:, sp) = oct_child
+                stk_sb(:, :, sp) = sb_cur; stk_rad(:, sp) = rad_cur
+                stk_K_pref(:, :, sp) = K_pref_cur
+                stk_lam_pref(:, sp) = lam_pref_cur; stk_V_pref(:, :, sp) = V_pref_cur
+                stk_nmol_rem(sp) = 0_IK; stk_perm_full(:, sp) = perm_full_cur
+              end block
+            end if
+          else if (MOD(d_cur - 3_IK, 4_IK) == 3_IK) then
+            ! Radial split (no new halfplane)
+            call rad_midpoint_r(r1_cur, r2_cur, r_mid_cur)
+            ! RIGHT child
+            sp = sp + 1
+            stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur
+            stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+            stk_oct(:, sp) = oct_cur; stk_sb(:, :, sp) = sb_cur
+            call rad_update(rad_cur, .false., stk_rad(:, sp))
+            stk_K_pref(:, :, sp) = K_pref_cur
+            stk_lam_pref(:, sp) = lam_pref_cur; stk_V_pref(:, :, sp) = V_pref_cur
+            stk_nmol_rem(sp) = 0_IK; stk_perm_full(:, sp) = perm_full_cur
+            ! LEFT child
+            sp = sp + 1
+            stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur
+            stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+            stk_oct(:, sp) = oct_cur; stk_sb(:, :, sp) = sb_cur
+            call rad_update(rad_cur, .true., stk_rad(:, sp))
+            stk_K_pref(:, :, sp) = K_pref_cur
+            stk_lam_pref(:, sp) = lam_pref_cur; stk_V_pref(:, :, sp) = V_pref_cur
+            stk_nmol_rem(sp) = 0_IK; stk_perm_full(:, sp) = perm_full_cur
+          else
+            ! Stern-Brocot axis split
+            if (ncs_cur + 1 <= MAX_NCS_E) then
+              pair_cur = sb_split_pair(d_cur)
+              call sb_axis(sb_cur, pair_cur, oct_cur, axis)
+              ax_nrm = SQRT(DOT_PRODUCT(axis, axis))
+              if (ax_nrm > SO3_TOL) then
+                axis = axis / ax_nrm
+              else
+                axis = RZERO; axis(MOD(d_cur, 4_IK) + 1_IK) = RONE
+              end if
+              ! RIGHT child (−axis)
+              sp = sp + 1
+              stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
+              stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+              stk_CS(:, ncs_cur + 1, sp) = -axis
+              stk_oct(:, sp) = oct_cur
+              call sb_update(sb_cur, pair_cur, .false., stk_sb(:, :, sp))
+              stk_rad(:, sp) = rad_cur
+              stk_K_pref(:, :, sp) = K_pref_cur
+              stk_lam_pref(:, sp) = lam_pref_cur; stk_V_pref(:, :, sp) = V_pref_cur
+              stk_nmol_rem(sp) = 0_IK; stk_perm_full(:, sp) = perm_full_cur
+              ! LEFT child (+axis)
+              sp = sp + 1
+              stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
+              stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
+              stk_CS(:, ncs_cur + 1, sp) = axis
+              stk_oct(:, sp) = oct_cur
+              call sb_update(sb_cur, pair_cur, .true., stk_sb(:, :, sp))
+              stk_rad(:, sp) = rad_cur
+              stk_K_pref(:, :, sp) = K_pref_cur
+              stk_lam_pref(:, sp) = lam_pref_cur; stk_V_pref(:, :, sp) = V_pref_cur
+              stk_nmol_rem(sp) = 0_IK; stk_perm_full(:, sp) = perm_full_cur
+            end if
+          end if
+        end if
+      end if
+    end do
+    so3_debug_last_nodes = n_nodes
+  end subroutine dfs_so3_joint
 
 end module mod_bb_list_so3
