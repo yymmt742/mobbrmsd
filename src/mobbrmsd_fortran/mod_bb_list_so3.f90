@@ -16,7 +16,8 @@ module mod_bb_list_so3
                           vanilla_bb_list_destroy => bb_list_destroy, &
                           bb_list_memsize, bb_list_setup, bb_list_run, &
                           bb_list_INDEX_TO_UPPERBOUND, &
-                          bb_list_collect_sigma_classes
+                          bb_list_collect_sigma_classes, &
+                          bb_list_collect_sigma_star
   implicit none
   private
 
@@ -87,6 +88,14 @@ module mod_bb_list_so3
   real(RK)               :: sigma_class_lam(4, MAX_SIGMA_K)
   real(RK)               :: sigma_class_V(4, 4, MAX_SIGMA_K)
   real(RK)               :: sigma_class_lap_rem(MAX_SIGMA_K)
+  ! Precomputed max full-sphere potential = max_k(lam(4,k)+lap_rem(k)) and sigma_star's lam(4).
+  ! Used for a cheap O(1) check in DFS: if max_potential < val_best → prune without CU calls.
+  real(RK)               :: sigma_class_max_potential = -RHUGE
+  ! σ* (greedy-selected path): full C matrix, K4/lam/V; LAP_rem = 0.
+  logical                :: have_sigma_star = .false.
+  real(RK)               :: sigma_star_K4(4, 4)
+  real(RK)               :: sigma_star_lam(4)
+  real(RK)               :: sigma_star_V(4, 4)
   !| Leaf q_star trace: records the DFS leaf's cost-optimal quaternion for each leaf.
   integer(IK), parameter :: MAX_LEAF_TRACE = 5000_IK
   integer(IK) :: so3_debug_leaf_count = 0_IK
@@ -321,6 +330,7 @@ contains
         ! Collect open σ-classes and precompute K4/eigh4 for combined SO3 bound
         block
           real(RK)    :: Cmat_k(DD, MAX_SIGMA_K), lbound_k(MAX_SIGMA_K)
+          real(RK)    :: Cmat_star(DD), lbound_star
           real(RK)    :: K4_k(4, 4), lam_k(4), V_k(4, 4)
           integer(IK) :: ik
           call bb_list_collect_sigma_classes(bblst%q, bblst%s, bb_W, &
@@ -335,6 +345,27 @@ contains
             ! lbound_k = -(max_eig + LAP_rem)  →  LAP_rem = -lbound - max_eig
             sigma_class_lap_rem(ik) = -lbound_k(ik) - lam_k(4)
           end do
+          ! σ* (greedy's selected full assignment): LAP_rem = 0, C_star accumulated at bottom.
+          call bb_list_collect_sigma_star(bblst%q, bblst%s, bb_W, Cmat_star, lbound_star)
+          if (lbound_star < RZERO) then
+            call build_K(RESHAPE(Cmat_star, [3, 3]), K4_k)
+            call eigh4(K4_k, lam_k, V_k)
+            sigma_star_K4 = K4_k
+            sigma_star_lam = lam_k
+            sigma_star_V   = V_k
+            have_sigma_star = .true.
+          else
+            have_sigma_star = .false.
+          end if
+          ! Precompute max potential over all classes (and σ*) for the cheap DFS check.
+          sigma_class_max_potential = -RHUGE
+          do ik = 1, n_sigma_classes
+            sigma_class_max_potential = max(sigma_class_max_potential, &
+              sigma_class_lam(4, ik) + sigma_class_lap_rem(ik))
+          end do
+          if (have_sigma_star) then
+            sigma_class_max_potential = max(sigma_class_max_potential, sigma_star_lam(4))
+          end if
         end block
         call bb_block_destroy(blk)
         call vanilla_bb_list_destroy(bblst)
@@ -342,6 +373,8 @@ contains
       end block
     else
       n_sigma_classes = 0_IK
+      have_sigma_star = .false.
+      sigma_class_max_potential = -RHUGE
       W(W_UPPERBOUND) = RZERO
     end if
   end subroutine bb_list_so3_setup
@@ -695,7 +728,9 @@ contains
       !   ⟺ constrained_upper_flat(K_{σ_i}−K_{σ*}, CS, ncs) ≤ 0
       ! Rigorous for nmol_rem=2 (perm_delta is the only competitor).
       ! For nmol_rem=3: all 5 competitors enumerated explicitly.
-      if (.not. is_leaf .and. have_delta) then
+      ! For nmol_rem≥4: not applied — only perm_delta is checked but n!-2 other
+      !   competitors are not, so the clearance claim would be unsound.
+      if (.not. is_leaf .and. have_delta .and. nmol_rem <= 3_IK) then
         block
           integer(IK) :: ia2, perm_cl(MAX_NMOL), i1, i2
           integer(IK) :: cb_kd, cl_kd, woffd, addr_ib, addr_sig
@@ -829,14 +864,19 @@ contains
         flush(0)
       end if
 
-      ! Combined σ-class bound (placeholder – NOT yet activated).
-      ! σ-class data is collected in setup but pruning is disabled until σ* coverage is added.
-      ! The open classes cover all σ ≠ σ* (the greedy path), but σ* itself must be included
-      ! in the max for the bound to be sound. Infrastructure kept for future implementation.
-      if (.false.) then
+      ! Combined σ-R bound: covers ALL σ via open classes (σ ≠ σ*) + σ* + pruned subtrees.
+      ! Open classes: B_k = constrained_upper(K_k_partial, CS) + LAP_rem_k.
+      ! σ* and pruned subtrees: use lam_max(K_star_full) = sigma_star_lam(4) [unconstrained].
+      !   Pruned subtrees have unconstrained value ≤ lam_max(K_star_full) by σ-B&B pruning rule,
+      !   so their constrained value ≤ lam_max(K_star_full) = sigma_star_lam(4).
+      !   This is always ≥ constrained_upper(K_star, CS) = B_star, so it covers σ* too.
+      if (.not. is_leaf .and. (n_sigma_classes > 0 .or. have_sigma_star)) then
         block
-          real(RK)    :: combined_ub, B_k, cu_k
+          real(RK)    :: combined_ub, B_k, cu_k, val_best_local
           integer(IK) :: ik
+          ! val_best_local = -W(W_UPPERBOUND) >= 0: current best value.
+          ! Prune this CS when combined_ub < val_best_local.
+          val_best_local = -W(W_UPPERBOUND)
           combined_ub = -RHUGE
           do ik = 1, n_sigma_classes
             call constrained_upper_flat(sigma_class_K4(:, :, ik), sigma_class_lam(:, ik), &
@@ -844,8 +884,14 @@ contains
                                         ncs_cur, SO3_TOL, cu_k)
             B_k = cu_k + sigma_class_lap_rem(ik)
             if (B_k > combined_ub) combined_ub = B_k
+            ! Early exit: once combined_ub >= val_best, no pruning is possible.
+            if (combined_ub >= val_best_local) exit
           end do
-          if (-combined_ub > W(W_UPPERBOUND)) then
+          ! Cover σ* and all pruned sigma subtrees via unconstrained lam_max(K_star_full).
+          if (combined_ub < val_best_local .and. have_sigma_star) then
+            if (sigma_star_lam(4) > combined_ub) combined_ub = sigma_star_lam(4)
+          end if
+          if (combined_ub < val_best_local) then
             so3_debug_tight_prunes = so3_debug_tight_prunes + 1
             cycle
           end if

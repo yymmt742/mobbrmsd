@@ -58,6 +58,7 @@ module mod_bb_block
   public :: bb_block_covmat_add
   public :: bb_block_count_open
   public :: bb_block_collect_open_sigma
+  public :: bb_block_collect_sigma_star
   public :: bb_block_destroy
 !
   integer(IK), parameter :: mmap_L = 1
@@ -859,13 +860,17 @@ contains
     real(RK)    :: ub_local
     associate ( &
    &  stree => s_POINTER_TO_S_TREE, &
+   &  qmol  => q_POINTER_TO_Q_MOL, &
    &  qtree => q(INDEX_TO_Q_TREE), &
    &  wtree => q(INDEX_TO_X_TREE), &
    &  ubofs => W(INDEX_TO_OFFSET) &
    &  )
       ub_local = UB - ubofs
       n_k = 0
-      do l = 1, s(stree)
+      ! Iterate ALL nmol levels, not just 1..s(stree): after bb_block_ascend
+      ! performs multi-level ascent, s(stree) = L < nmol but greedy selections
+      ! at levels L+1..nmol are preserved by tree_ascend and must be collected.
+      do l = 1, mol_block_nmol(q(qmol))
         sel = s(stree + l)
         if (sel < 0) cycle
         p1 = tree_level_ptr(q(qtree), l)
@@ -883,6 +888,40 @@ contains
       end do
     end associate
   end subroutine bb_block_collect_open_sigma
+!
+!| Return the C matrix and lbound of the σ* (greedy-selected) path at its deepest level.
+!  After a full greedy descent (maxeval=0), the last selected node accumulates
+!  C_star = Σ_i C_{i,σ*(i)} for all molecules, with lbound = -max_eig(K_star).
+!  NOTE: s(stree) may be < nmol after the ascent in run_bb; always read from the
+!  bottom level (nmol) since selections s(stree+1..nmol) are preserved by ascent.
+  pure subroutine bb_block_collect_sigma_star(q, s, W, Cmat_star, lbound_star)
+    integer(IK), intent(in)  :: q(*), s(*)
+    real(RK), intent(in)     :: W(*)
+    real(RK), intent(out)    :: Cmat_star(DD)
+    real(RK), intent(out)    :: lbound_star
+    integer(IK) :: l, sel, p1, cp, jb
+    associate ( &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qmol  => q_POINTER_TO_Q_MOL, &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  wtree => q(INDEX_TO_X_TREE) &
+   &  )
+      ! Use nmol (the bottom level), not s(stree) which may be < nmol after ascent.
+      l = mol_block_nmol(q(qmol))
+      if (l < 1) then
+        Cmat_star = ZERO; lbound_star = ZERO; return
+      end if
+      sel = s(stree + l)
+      if (sel < 0) then
+        Cmat_star = ZERO; lbound_star = ZERO; return
+      end if
+      p1 = tree_level_ptr(q(qtree), l)
+      cp = p1 + sel
+      jb = wtree + ND * (cp - 1)
+      lbound_star = W(jb)
+      Cmat_star(1:DD) = W(jb + mmap_C - 1 : jb + mmap_C + DD - 2)
+    end associate
+  end subroutine bb_block_collect_sigma_star
 !
 ! util
 !

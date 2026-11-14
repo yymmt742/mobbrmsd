@@ -19,6 +19,7 @@ module mod_bb_list
   public :: bb_list_rotation_matrix
   public :: bb_list_count_open
   public :: bb_list_collect_sigma_classes
+  public :: bb_list_collect_sigma_star
   public :: bb_list_is_finished
   public :: bb_list_destroy
   public :: bb_list_INDEX_TO_AUTOCORR
@@ -579,6 +580,22 @@ contains
    &  q(q(pq)), s(q(ps)), W(q(pw)), &
    &  max_k, n_k, Cmat_k, lbound_k)
   end subroutine bb_list_collect_sigma_classes
+!
+!| Return C matrix and lbound for σ* (greedy-selected path, single block).
+  pure subroutine bb_list_collect_sigma_star(q, s, W, Cmat_star, lbound_star)
+    integer(IK), intent(in)  :: q(*), s(*)
+    real(RK), intent(in)     :: W(*)
+    real(RK), intent(out)    :: Cmat_star(DD)
+    real(RK), intent(out)    :: lbound_star
+    integer(IK) :: pq, ps, pw
+    if (q(bb_list_NUMBER_OF_SPEACIES) /= 1) then
+      Cmat_star = ZERO; lbound_star = ZERO; return
+    end if
+    pq = q_pointer(q); ps = s_pointer(q); pw = w_pointer(q)
+    call bb_block_collect_sigma_star( &
+   &  q(q(pq)), s(q(ps)), W(q(pw)), &
+   &  Cmat_star, lbound_star)
+  end subroutine bb_list_collect_sigma_star
 !
 !| destractor
   pure elemental subroutine bb_list_destroy(this)
