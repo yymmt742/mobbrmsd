@@ -15,7 +15,8 @@ module mod_bb_list_so3
                           vanilla_bb_list_init => bb_list_init, &
                           vanilla_bb_list_destroy => bb_list_destroy, &
                           bb_list_memsize, bb_list_setup, bb_list_run, &
-                          bb_list_INDEX_TO_UPPERBOUND
+                          bb_list_INDEX_TO_UPPERBOUND, &
+                          bb_list_collect_sigma_classes
   implicit none
   private
 
@@ -78,6 +79,14 @@ module mod_bb_list_so3
   !| Tight B&B prune counter: nodes pruned by tight bound (max_σ cu(K_σ,CS) < val_best).
   !  Reset at the start of each dfs_so3 call.
   integer(IK) :: so3_debug_tight_prunes = 0_IK
+  ! σ-class data for combined SO3 bound (single-kind, D=3 only).
+  ! Populated in bb_list_so3_setup after vanilla greedy descent.
+  integer(IK), parameter :: MAX_SIGMA_K = 50_IK
+  integer(IK)            :: n_sigma_classes = 0_IK
+  real(RK)               :: sigma_class_K4(4, 4, MAX_SIGMA_K)
+  real(RK)               :: sigma_class_lam(4, MAX_SIGMA_K)
+  real(RK)               :: sigma_class_V(4, 4, MAX_SIGMA_K)
+  real(RK)               :: sigma_class_lap_rem(MAX_SIGMA_K)
   !| Leaf q_star trace: records the DFS leaf's cost-optimal quaternion for each leaf.
   integer(IK), parameter :: MAX_LEAF_TRACE = 5000_IK
   integer(IK) :: so3_debug_leaf_count = 0_IK
@@ -279,7 +288,7 @@ contains
   end function bb_list_so3_statsize
 
 !| Compute xcov for all kinds and initialise W(UB) = 0, S = 0.
-  pure subroutine bb_list_so3_setup(q, W, S, X, Y)
+  subroutine bb_list_so3_setup(q, W, S, X, Y)
     integer(IK), intent(in)    :: q(*)
     real(RK), intent(inout)    :: W(*)
     integer(IK), intent(inout) :: S(*)
@@ -308,12 +317,31 @@ contains
         allocate(bb_W(bb_list_memsize(bblst%q)))
         call bb_list_setup(bblst%q, bblst%s, X, Y, bb_W)
         call bb_list_run(bblst%q, bblst%s, bb_W, maxeval=0_IK)
-        W(W_UPPERBOUND) = bb_W(bb_list_INDEX_TO_UPPERBOUND)
+        W(W_UPPERBOUND) = RZERO  ! DFS starts from 0; vanilla greedy provides σ-class data only
+        ! Collect open σ-classes and precompute K4/eigh4 for combined SO3 bound
+        block
+          real(RK)    :: Cmat_k(DD, MAX_SIGMA_K), lbound_k(MAX_SIGMA_K)
+          real(RK)    :: K4_k(4, 4), lam_k(4), V_k(4, 4)
+          integer(IK) :: ik
+          call bb_list_collect_sigma_classes(bblst%q, bblst%s, bb_W, &
+                                             MAX_SIGMA_K, n_sigma_classes, &
+                                             Cmat_k, lbound_k)
+          do ik = 1, n_sigma_classes
+            call build_K(RESHAPE(Cmat_k(1:DD, ik), [3, 3]), K4_k)
+            call eigh4(K4_k, lam_k, V_k)
+            sigma_class_K4(:, :, ik) = K4_k
+            sigma_class_lam(:, ik)   = lam_k
+            sigma_class_V(:, :, ik)  = V_k
+            ! lbound_k = -(max_eig + LAP_rem)  →  LAP_rem = -lbound - max_eig
+            sigma_class_lap_rem(ik) = -lbound_k(ik) - lam_k(4)
+          end do
+        end block
         call bb_block_destroy(blk)
         call vanilla_bb_list_destroy(bblst)
         deallocate(bb_W)
       end block
     else
+      n_sigma_classes = 0_IK
       W(W_UPPERBOUND) = RZERO
     end if
   end subroutine bb_list_so3_setup
@@ -580,48 +608,6 @@ contains
         cycle
       end if
 
-      ! Tight B&B: for nmol_rem=3 enumerate all 3!=6 permutations and compute
-      ! constrained_upper(K_σ, CS) for each. Prune if max_σ ub_σ < val_best.
-      ! Hypothesis: q* ∉ CS → max_{q∈CS} max_σ val(σ,q) < val_star → prune.
-      if (nmol_rem == 3_IK) then
-        block
-          integer(IK) :: i1t, i2t, i3t, ia2t, ipost, addrt
-          integer(IK) :: cb_kdt, cl_kdt, woffdt
-          real(RK)    :: C_t(3, 3), K_t(4, 4), K_enum(4, 4)
-          real(RK)    :: lam_t(4), V_t(4, 4), ub_t, ub_max_t
-          cb_kdt = xcov_cb(q, 1); cl_kdt = xcov_cl(q, 1); woffdt = xcov_woff(q, 1)
-          ub_max_t = -RHUGE
-          do i1t = 1_IK, 3_IK
-            do i2t = 1_IK, 3_IK
-              if (i2t == i1t) cycle
-              i3t = 6_IK - i1t - i2t
-              K_enum = RZERO
-              do ia2t = 1_IK, 3_IK
-                select case (ia2t)
-                  case (1_IK); ipost = i1t
-                  case (2_IK); ipost = i2t
-                  case default; ipost = i3t
-                end select
-                addrt = woffdt + cl_kdt * (rem_pos(ipost) - 1) &
-                       + cb_kdt * (rem_mols(ia2t) - 1) + 1
-                C_t = RESHAPE(W(addrt:addrt + 8), [3, 3])
-                call build_K(C_t, K_t)
-                K_enum = K_enum + K_t
-              end do
-              call eigh4(K_enum, lam_t, V_t)
-              call constrained_upper_flat(K_enum, lam_t, V_t, CS_cur(:, 1:ncs_cur), &
-                                          ncs_cur, SO3_TOL, ub_t)
-              if (ub_t > ub_max_t) ub_max_t = ub_t
-            end do
-          end do
-          ! -ub_max_t > W(W_UPPERBOUND)  ⟺  ub_max_t < val_best  ⟹ prune
-          if (-ub_max_t > W(W_UPPERBOUND)) then
-            so3_debug_tight_prunes = so3_debug_tight_prunes + 1_IK
-            cycle
-          end if
-        end block
-      end if
-
       ! Evaluate exact UB for LAP-suggested perm(s); declare leaf when perm is CS-optimal.
       block
         integer(IK) :: perm_try(MAX_NMOL), perm_full_rem(MAX_NMOL)
@@ -663,12 +649,11 @@ contains
             end do
             S(1:nmol) = perm_full(1:nmol)
           end if
-          ! At forced leaf: constrained_upper may underestimate max_eig when q* is near a
-          ! halfplane boundary. Use the unconstrained max eigenvalue (already computed by eigh4)
-          ! so the perm with the highest true max_eig is tracked, not just the best in CS.
-          ! This is sound: max_eig(K_perm) ≥ obj(K_perm), so using it tightens W without
-          ! incorrect pruning (subtrees with higher LAP UB still survive).
-          if (d_cur >= D_CONV_E .and. -lam_tot(4) < W(W_UPPERBOUND)) then
+          ! At every node: constrained_upper may underestimate max_eig when q* is at a
+          ! halfplane boundary (gap fires early, before D_CONV_E depth). Use unconstrained
+          ! max_eig (already from eigh4) to track the true best perm across all CS regions.
+          ! Sound: max_eig ≥ constrained_upper; subtrees with higher LAP UB still survive.
+          if (-lam_tot(4) < W(W_UPPERBOUND)) then
             W(W_UPPERBOUND) = -lam_tot(4)
             perm_full(1:nmol) = 0_IK
             do ia = 1, nmol_rem
@@ -844,6 +829,29 @@ contains
         flush(0)
       end if
 
+      ! Combined σ-class bound (placeholder – NOT yet activated).
+      ! σ-class data is collected in setup but pruning is disabled until σ* coverage is added.
+      ! The open classes cover all σ ≠ σ* (the greedy path), but σ* itself must be included
+      ! in the max for the bound to be sound. Infrastructure kept for future implementation.
+      if (.false.) then
+        block
+          real(RK)    :: combined_ub, B_k, cu_k
+          integer(IK) :: ik
+          combined_ub = -RHUGE
+          do ik = 1, n_sigma_classes
+            call constrained_upper_flat(sigma_class_K4(:, :, ik), sigma_class_lam(:, ik), &
+                                        sigma_class_V(:, :, ik), CS_cur(:, 1:ncs_cur), &
+                                        ncs_cur, SO3_TOL, cu_k)
+            B_k = cu_k + sigma_class_lap_rem(ik)
+            if (B_k > combined_ub) combined_ub = B_k
+          end do
+          if (-combined_ub > W(W_UPPERBOUND)) then
+            so3_debug_tight_prunes = so3_debug_tight_prunes + 1
+            cycle
+          end if
+        end block
+      end if
+
       if (.not. is_leaf .and. sp + 2 <= STK_SIZE_E) then
         if (d_cur < 3_IK) then
           ! Axis-aligned split; oct records the sign choice; SB state unchanged.
@@ -960,24 +968,55 @@ contains
               axis(MOD(d_cur, 4_IK) + 1_IK) = RONE
             end if
           end block
-          ! RIGHT child (−axis)
-          sp = sp + 1
-          stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
-          stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
-          stk_CS(:, ncs_cur + 1, sp) = -axis
-          stk_oct(:, sp) = oct_cur
-          stk_sb(:, :, sp) = sb_cur
-          stk_rad(:, sp) = rad_cur
-          stk_pid(sp) = n_nodes
-          ! LEFT child (+axis)
-          sp = sp + 1
-          stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_cur + 1
-          stk_CS(:, 1:ncs_cur, sp) = CS_cur(:, 1:ncs_cur)
-          stk_CS(:, ncs_cur + 1, sp) = axis
-          stk_oct(:, sp) = oct_cur
-          stk_sb(:, :, sp) = sb_cur
-          stk_rad(:, sp) = rad_cur
-          stk_pid(sp) = n_nodes
+          ! Inline Stage-1 on each child of σ-boundary split.
+          ! Sound: each child is a subset of CS; Stage-1 (LAP UB) for the child
+          ! is a valid upper bound on max_{q∈child,σ} val(σ,q). If < val_best → prune child.
+          ! Polynomial: 2 × [fa_eval_cs + xL_root] = O(n³) extra per Phase-0 node.
+          block
+            real(RK)    :: CS_ch(4, MAX_NCS_E)
+            real(RK)    :: Fa_ch(MAX_NMOL, MAX_NMOL), xL_ch, delta_ch
+            integer(IK) :: perm_ch(MAX_NMOL), ncs_ch
+            ncs_ch = ncs_cur + 1
+            CS_ch(:, 1:ncs_cur) = CS_cur(:, 1:ncs_cur)
+            ! RIGHT child (−axis): CS₋ (σ_L side)
+            CS_ch(:, ncs_ch) = -axis
+            call fa_eval_cs(q, 1, W, nmol_rem, rem_mols, rem_pos, ncs_ch, CS_ch(:, 1:ncs_ch), Fa_ch)
+            if (nmol_rem > 1) then
+              call xL_root_gap(nmol_rem, Fa_ch, xL_ch, perm_ch, delta_ch)
+            else
+              call xL_root(nmol_rem, Fa_ch, xL_ch, perm_ch)
+            end if
+            if (xL_ch > W(W_UPPERBOUND)) then
+              so3_debug_tight_prunes = so3_debug_tight_prunes + 1_IK
+            else
+              sp = sp + 1
+              stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_ch
+              stk_CS(:, 1:ncs_ch, sp) = CS_ch(:, 1:ncs_ch)
+              stk_oct(:, sp) = oct_cur
+              stk_sb(:, :, sp) = sb_cur
+              stk_rad(:, sp) = rad_cur
+              stk_pid(sp) = n_nodes
+            end if
+            ! LEFT child (+axis): CS₊ (σ* side)
+            CS_ch(:, ncs_ch) = axis
+            call fa_eval_cs(q, 1, W, nmol_rem, rem_mols, rem_pos, ncs_ch, CS_ch(:, 1:ncs_ch), Fa_ch)
+            if (nmol_rem > 1) then
+              call xL_root_gap(nmol_rem, Fa_ch, xL_ch, perm_ch, delta_ch)
+            else
+              call xL_root(nmol_rem, Fa_ch, xL_ch, perm_ch)
+            end if
+            if (xL_ch > W(W_UPPERBOUND)) then
+              so3_debug_tight_prunes = so3_debug_tight_prunes + 1_IK
+            else
+              sp = sp + 1
+              stk_depth(sp) = d_cur + 1; stk_ncs(sp) = ncs_ch
+              stk_CS(:, 1:ncs_ch, sp) = CS_ch(:, 1:ncs_ch)
+              stk_oct(:, sp) = oct_cur
+              stk_sb(:, :, sp) = sb_cur
+              stk_rad(:, sp) = rad_cur
+              stk_pid(sp) = n_nodes
+            end if
+          end block
         else
           ! Phase 1 or 2 in 4-cycle: Stern-Brocot axis split (V2/V3 halfplane).
           if (ncs_cur + 1 > MAX_NCS_E) goto 100

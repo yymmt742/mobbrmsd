@@ -80,6 +80,7 @@ module mod_tree
   public :: tree_queue_is_bottom
   public :: tree_level_ptr
   public :: tree_level_nnodes
+  public :: tree_count_open
 !
 !| Factorial tree.<br>
 !   @note
@@ -735,6 +736,37 @@ contains
     integer(IK)             :: res
     res = q(qr + (p - 1) * queue_blocksize + qn - 1)
   end function tree_level_nnodes
+!
+!| Count open (viable) sibling nodes at all selected levels.
+!  Returns K = number of σ-class subtrees remaining open (not yet explored or pruned).
+!  For each level l ≤ current_level where a node is selected,
+!  counts sibling nodes with W(1,i) < UB that have NOT been selected.
+!  (The current path itself is fully explored after one descent; it is not counted.)
+  pure function tree_count_open(q, s, ld, UB, W) result(res)
+    integer(IK), intent(in) :: q(*)
+!!  header
+    integer(IK), intent(in) :: s(*)
+!!  state
+    integer(IK), intent(in) :: ld
+!!  leading dimension of W
+    real(RK), intent(in)    :: UB
+!!  current upperbound
+    real(RK), intent(in)    :: W(ld, *)
+!!  work array
+    integer(IK)             :: res, l, sel, p1, pn, cp, i
+    res = 0
+    do l = 1, s(sl)
+      sel = s(sr + l - 1)
+      if (sel < 0) cycle
+      p1 = tree_level_ptr(q, l)
+      pn = p1 + tree_level_nnodes(q, l) - 1
+      cp = p1 + sel
+      do i = p1, pn
+        if (i == cp) cycle
+        if (W(1, i) < UB) res = res + 1
+      end do
+    end do
+  end function tree_count_open
 !
 end module mod_tree
 

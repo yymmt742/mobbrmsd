@@ -19,7 +19,7 @@
 !
 module mod_bb_block
   use mod_params, only: IK, RK, ONE => RONE, ZERO => RZERO, RHUGE
-  use mod_dimspec_functions, only: D, ND
+  use mod_dimspec_functions, only: D, DD, ND
   use mod_mol_block
   use mod_c_matrix
   use mod_f_matrix
@@ -56,6 +56,8 @@ module mod_bb_block
   public :: bb_block_swap_indices
   public :: bb_block_swap_y
   public :: bb_block_covmat_add
+  public :: bb_block_count_open
+  public :: bb_block_collect_open_sigma
   public :: bb_block_destroy
 !
   integer(IK), parameter :: mmap_L = 1
@@ -819,6 +821,68 @@ contains
       end block
     end associate
   end subroutine bb_block_covmat_add
+!
+!| Count open (viable) σ-class subtrees in this block's factorial tree.
+!  Returns K = 1 (current subtree) + number of unselected siblings with node_bound < UB.
+  pure function bb_block_count_open(UB, q, s, W) result(res)
+    real(RK), intent(in)    :: UB
+    !! global upper bound (before species offset)
+    integer(IK), intent(in) :: q(*)
+    !! header
+    integer(IK), intent(in) :: s(*)
+    !! state
+    real(RK), intent(in)    :: W(*)
+    !! work array
+    integer(IK)             :: res
+    associate ( &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  wtree => q(INDEX_TO_X_TREE), &
+   &  ubofs => W(INDEX_TO_OFFSET) &
+   &  )
+      res = tree_count_open(q(qtree), s(stree), ND, UB - ubofs, W(wtree))
+    end associate
+  end function bb_block_count_open
+!
+!| Collect open σ-class subtrees: C-matrices and lbounds for each unselected sibling
+!  node with lbound < UB.  Caller pre-allocates Cmat_k(DD,max_k) and lbound_k(max_k).
+!  Returns n_k ≤ max_k entries; stops early if max_k is reached.
+  pure subroutine bb_block_collect_open_sigma(UB, q, s, W, max_k, n_k, Cmat_k, lbound_k)
+    real(RK), intent(in)    :: UB
+    integer(IK), intent(in) :: q(*), s(*)
+    real(RK), intent(in)    :: W(*)
+    integer(IK), intent(in) :: max_k
+    integer(IK), intent(out) :: n_k
+    real(RK), intent(out)   :: Cmat_k(DD, max_k)
+    real(RK), intent(out)   :: lbound_k(max_k)
+    integer(IK) :: l, sel, p1, pn, cp, i, jb
+    real(RK)    :: ub_local
+    associate ( &
+   &  stree => s_POINTER_TO_S_TREE, &
+   &  qtree => q(INDEX_TO_Q_TREE), &
+   &  wtree => q(INDEX_TO_X_TREE), &
+   &  ubofs => W(INDEX_TO_OFFSET) &
+   &  )
+      ub_local = UB - ubofs
+      n_k = 0
+      do l = 1, s(stree)
+        sel = s(stree + l)
+        if (sel < 0) cycle
+        p1 = tree_level_ptr(q(qtree), l)
+        pn = p1 + tree_level_nnodes(q(qtree), l) - 1
+        cp = p1 + sel
+        do i = p1, pn
+          if (i == cp) cycle
+          jb = wtree + ND * (i - 1)
+          if (W(jb) >= ub_local) cycle
+          if (n_k >= max_k) return
+          n_k = n_k + 1
+          lbound_k(n_k) = W(jb)
+          Cmat_k(1:DD, n_k) = W(jb + mmap_C - 1 : jb + mmap_C + DD - 2)
+        end do
+      end do
+    end associate
+  end subroutine bb_block_collect_open_sigma
 !
 ! util
 !

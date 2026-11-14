@@ -191,6 +191,12 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
       ${sources}
       ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list.f90
       )
+    if(dims STREQUAL "3d")
+      ADDTEST(measure_sigma_K_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/measure_sigma_K.f90
+        )
+    endif()
     list(APPEND sources
       ${CMAKE_CURRENT_SOURCE_DIR}/../mod_mobbrmsd_header.f90
       ${CMAKE_CURRENT_SOURCE_DIR}/../mod_mobbrmsd_state.f90

@@ -17,6 +17,8 @@ module mod_bb_list
   public :: bb_list_swap_y
   public :: bb_list_swap_indices
   public :: bb_list_rotation_matrix
+  public :: bb_list_count_open
+  public :: bb_list_collect_sigma_classes
   public :: bb_list_is_finished
   public :: bb_list_destroy
   public :: bb_list_INDEX_TO_AUTOCORR
@@ -530,6 +532,53 @@ contains
       res = bb_block_tree_is_finished(q(bq), s(bs))
     end associate
   end function bb_list_is_finished
+!
+!| Count open (viable) σ-class subtrees across all blocks.
+!  Returns K = product of bb_block_count_open over all blocks.
+!  For single-block: K = bb_block_count_open.
+!  For multi-block: K = product over blocks (exponential — use only for single-block case).
+  pure function bb_list_count_open(q, s, W) result(res)
+    integer(IK), intent(in) :: q(*)
+    !! header
+    integer(IK), intent(in) :: s(*)
+    !! state
+    real(RK), intent(in)    :: W(*)
+    !! work array
+    integer(IK)             :: res, i, pq, ps, pw
+    associate ( &
+   &  n_block => q(bb_list_NUMBER_OF_SPEACIES), &
+   &  ub => W(bb_list_INDEX_TO_UPPERBOUND) &
+   &  )
+      pq = q_pointer(q)
+      ps = s_pointer(q)
+      pw = w_pointer(q)
+      res = 1
+      do i = 0, n_block - 1
+        res = res * bb_block_count_open(ub, q(q(pq + i)), s(q(ps + i)), W(q(pw + i)))
+      end do
+    end associate
+  end function bb_list_count_open
+!
+!| Collect open σ-class C-matrices and lbounds for the single block.
+!  Only valid when q(bb_list_NUMBER_OF_SPEACIES) == 1; sets n_k=0 otherwise.
+  pure subroutine bb_list_collect_sigma_classes(q, s, W, max_k, n_k, Cmat_k, lbound_k)
+    integer(IK), intent(in)  :: q(*), s(*)
+    real(RK), intent(in)     :: W(*)
+    integer(IK), intent(in)  :: max_k
+    integer(IK), intent(out) :: n_k
+    real(RK), intent(out)    :: Cmat_k(DD, max_k)
+    real(RK), intent(out)    :: lbound_k(max_k)
+    integer(IK)              :: pq, ps, pw
+    n_k = 0
+    if (q(bb_list_NUMBER_OF_SPEACIES) /= 1) return
+    pq = q_pointer(q)
+    ps = s_pointer(q)
+    pw = w_pointer(q)
+    call bb_block_collect_open_sigma( &
+   &  W(bb_list_INDEX_TO_UPPERBOUND), &
+   &  q(q(pq)), s(q(ps)), W(q(pw)), &
+   &  max_k, n_k, Cmat_k, lbound_k)
+  end subroutine bb_list_collect_sigma_classes
 !
 !| destractor
   pure elemental subroutine bb_list_destroy(this)
