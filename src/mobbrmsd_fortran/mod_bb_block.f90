@@ -894,11 +894,12 @@ contains
 !  C_star = Σ_i C_{i,σ*(i)} for all molecules, with lbound = -max_eig(K_star).
 !  NOTE: s(stree) may be < nmol after the ascent in run_bb; always read from the
 !  bottom level (nmol) since selections s(stree+1..nmol) are preserved by ascent.
-  pure subroutine bb_block_collect_sigma_star(q, s, W, Cmat_star, lbound_star)
+  pure subroutine bb_block_collect_sigma_star(q, s, W, Cmat_star, lbound_star, perm_star)
     integer(IK), intent(in)  :: q(*), s(*)
     real(RK), intent(in)     :: W(*)
     real(RK), intent(out)    :: Cmat_star(DD)
     real(RK), intent(out)    :: lbound_star
+    integer(IK), intent(out) :: perm_star(*)
     integer(IK) :: l, sel, p1, cp, jb
     associate ( &
    &  stree => s_POINTER_TO_S_TREE, &
@@ -920,6 +921,9 @@ contains
       jb = wtree + ND * (cp - 1)
       lbound_star = W(jb)
       Cmat_star(1:DD) = W(jb + mmap_C - 1 : jb + mmap_C + DD - 2)
+      ! Decode greedy σ* permutation from saved path selections s(stree+1..stree+l).
+      ! s(stree + l_idx) = iper*nsym + isym for level l_idx (0-based iper into remaining).
+      call tree_sequence_to_permutation(q(qtree), s(stree + 1), perm_star)
     end associate
   end subroutine bb_block_collect_sigma_star
 !

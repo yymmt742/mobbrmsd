@@ -12,7 +12,7 @@
 !
 !  δ_proxy = min over halfplanes of |axis · q*|  ≈ sin(θ_boundary) ≈ θ for small θ.
 program test_gap_scaling
-  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper
+  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper => constrained_upper_flat
   use mod_so3_axis, only: sb_init, sb_axis, sb_update
   use mod_params, only: IK, RK, RZERO, RONE
   implicit none

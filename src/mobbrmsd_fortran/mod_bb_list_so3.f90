@@ -97,6 +97,7 @@ module mod_bb_list_so3
   real(RK)               :: sigma_star_K4(4, 4)
   real(RK)               :: sigma_star_lam(4)
   real(RK)               :: sigma_star_V(4, 4)
+  integer(IK)            :: sigma_star_perm(MAX_NMOL)
   !| Leaf q_star trace: records the DFS leaf's cost-optimal quaternion for each leaf.
   integer(IK), parameter :: MAX_LEAF_TRACE = 5000_IK
   integer(IK) :: so3_debug_leaf_count = 0_IK
@@ -347,7 +348,8 @@ contains
             sigma_class_lap_rem(ik) = -lbound_k(ik) - lam_k(4)
           end do
           ! σ* (greedy's selected full assignment): LAP_rem = 0, C_star accumulated at bottom.
-          call bb_list_collect_sigma_star(bblst%q, bblst%s, bb_W, Cmat_star, lbound_star)
+          call bb_list_collect_sigma_star(bblst%q, bblst%s, bb_W, Cmat_star, lbound_star, &
+            sigma_star_perm)
           if (lbound_star < RZERO) then
             call build_K(RESHAPE(Cmat_star, [3, 3]), K4_k)
             call eigh4(K4_k, lam_k, V_k)
@@ -357,6 +359,7 @@ contains
             have_sigma_star = .true.
           else
             have_sigma_star = .false.
+            sigma_star_perm(1:nmol_k) = [(ik, ik=1,nmol_k)]
           end if
           ! Precompute max potential over all classes (and σ*) for the cheap DFS check.
           sigma_class_max_potential = -RHUGE
