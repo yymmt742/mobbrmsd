@@ -36,7 +36,7 @@ program test_bb_list_so3
   call test_setup_run_upperbound()
 
 #ifdef USE_DIM3
-  call u%init('bb_list_so3: correctness vs brute-force (nmol=3,4,5, napm=1)')
+  call u%init('bb_list_so3_run_joint: correctness vs brute-force (nmol=3,4,5, napm=1)')
   call test_correctness_vs_brute_force()
 #endif
 
@@ -218,7 +218,7 @@ contains
     do i_trial = 1, n_trials
       call random_coords(nmol, X, Y)
       call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run(b%q, W, S)
+      call bb_list_so3_run_joint(b%q, W, S)
       bb_ub = -W(bb_list_so3_INDEX_UPPERBOUND)   ! = max_sigma lambda_max(K_sigma) per B&B
       call brute_force_max(nmol, X, Y, bf_ub)
       if (ABS(bf_ub - bb_ub) > 1.0E-4_RK) then
