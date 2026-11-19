@@ -323,7 +323,8 @@ class SO3BB:
 
     def __init__(self, K: np.ndarray, *, d_init: int = 3, so3_budget: int = 0,
                  d_conv: int = 60, max_iter_ao: int = 20, n_ao_restarts: int = 1,
-                 var_order: str = 'max_spread', use_hybrid_ub: bool = False):
+                 var_order: str = 'max_spread', use_hybrid_ub: bool = False,
+                 A: np.ndarray = None, B: np.ndarray = None):
         assert K.ndim == 4 and K.shape[0] == K.shape[1] and K.shape[2] == K.shape[3] == 4
         self.K = K
         self.nmol = K.shape[0]
@@ -340,8 +341,109 @@ class SO3BB:
         for i in range(nm):
             for j in range(nm):
                 self._S[i, j] = float(np.linalg.eigvalsh(K[i, j])[-1])
+        # Optional atom coordinates for lower-bound pruning (C++ calculate_lower_graph)
+        if A is not None and B is not None:
+            self._A = np.asarray(A, float)   # (n, 3)
+            self._B = np.asarray(B, float)   # (n, 3)
+            self._B_norms = np.linalg.norm(self._B, axis=1)  # (n,)
+            self._sum_sq = float(np.sum(self._A**2) + np.sum(self._B**2))
+        else:
+            self._A = None
+            self._B = None
+            self._B_norms = None
+            self._sum_sq = None
 
     # ── helpers ────────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _quaternion_to_rotation(q: np.ndarray) -> np.ndarray:
+        """Unit quaternion [w, x, y, z] → 3×3 rotation matrix."""
+        w, x, y, z = q
+        return np.array([
+            [1 - 2*(y*y + z*z),     2*(x*y - z*w),     2*(x*z + y*w)],
+            [    2*(x*y + z*w), 1 - 2*(x*x + z*z),     2*(y*z - x*w)],
+            [    2*(x*z - y*w),     2*(y*z + x*w), 1 - 2*(x*x + y*y)],
+        ])
+
+    @staticmethod
+    def _kbest_lap(M: np.ndarray, K: int) -> tuple[list, list]:
+        """K-best LAP: returns (costs, cols) of K cheapest assignments by cost.
+
+        For n <= 7 enumerates all n! permutations (exact).
+        For n > 7 uses an edge-exclusion frontier (Murty-style).
+        """
+        import heapq as _hq
+        from itertools import permutations as _perms
+        from scipy.optimize import linear_sum_assignment as _lap
+        n = M.shape[0]
+        if K <= 0:
+            return [], []
+        if n <= 7:
+            entries = sorted(
+                (float(sum(M[i, p[i]] for i in range(n))), list(p))
+                for p in _perms(range(n))
+            )
+            K_eff = min(K, len(entries))
+            return (
+                [e[0] for e in entries[:K_eff]],
+                [np.array(e[1], dtype=int) for e in entries[:K_eff]],
+            )
+        # Frontier approach for larger n
+        _r, col1 = _lap(M)
+        cost1 = float(M[_r, col1].sum())
+        best_costs = [cost1]
+        best_cols  = [col1.copy()]
+        if K == 1:
+            return best_costs, best_cols
+        frontier: list = []
+        seen = {tuple(col1)}
+        for i in range(n):
+            M2 = M.copy()
+            M2[i, int(col1[i])] = np.inf
+            r2, c2 = _lap(M2)
+            cost2 = float(M2[r2, c2].sum())
+            c2t = tuple(c2)
+            if c2t not in seen:
+                _hq.heappush(frontier, (cost2, c2t, frozenset([(i, int(col1[i]))])))
+        while len(best_costs) < K and frontier:
+            ck, ckt, excl = _hq.heappop(frontier)
+            if ckt in seen:
+                continue
+            seen.add(ckt)
+            ck_arr = np.array(ckt, dtype=int)
+            best_costs.append(ck)
+            best_cols.append(ck_arr)
+            for i in range(n):
+                edge = (i, int(ck_arr[i]))
+                if edge not in excl:
+                    new_excl = excl | {edge}
+                    M3 = M.copy()
+                    for ei, ej in new_excl:
+                        M3[ei, ej] = np.inf
+                    r3, c3 = _lap(M3)
+                    cost3 = float(M3[r3, c3].sum())
+                    c3t = tuple(c3)
+                    if c3t not in seen:
+                        _hq.heappush(frontier, (cost3, c3t, new_excl))
+        return best_costs, best_cols
+
+    def _lower_bound_sum(self, q0c: np.ndarray, child_diam: float) -> float:
+        """Lower bound on sum of squared distances over SO(3) cube (C++ calculate_lower_graph).
+
+        M[i,j] = max(0, ||A[j] - R*B[i]|| - gamma_i)^2
+        LB = LAP_min(M)   where R = rotation at cube center q0c
+        """
+        from scipy.optimize import linear_sum_assignment
+        R = SO3BB._quaternion_to_rotation(q0c)      # 3×3
+        RB = self._B @ R.T                           # (n, 3)
+        gamma = 2.0 * np.sin(min(np.sqrt(3) * child_diam / 2.0, np.pi / 2.0)) \
+                * self._B_norms                      # (n,)
+        # diff[i,j] = A[j] - R*B[i],  dist[i,j] = ||diff[i,j]||
+        diff = self._A[np.newaxis, :, :] - RB[:, np.newaxis, :]  # (n, n, 3)
+        dist = np.linalg.norm(diff, axis=2)          # (n, n)
+        M = np.maximum(0.0, dist - gamma[:, np.newaxis]) ** 2
+        row, col = linear_sum_assignment(M)
+        return float(M[row, col].sum())
 
     def _K_full(self, perm: np.ndarray) -> np.ndarray:
         return sum(self.K[i, int(perm[i])] for i in range(self.nmol))
@@ -913,7 +1015,12 @@ class SO3BB:
         t0 = time.perf_counter()
         result = BBResult()
 
-        val_best, perm_best, q_best = self.warmstart_ao()
+        lb_mode = self._A is not None
+        if lb_mode:
+            # C++-equivalent: identity warmstart (single AO from R=I)
+            val_best, perm_best, q_best = self._local_ao(np.array([1., 0., 0., 0.]))
+        else:
+            val_best, perm_best, q_best = self.warmstart_ao()
         result.val  = val_best
         result.perm = perm_best.copy()
         result.q_opt = q_best.copy()
@@ -921,21 +1028,20 @@ class SO3BB:
             print(f"[warmstart] val={val_best:.6f}  perm={perm_best}", flush=True)
 
         nm = self.nmol
-        mols = list(range(nm))
 
-        # Priority queue: (-ub, counter, center, diameter)
         counter = 0
         heap: list = []
 
-        def _ub_and_push(center: np.ndarray, diameter: float) -> None:
-            nonlocal counter
-            q0 = SO3BB._rodrigues_to_quaternion(center)
-            _, ub = self._rodrigues_lap_ub(q0, diameter)
-            if ub > result.val + 1e-10:
-                heapq.heappush(heap, (-ub, counter, center.copy(), diameter))
-                counter += 1
-
-        _ub_and_push(np.zeros(3), np.pi)
+        # LB mode: heap = (lb, counter, center, diam, ub)  min-heap by lb
+        # UB mode: heap = (-ub, counter, center, diam)     max-heap by ub
+        q0_root = SO3BB._rodrigues_to_quaternion(np.zeros(3))
+        _, ub_root = self._rodrigues_lap_ub(q0_root, np.pi)
+        if lb_mode:
+            heapq.heappush(heap, (0.0, counter, np.zeros(3), np.pi, ub_root))
+        else:
+            if ub_root > result.val + 1e-10:
+                heapq.heappush(heap, (-ub_root, counter, np.zeros(3), np.pi))
+        counter += 1
 
         n_nodes = 0
         DIRECTIONS = np.array([[s1, s2, s3]
@@ -944,10 +1050,17 @@ class SO3BB:
                                 for s3 in (1., -1.)])  # 8 x 3
 
         while heap and n_nodes < max_iter:
-            neg_ub, _, center, diameter = heapq.heappop(heap)
-            ub = -neg_ub
-            if ub <= result.val + 1e-10:
-                continue   # stale entry
+            if lb_mode:
+                lb_stored, _, center, diameter, ub_stored = heapq.heappop(heap)
+                if ub_stored <= result.val + 1e-10:
+                    continue   # UB stale
+                best_sum_pop = self._sum_sq - 2.0 * result.val
+                if lb_stored > best_sum_pop - 1e-10:
+                    continue   # LB stale (best_sum tightened since push)
+            else:
+                neg_ub, _, center, diameter = heapq.heappop(heap)
+                if -neg_ub <= result.val + 1e-10:
+                    continue   # stale entry
 
             n_nodes += 1
 
@@ -968,15 +1081,61 @@ class SO3BB:
                 perm_c, ub_c = lap_maximize(Fa_c)
 
                 if ub_c <= result.val + 1e-10:
-                    continue   # prune
+                    continue   # UB prune
 
                 q0c = q0s[k]
+
+                # LB prune + K-best Kabsch (C++ calculate_lower_K_best, K=child_depth)
+                lb_child = None
+                if lb_mode:
+                    import math as _math
+                    child_depth = max(1, round(_math.log2(np.pi / child_diam)))
+                    K_lb = child_depth  # matches C++ K = child.count = depth
+
+                    R_lb = SO3BB._quaternion_to_rotation(q0c)
+                    RB_lb = self._B @ R_lb.T
+                    gamma_lb = (2.0 * np.sin(
+                        min(np.sqrt(3) * child_diam / 2.0, np.pi / 2.0)
+                    )) * self._B_norms
+                    diff_lb = self._A[np.newaxis, :, :] - RB_lb[:, np.newaxis, :]
+                    dist_lb = np.linalg.norm(diff_lb, axis=2)
+                    M_lb = np.maximum(0.0, dist_lb - gamma_lb[:, np.newaxis]) ** 2
+
+                    lb_costs, lb_cols = SO3BB._kbest_lap(M_lb, K_lb)
+                    lb_child = lb_costs[0] if lb_costs else 0.0
+
+                    _pruned = False
+                    for _s, (lb_s, col_s) in enumerate(zip(lb_costs, lb_cols)):
+                        best_sum = self._sum_sq - 2.0 * result.val
+                        if lb_s > best_sum - 1e-10:
+                            _pruned = True
+                            break
+                        # Kabsch(sigma_{_s+1}) → tighten result.val
+                        K_sigma_s = sum(self.K[int(col_s[i]), i] for i in range(nm))
+                        lam_s, V_s = np.linalg.eigh(K_sigma_s)
+                        val_s = float(lam_s[-1])
+                        if val_s > result.val + 1e-10:
+                            q_s = V_s[:, -1]
+                            if q_s[0] < 0:
+                                q_s = -q_s
+                            perm_s = np.empty(nm, dtype=int)
+                            for _bi in range(nm):
+                                perm_s[int(col_s[_bi])] = _bi
+                            result.val = val_s
+                            result.perm = perm_s
+                            result.q_opt = q_s
+                            if verbose:
+                                print(f"[lb-kabsch] val={val_s:.6f}  nodes={n_nodes}",
+                                      flush=True)
+                            if ub_c <= result.val + 1e-10:
+                                _pruned = True
+                                break
+                    if _pruned:
+                        continue
+
                 val_c_lb = float(C0s[k][np.arange(nm), perm_c].sum())
 
                 # --- leaf check: small cube → evaluate AO, do NOT subdivide ---
-                # We already verified ub_c > result.val (prune check above), so
-                # the cube *might* contain a better solution.  AO is cheap
-                # relative to further subdivision, so run it unconditionally.
                 if child_diam < eps_diam:
                     val_ao, perm_ao, q_ao = self._local_ao(q0c)
                     if val_ao > result.val:
@@ -988,7 +1147,7 @@ class SO3BB:
                                   flush=True)
                     continue  # do not subdivide further
 
-                # AO if center already looks better than current best
+                # AO if center already looks better than current best (C++ E_upper < ans.E)
                 if val_c_lb > result.val:
                     val_ao, perm_ao, q_ao = self._local_ao(q0c)
                     if val_ao > result.val:
@@ -1001,7 +1160,10 @@ class SO3BB:
                         if ub_c <= result.val + 1e-10:
                             continue
 
-                heapq.heappush(heap, (-ub_c, counter, cc.copy(), child_diam))
+                if lb_mode:
+                    heapq.heappush(heap, (lb_child, counter, cc.copy(), child_diam, ub_c))
+                else:
+                    heapq.heappush(heap, (-ub_c, counter, cc.copy(), child_diam))
                 counter += 1
 
         result.n_nodes = n_nodes
