@@ -322,7 +322,7 @@ class SO3BB:
     """
 
     def __init__(self, K: np.ndarray, *, d_init: int = 3, so3_budget: int = 0,
-                 d_conv: int = 60, max_iter_ao: int = 20, n_ao_restarts: int = 1,
+                 d_conv: int = 60, max_iter_ao: int = 10000, n_ao_restarts: int = 1,
                  var_order: str = 'max_spread', use_hybrid_ub: bool = False,
                  A: np.ndarray = None, B: np.ndarray = None):
         assert K.ndim == 4 and K.shape[0] == K.shape[1] and K.shape[2] == K.shape[3] == 4
@@ -346,11 +346,13 @@ class SO3BB:
             self._A = np.asarray(A, float)   # (n, 3)
             self._B = np.asarray(B, float)   # (n, 3)
             self._B_norms = np.linalg.norm(self._B, axis=1)  # (n,)
+            self._A_norms = np.linalg.norm(self._A, axis=1)  # (n,)
             self._sum_sq = float(np.sum(self._A**2) + np.sum(self._B**2))
         else:
             self._A = None
             self._B = None
             self._B_norms = None
+            self._A_norms = None
             self._sum_sq = None
 
     # ── helpers ────────────────────────────────────────────────────────────────
@@ -972,6 +974,7 @@ class SO3BB:
         val_best = -np.inf
         perm_best = np.arange(nmol)
         q_best_local = q.copy()
+        perm_prev = None
 
         for _ in range(self.max_iter_ao):
             Fq = np.array([[float(q @ self.K[m, p] @ q) for p in pos] for m in mols])
@@ -986,8 +989,10 @@ class SO3BB:
                 val_best = val
                 perm_best = perm.copy()
                 q_best_local = q_new.copy()
-            if np.linalg.norm(q_new - q) < 1e-10:
+            # C++ local_AO_same_size convergence: stop when assignment unchanged
+            if perm_prev is not None and np.array_equal(perm, perm_prev):
                 break
+            perm_prev = perm.copy()
             q = q_new
         return val_best, perm_best, q_best_local
 
@@ -1085,53 +1090,58 @@ class SO3BB:
 
                 q0c = q0s[k]
 
-                # LB prune + K-best Kabsch (C++ calculate_lower_K_best, K=child_depth)
-                lb_child = None
+                # LB prune + K-best Kabsch (C++ calculate_lower_K_best)
+                # C++: K = CC.count + 1 where CC = child (count = child_depth).
+                # Loop: s=1..s<K → child_depth iterations → lb_child = lb_{D}.
+                # lower is updated to lb_{last} at each passed iteration.
+                lb_child = 0.0
                 if lb_mode:
                     import math as _math
                     child_depth = max(1, round(_math.log2(np.pi / child_diam)))
-                    K_lb = child_depth  # matches C++ K = child.count = depth
+                    K_lb = child_depth  # C++: K=child_depth+1 → D loop iters
 
-                    R_lb = SO3BB._quaternion_to_rotation(q0c)
-                    RB_lb = self._B @ R_lb.T
-                    gamma_lb = (2.0 * np.sin(
-                        min(np.sqrt(3) * child_diam / 2.0, np.pi / 2.0)
-                    )) * self._B_norms
-                    diff_lb = self._A[np.newaxis, :, :] - RB_lb[:, np.newaxis, :]
-                    dist_lb = np.linalg.norm(diff_lb, axis=2)
-                    M_lb = np.maximum(0.0, dist_lb - gamma_lb[:, np.newaxis]) ** 2
+                    if K_lb > 0:
+                        R_lb = SO3BB._quaternion_to_rotation(q0c)
+                        # C++ uses A_cpp=B_py, B_cpp=A_py → gamma~||A||, dist=||B[j]-R*A[i]||
+                        RA_lb = self._A @ R_lb.T
+                        gamma_lb = (2.0 * np.sin(
+                            min(np.sqrt(3) * child_diam / 2.0, np.pi / 2.0)
+                        )) * self._A_norms
+                        diff_lb = self._B[np.newaxis, :, :] - RA_lb[:, np.newaxis, :]
+                        dist_lb = np.linalg.norm(diff_lb, axis=2)
+                        M_lb = np.maximum(0.0, dist_lb - gamma_lb[:, np.newaxis]) ** 2
 
-                    lb_costs, lb_cols = SO3BB._kbest_lap(M_lb, K_lb)
-                    lb_child = lb_costs[0] if lb_costs else 0.0
+                        lb_costs, lb_cols = SO3BB._kbest_lap(M_lb, K_lb)
 
-                    _pruned = False
-                    for _s, (lb_s, col_s) in enumerate(zip(lb_costs, lb_cols)):
-                        best_sum = self._sum_sq - 2.0 * result.val
-                        if lb_s > best_sum - 1e-10:
-                            _pruned = True
-                            break
-                        # Kabsch(sigma_{_s+1}) → tighten result.val
-                        K_sigma_s = sum(self.K[int(col_s[i]), i] for i in range(nm))
-                        lam_s, V_s = np.linalg.eigh(K_sigma_s)
-                        val_s = float(lam_s[-1])
-                        if val_s > result.val + 1e-10:
-                            q_s = V_s[:, -1]
-                            if q_s[0] < 0:
-                                q_s = -q_s
-                            perm_s = np.empty(nm, dtype=int)
-                            for _bi in range(nm):
-                                perm_s[int(col_s[_bi])] = _bi
-                            result.val = val_s
-                            result.perm = perm_s
-                            result.q_opt = q_s
-                            if verbose:
-                                print(f"[lb-kabsch] val={val_s:.6f}  nodes={n_nodes}",
-                                      flush=True)
-                            if ub_c <= result.val + 1e-10:
+                        _pruned = False
+                        for _s, (lb_s, col_s) in enumerate(zip(lb_costs, lb_cols)):
+                            best_sum = self._sum_sq - 2.0 * result.val
+                            if lb_s > best_sum - 1e-10:
                                 _pruned = True
                                 break
-                    if _pruned:
-                        continue
+                            lb_child = lb_s  # C++: lower = Cost.cost (last passed)
+                            # Kabsch(sigma_{_s+1}) → tighten result.val
+                            # col_s[i]=j: A[i] paired with B[j] → K[i, j]
+                            K_sigma_s = sum(self.K[i, int(col_s[i])] for i in range(nm))
+                            lam_s, V_s = np.linalg.eigh(K_sigma_s)
+                            val_s = float(lam_s[-1])
+                            if val_s > result.val + 1e-10:
+                                q_s = V_s[:, -1]
+                                if q_s[0] < 0:
+                                    q_s = -q_s
+                                perm_s = col_s.astype(int).copy()  # perm[i] = col_s[i]
+                                result.val = val_s
+                                result.perm = perm_s
+                                result.q_opt = q_s
+                                if verbose:
+                                    print(f"[lb-kabsch] val={val_s:.6f}  nodes={n_nodes}",
+                                          flush=True)
+                                if ub_c <= result.val + 1e-10:
+                                    _pruned = True
+                                    break
+                        if _pruned:
+                            continue
+                    # else: K_lb=0 → no LB check (K=1 means loop never runs in C++)
 
                 val_c_lb = float(C0s[k][np.arange(nm), perm_c].sum())
 
