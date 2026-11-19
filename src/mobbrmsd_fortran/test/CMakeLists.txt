@@ -85,6 +85,10 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${bb_so3_sources}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list_so3_joint_3ddp.f90
         )
+      ADDTEST(test_bb_list_so3_joint_large_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list_so3_joint_large.f90
+        )
       ADDTEST(profile_so3_dfs_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
         ${bb_so3_sources}
         ${CMAKE_CURRENT_SOURCE_DIR}/profile_so3_dfs.f90
