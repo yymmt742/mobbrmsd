@@ -1076,7 +1076,7 @@ class SO3BB:
                             for cc in child_centers])  # (8, 4)
             C0s = np.einsum('kp,mnpq,kq->kmn', q0s, self.K, q0s)  # (8, nm, nm)
             gamma = 2.0 * np.sin(min(np.sqrt(3) * child_diam / 2.0, np.pi / 2.0))
-            Fa_all = C0s + 2.0 * gamma * self._S   # (8, nm, nm)
+            Fa_all = C0s + gamma * self._S   # (8, nm, nm); bound: max_{R∈CS} tr[R*C_ij] ≤ C0 + ||R-R0||_op*||A||||B|| ≤ C0 + gamma*S
 
             for k, cc in enumerate(child_centers):
                 if float(np.linalg.norm(cc)) >= child_diam + np.pi:
@@ -1090,28 +1090,27 @@ class SO3BB:
 
                 q0c = q0s[k]
 
-                # mobbrmsd LB: sum_sq - 2*max_LAP(F), F[i,j]=max_{R∈CS} tr[RC_{ij}]
-                # = sum_sq - 2*ub_c (same F as UB). No extra LB prune needed; just
-                # record lb_child for heap ordering (best-first by ascending LB).
-                lb_child = self._sum_sq - 2.0 * ub_c if lb_mode else 0.0
-
-                # K-best Kabsch UB improvement (mobbrmsd-style: tighten result.val
-                # by evaluating child_depth sigma candidates at the cube center).
+                # LB prune + K-best Kabsch (mobbrmsd style: K-best on Fa matrix)
+                # K-best maximize Fa  ↔  K-best minimize -Fa.
+                # lb_s = sum_sq + 2*cost_s  where cost_s is the k-th cost on -Fa.
+                # Prune cube if Kabsch(sigma_s) raises result.val above ub_c.
+                lb_child = 0.0
                 if lb_mode:
                     import math as _math
                     child_depth = max(1, round(_math.log2(np.pi / child_diam)))
                     K_lb = child_depth
+
                     if K_lb > 0:
-                        R_lb = SO3BB._quaternion_to_rotation(q0c)
-                        RA_lb = self._A @ R_lb.T
-                        gamma_lb = (2.0 * np.sin(
-                            min(np.sqrt(3) * child_diam / 2.0, np.pi / 2.0)
-                        )) * self._A_norms
-                        diff_lb = self._B[np.newaxis, :, :] - RA_lb[:, np.newaxis, :]
-                        dist_lb = np.linalg.norm(diff_lb, axis=2)
-                        M_lb = np.maximum(0.0, dist_lb - gamma_lb[:, np.newaxis]) ** 2
-                        lb_costs, lb_cols = SO3BB._kbest_lap(M_lb, K_lb)
-                        for _s, (_, col_s) in enumerate(zip(lb_costs, lb_cols)):
+                        lb_costs, lb_cols = SO3BB._kbest_lap(-Fa_c, K_lb)
+
+                        _pruned = False
+                        for _s, (cost_s, col_s) in enumerate(zip(lb_costs, lb_cols)):
+                            lb_s = self._sum_sq + 2.0 * cost_s  # sum_sq - 2*Fa_value
+                            best_sum = self._sum_sq - 2.0 * result.val
+                            if lb_s > best_sum - 1e-10:
+                                _pruned = True
+                                break
+                            lb_child = lb_s
                             K_sigma_s = sum(self.K[i, int(col_s[i])] for i in range(nm))
                             lam_s, V_s = np.linalg.eigh(K_sigma_s)
                             val_s = float(lam_s[-1])
@@ -1119,18 +1118,17 @@ class SO3BB:
                                 q_s = V_s[:, -1]
                                 if q_s[0] < 0:
                                     q_s = -q_s
-                                perm_s = col_s.astype(int).copy()
-                                result.val = val_s
-                                result.perm = perm_s
+                                result.val  = val_s
+                                result.perm = col_s.astype(int).copy()
                                 result.q_opt = q_s
                                 if verbose:
-                                    print(f"[kb-ub] val={val_s:.6f}  nodes={n_nodes}",
+                                    print(f"[lb-kabsch] val={val_s:.6f}  nodes={n_nodes}",
                                           flush=True)
-                        # Re-check UB prune after UB improvement
-                        if ub_c <= result.val + 1e-10:
+                                if ub_c <= result.val + 1e-10:
+                                    _pruned = True
+                                    break
+                        if _pruned:
                             continue
-
-                val_c_lb = float(C0s[k][np.arange(nm), perm_c].sum())
 
                 # --- leaf check: small cube → evaluate AO, do NOT subdivide ---
                 if child_diam < eps_diam:
@@ -1143,19 +1141,6 @@ class SO3BB:
                             print(f"[leaf] val={val_ao:.6f}  nodes={n_nodes}",
                                   flush=True)
                     continue  # do not subdivide further
-
-                # AO if center already looks better than current best (C++ E_upper < ans.E)
-                if val_c_lb > result.val:
-                    val_ao, perm_ao, q_ao = self._local_ao(q0c)
-                    if val_ao > result.val:
-                        result.val   = val_ao
-                        result.perm  = perm_ao.copy()
-                        result.q_opt = q_ao.copy()
-                        if verbose:
-                            print(f"[update] val={val_ao:.6f}  nodes={n_nodes}",
-                                  flush=True)
-                        if ub_c <= result.val + 1e-10:
-                            continue
 
                 if lb_mode:
                     heapq.heappush(heap, (lb_child, counter, cc.copy(), child_diam, ub_c))
