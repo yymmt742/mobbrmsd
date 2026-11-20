@@ -348,12 +348,15 @@ class SO3BB:
             self._B_norms = np.linalg.norm(self._B, axis=1)  # (n,)
             self._A_norms = np.linalg.norm(self._A, axis=1)  # (n,)
             self._sum_sq = float(np.sum(self._A**2) + np.sum(self._B**2))
+            # sum_sq_ij[i,j] = ||A[i]||^2 + ||B[j]||^2  (used in per-atom LB)
+            self._sum_sq_ij = (self._A_norms**2)[:, np.newaxis] + (self._B_norms**2)[np.newaxis, :]
         else:
             self._A = None
             self._B = None
             self._B_norms = None
             self._A_norms = None
             self._sum_sq = None
+            self._sum_sq_ij = None
 
     # ── helpers ────────────────────────────────────────────────────────────────
 
@@ -1090,10 +1093,10 @@ class SO3BB:
 
                 q0c = q0s[k]
 
-                # LB prune + K-best Kabsch (mobbrmsd style: K-best on Fa matrix)
-                # K-best maximize Fa  ↔  K-best minimize -Fa.
-                # lb_s = sum_sq + 2*cost_s  where cost_s is the k-th cost on -Fa.
-                # Prune cube if Kabsch(sigma_s) raises result.val above ub_c.
+                # LB prune + K-best Kabsch (IsometryOpt-style per-atom SSD lower bound)
+                # M_lb[i,j] = max(0, ||R0c*A[i]-B[j]|| - gamma*||A[i]||)^2  (always >= 0)
+                # lb_s = sum_i M_lb[i, sigma_s(i)] -> prune if lb_s > result_SSD.
+                # (mobbrmsd_so3 is tighter than IsometryOpt via UB=C0+gamma*S vs C0+2*gamma*S)
                 lb_child = 0.0
                 if lb_mode:
                     import math as _math
@@ -1101,13 +1104,24 @@ class SO3BB:
                     K_lb = child_depth
 
                     if K_lb > 0:
-                        lb_costs, lb_cols = SO3BB._kbest_lap(-Fa_c, K_lb)
+                        R_lb = SO3BB._quaternion_to_rotation(q0c)
+                        RA_lb = self._A @ R_lb.T  # (nm, 3)
+                        gamma_lb = gamma * self._A_norms  # (nm,)
+                        diff_lb = self._B[np.newaxis, :, :] - RA_lb[:, np.newaxis, :]  # (nm, nm, 3)
+                        dist_lb = np.linalg.norm(diff_lb, axis=2)  # (nm, nm)
+                        # IsometryOpt bound: (d - gamma*||A||)^2  (tighter for d < ||B||+gamma*||A||/2)
+                        M_iso = np.maximum(0.0, dist_lb - gamma_lb[:, np.newaxis]) ** 2
+                        # mobbrmsd bound: d^2 - 2*gamma*||A||*||B||  (tighter for d > ||B||+gamma*||A||/2)
+                        M_mobb = np.maximum(0.0, dist_lb**2 - 2.0 * gamma_lb[:, np.newaxis] * self._B_norms[np.newaxis, :])
+                        # Combined: take element-wise max → valid LB tighter than either alone
+                        M_lb = np.maximum(M_iso, M_mobb)
+                        lb_costs, lb_cols = SO3BB._kbest_lap(M_lb, K_lb)
 
+                        result_SSD = self._sum_sq - 2.0 * result.val
                         _pruned = False
-                        for _s, (cost_s, col_s) in enumerate(zip(lb_costs, lb_cols)):
-                            lb_s = self._sum_sq + 2.0 * cost_s  # sum_sq - 2*Fa_value
-                            best_sum = self._sum_sq - 2.0 * result.val
-                            if lb_s > best_sum - 1e-10:
+                        for _s, (lb_s, col_s) in enumerate(zip(lb_costs, lb_cols)):
+                            lb_s = float(lb_s)  # always >= 0
+                            if lb_s > result_SSD - 1e-10:
                                 _pruned = True
                                 break
                             lb_child = lb_s
@@ -1121,6 +1135,7 @@ class SO3BB:
                                 result.val  = val_s
                                 result.perm = col_s.astype(int).copy()
                                 result.q_opt = q_s
+                                result_SSD = self._sum_sq - 2.0 * result.val
                                 if verbose:
                                     print(f"[lb-kabsch] val={val_s:.6f}  nodes={n_nodes}",
                                           flush=True)
