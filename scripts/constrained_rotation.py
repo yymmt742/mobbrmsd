@@ -157,10 +157,11 @@ def constrained_upper_flat(K: np.ndarray,
     ub = -np.inf
     q_best = V[:, 3].copy()
 
-    # 1. Unconstrained maximiser
-    ub, q_b = _try_q(V[:, 3], K, constraints, tol, ub)
-    if q_b is not None:
-        q_best = q_b
+    # 1. Unconstrained critical points (all eigenvecs are KKT interior pts)
+    for _ei in range(3, -1, -1):
+        ub, q_b = _try_q(V[:, _ei], K, constraints, tol, ub)
+        if q_b is not None:
+            q_best = q_b
     if ub >= lam[3] - tol:
         return ub, q_best
 
@@ -230,6 +231,16 @@ def _find_critical_at_r(K_m: np.ndarray, P_m: np.ndarray, r: float,
     p_lam = np.linalg.eigvalsh(P_m)
     if r < float(p_lam[0]) - tol * 10 or r > float(p_lam[-1]) + tol * 10:
         return None
+
+    # Degenerate case: r at max eigenvalue of P → project K to that eigenspace.
+    # (The μ-bracket search can't converge when it needs μ→-∞ to reach r.)
+    max_pev = float(p_lam[-1])
+    if r >= max_pev - tol * 10:
+        _, Vp = np.linalg.eigh(P_m)
+        E = Vp[:, p_lam >= max_pev - tol]
+        K_sub = E.T @ K_m @ E
+        _, Vs = np.linalg.eigh(K_sub)
+        return E @ Vs[:, -1]
 
     _lam, V = np.linalg.eigh(K_m)
     x = V[:, -1]
@@ -399,8 +410,9 @@ def constrained_upper_rad_full(K: np.ndarray,
                 ub = v
                 q_best = q.copy()
 
-    # ── 1. Unconstrained max (top eigenvec) ───────────────────────────────────
-    try_q_in(V[:, 3])
+    # ── 1. Unconstrained critical points (all eigenvecs are KKT interior pts) ──
+    for _ei in range(3, -1, -1):
+        try_q_in(V[:, _ei])
 
     # ── 2. Radial surfaces r = r1 and r = r2 ─────────────────────────────────
     r_surfaces = ([r1] if r1 > tol else []) + [r2]

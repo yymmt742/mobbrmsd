@@ -27,6 +27,7 @@ Only when the constraint set changes (after an SO3 split) is Fa rebuilt.
 from __future__ import annotations
 
 import sys
+import os
 import time
 from dataclasses import dataclass, field
 from itertools import combinations, permutations
@@ -34,6 +35,11 @@ from typing import Optional
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
+
+# SO3Cell-based splitting (16-way: 3 SB pairs + radial)
+sys.path.insert(0, os.path.dirname(__file__))
+from so3_cell import SO3Cell
+from constrained_rotation import constrained_upper
 
 # ── K matrix ──────────────────────────────────────────────────────────────────
 
@@ -298,6 +304,21 @@ class Frame:
     Fa: Optional[np.ndarray]
 
 
+@dataclass
+class CellFrame:
+    """DFS frame for SO3Cell-based (16-way) branching."""
+    cell: SO3Cell
+    so3_depth: int
+    K_pref: np.ndarray
+    rem_mols: tuple
+    rem_pos: tuple
+    perm: np.ndarray
+    sigma_level: int
+    # Fa[ia, ib] = constrained_upper(K[rem_mols[ia], rem_pos[ib]], *cell.halfplanes(), r1, r2)
+    # None: cell changed after SO3 split, rebuild on first access.
+    Fa: Optional[np.ndarray]
+
+
 # ── B&B ───────────────────────────────────────────────────────────────────────
 
 class SO3BB:
@@ -321,7 +342,7 @@ class SO3BB:
         Number of AO restarts with different starting q (default 1).
     """
 
-    def __init__(self, K: np.ndarray, *, d_init: int = 3, so3_budget: int = 0,
+    def __init__(self, K: np.ndarray, *, d_init: int = 0, so3_budget: int = 0,
                  d_conv: int = 60, max_iter_ao: int = 10000, n_ao_restarts: int = 1,
                  var_order: str = 'max_spread', use_hybrid_ub: bool = False,
                  A: np.ndarray = None, B: np.ndarray = None):
@@ -467,6 +488,27 @@ class SO3BB:
                 Fa[ia, ib] = CS.constrained_ub(self.K[m, p])
         return Fa
 
+    def _build_fa_cell(self, rem_mols: tuple, rem_pos: tuple,
+                       cell: SO3Cell) -> np.ndarray:
+        """Build Fa[ia,ib] = constrained_upper(K[rem_mols[ia], rem_pos[ib]], cell).
+
+        Uses the 16-way SO3Cell halfplane + radial constraint representation.
+        Called only when cell changes (after SO3 split).
+        """
+        nm, np_ = len(rem_mols), len(rem_pos)
+        Fa = np.empty((nm, np_))
+        hps = cell.halfplanes()   # (x1, x1p, x2, x2p, x3, x3p)
+        r1, r2 = cell.r1, cell.r2
+        for ia, m in enumerate(rem_mols):
+            for ib, p in enumerate(rem_pos):
+                Fa[ia, ib] = constrained_upper(self.K[m, p], *hps, r1, r2)
+        return Fa
+
+    def _cu_cell(self, K: np.ndarray, cell: SO3Cell) -> float:
+        """constrained_upper(K, cell) as a float."""
+        hps = cell.halfplanes()
+        return float(constrained_upper(K, *hps, cell.r1, cell.r2))
+
     def q_coupled_ub(self, rem_mols: tuple, rem_pos: tuple,
                      CS: ConstraintSet, q_ref: np.ndarray) -> float:
         """Lipschitz-corrected q-coupled upper bound.
@@ -570,10 +612,18 @@ class SO3BB:
 
         return val_best, perm_best, q_best
 
-    # ── DFS B&B ────────────────────────────────────────────────────────────────
+    # ── DFS B&B (SO3Cell 16-way split) ────────────────────────────────────────
 
     def solve(self, verbose: bool = False) -> BBResult:
-        """Joint sigma-SO3 B&B.  Returns BBResult."""
+        """Joint sigma-SO3 B&B using SO3Cell 16-way splitting.
+
+        Each SO3 split uses SO3Cell.children() (3 Stern-Brocot pairs + 1 radial
+        = 16 children).  constrained_upper() from constrained_rotation.py gives
+        tighter per-cell UBs than the flat halfspace approach.
+
+        Initial cells: SO3Cell.root_cells() (8 octant cells), equivalent to the
+        old d_init=3 octant-split initialisation.
+        """
         t0 = time.perf_counter()
         nmol = self.nmol
         result = BBResult()
@@ -590,13 +640,14 @@ class SO3BB:
         all_pos  = tuple(range(nmol))
         perm0    = np.full(nmol, -1, dtype=int)
 
-        # Build initial Fa for the hemisphere
-        CS_hem = ConstraintSet.hemisphere()
-        Fa_init = self._build_fa(all_mols, all_pos, CS_hem)
-
-        stack = [Frame(CS=CS_hem, so3_depth=0, K_pref=np.zeros((4, 4)),
-                       rem_mols=all_mols, rem_pos=all_pos,
-                       perm=perm0, sigma_level=0, Fa=Fa_init)]
+        # Initial stack: 8 root cells covering all of SO(3)
+        stack = []
+        for root_cell in SO3Cell.root_cells():
+            Fa = self._build_fa_cell(all_mols, all_pos, root_cell)
+            stack.append(CellFrame(
+                cell=root_cell, so3_depth=0, K_pref=np.zeros((4, 4)),
+                rem_mols=all_mols, rem_pos=all_pos,
+                perm=perm0, sigma_level=0, Fa=Fa))
 
         n_nodes = 0
 
@@ -610,18 +661,14 @@ class SO3BB:
 
             # Lazy Fa rebuild after SO3 split
             if fr.Fa is None:
-                fr.Fa = self._build_fa(rem_mols, rem_pos, fr.CS)
+                fr.Fa = self._build_fa_cell(rem_mols, rem_pos, fr.cell)
 
             # Compute UB = cu_prefix + LAP_rem
-            cu_pref = (fr.CS.constrained_ub(fr.K_pref)
+            cu_pref = (self._cu_cell(fr.K_pref, fr.cell)
                        if sigma_level > 0 else 0.0)
             if rem_mols:
                 _, xL_rem = lap_maximize(fr.Fa)
                 ub = cu_pref + xL_rem
-                if self.use_hybrid_ub:
-                    ub_h = cu_pref + self.q_coupled_ub(
-                        rem_mols, rem_pos, fr.CS, q_best)
-                    ub = min(ub, ub_h)
             else:
                 ub = cu_pref
 
@@ -632,14 +679,17 @@ class SO3BB:
             so3_thresh = self.d_init + self.so3_budget * sigma_level
 
             if fr.so3_depth < so3_thresh and rem_mols:
-                # Phase 1 / budget: SO3-split, refine constraint set.
-                cL, cR = self._so3_split(fr, q_best)
-                stack.append(cR)
-                stack.append(cL)
+                # Phase 1 / budget: 16-way SO3 split.
+                for child_cell in fr.cell.children():
+                    stack.append(CellFrame(
+                        cell=child_cell, so3_depth=fr.so3_depth + 1,
+                        K_pref=fr.K_pref, rem_mols=rem_mols,
+                        rem_pos=rem_pos, perm=fr.perm,
+                        sigma_level=sigma_level, Fa=None))
 
             elif rem_mols:
                 # sigma-branch: assign the chosen molecule to each remaining position.
-                # Fa propagates by row/column deletion (no constrained_ub rebuild).
+                # Fa propagates by row/column deletion (no constrained_upper rebuild).
                 Fa = fr.Fa
 
                 # Variable ordering: pick the most discriminating molecule first.
@@ -659,8 +709,8 @@ class SO3BB:
                     perm_next = fr.perm.copy()
                     perm_next[mol] = pos
                     Fa_next = np.delete(Fa_no_mol, ib, axis=1)
-                    stack.append(Frame(
-                        CS=fr.CS, so3_depth=fr.so3_depth,
+                    stack.append(CellFrame(
+                        cell=fr.cell, so3_depth=fr.so3_depth,
                         K_pref=fr.K_pref + self.K[mol, pos],
                         rem_mols=rem_mols_next,
                         rem_pos=rem_pos_next,
@@ -669,7 +719,8 @@ class SO3BB:
                         Fa=Fa_next))
 
             else:
-                # sigma-leaf: SO3-only refinement until convergence.
+                # sigma-leaf: exact max eigenvalue for this permutation.
+                # cu_pref <= val_leaf always, so result.val is updated and we prune.
                 lam, V = np.linalg.eigh(fr.K_pref)
                 val_leaf = float(lam[-1])
 
@@ -682,20 +733,97 @@ class SO3BB:
                         print(f"[update] val={val_leaf:.6f}  nodes={n_nodes}",
                               flush=True)
 
-                cu_pref_leaf = float(fr.CS.constrained_ub(fr.K_pref))
+        result.n_nodes = n_nodes
+        result.elapsed = time.perf_counter() - t0
+        return result
 
-                if fr.so3_depth >= self.d_conv:
-                    continue
-                if abs(cu_pref_leaf - val_leaf) < 1e-6:
-                    continue   # converged
-                if cu_pref_leaf <= result.val + 1e-10:
-                    continue   # pruned by tighter bound
+    def solve_flat(self, verbose: bool = False) -> BBResult:
+        """Joint sigma-SO3 B&B using flat halfspace (ConstraintSet) splitting.
 
-                # Guided SO3 split to isolate max eigenvector
-                q_node = V[:, -1]
-                cL, cR = self._so3_split(fr, q_node)
+        Legacy version of solve() using octant splits + SB splits.
+        Kept for comparison and backward compatibility.
+        """
+        t0 = time.perf_counter()
+        nmol = self.nmol
+        result = BBResult()
+
+        val_best, perm_best, q_best = self.warmstart_ao()
+        result.val = val_best
+        result.perm = perm_best.copy()
+        result.q_opt = q_best.copy()
+
+        all_mols = tuple(range(nmol))
+        all_pos  = tuple(range(nmol))
+        perm0    = np.full(nmol, -1, dtype=int)
+
+        CS_hem = ConstraintSet.hemisphere()
+        Fa_init = self._build_fa(all_mols, all_pos, CS_hem)
+
+        stack = [Frame(CS=CS_hem, so3_depth=0, K_pref=np.zeros((4, 4)),
+                       rem_mols=all_mols, rem_pos=all_pos,
+                       perm=perm0, sigma_level=0, Fa=Fa_init)]
+
+        n_nodes = 0
+
+        while stack:
+            fr = stack.pop()
+            n_nodes += 1
+
+            sigma_level = fr.sigma_level
+            rem_mols    = fr.rem_mols
+            rem_pos     = fr.rem_pos
+
+            if fr.Fa is None:
+                fr.Fa = self._build_fa(rem_mols, rem_pos, fr.CS)
+
+            cu_pref = (fr.CS.constrained_ub(fr.K_pref)
+                       if sigma_level > 0 else 0.0)
+            if rem_mols:
+                _, xL_rem = lap_maximize(fr.Fa)
+                ub = cu_pref + xL_rem
+            else:
+                ub = cu_pref
+
+            if ub <= result.val + 1e-10:
+                continue
+
+            so3_thresh = 3 + self.so3_budget * sigma_level  # always d_init=3 for flat
+
+            if fr.so3_depth < so3_thresh and rem_mols:
+                cL, cR = self._so3_split(fr, q_best)
                 stack.append(cR)
                 stack.append(cL)
+            elif rem_mols:
+                Fa = fr.Fa
+                if self.var_order == 'max_spread':
+                    mol_idx = int(np.argmax(Fa.max(axis=1) - Fa.min(axis=1)))
+                elif self.var_order == 'max_max':
+                    mol_idx = int(np.argmax(Fa.max(axis=1)))
+                else:
+                    mol_idx = 0
+                mol = rem_mols[mol_idx]
+                rem_mols_next = tuple(m for m in rem_mols if m != mol)
+                Fa_no_mol = np.delete(Fa, mol_idx, axis=0)
+                for ib, pos in enumerate(rem_pos):
+                    rem_pos_next = tuple(p for p in rem_pos if p != pos)
+                    perm_next = fr.perm.copy()
+                    perm_next[mol] = pos
+                    stack.append(Frame(
+                        CS=fr.CS, so3_depth=fr.so3_depth,
+                        K_pref=fr.K_pref + self.K[mol, pos],
+                        rem_mols=rem_mols_next,
+                        rem_pos=rem_pos_next,
+                        perm=perm_next,
+                        sigma_level=sigma_level + 1,
+                        Fa=np.delete(Fa_no_mol, ib, axis=1)))
+            else:
+                lam, V = np.linalg.eigh(fr.K_pref)
+                val_leaf = float(lam[-1])
+                if val_leaf > result.val:
+                    result.val   = val_leaf
+                    result.perm  = fr.perm.copy()
+                    result.q_opt = V[:, -1].copy()
+                    q_best = result.q_opt.copy()
 
         result.n_nodes = n_nodes
         result.elapsed = time.perf_counter() - t0
