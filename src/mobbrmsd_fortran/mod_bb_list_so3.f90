@@ -64,6 +64,7 @@ module mod_bb_list_so3
   ! Convergence: leaf when CU(K_perm, CS) ≥ LAP_UB - CU_CONV_TOL (gap ≈ 0 → perm is CS-optimal)
   real(RK), parameter :: CU_CONV_TOL = 1.0E-6_RK
   integer(IK), parameter :: MAX_NMOL = 20_IK
+  integer(IK), parameter :: ISO_KMAX = 20_IK
 
   !| Debug: when > 0, DFS exits early after this many nodes (for distribution studies).
   integer(IK) :: so3_debug_max_nodes  = 0_IK
@@ -2185,7 +2186,7 @@ contains
   end subroutine iso_quat_rot
 
   ! Enumerate all nm! permutations, keep K_lb cheapest by M_lb cost (ascending).
-  ! For nm > BRUTE_THRESHOLD, falls back to a single LAP solve (K_lb effectively 1).
+  ! For nm > BRUTE_THRESHOLD, uses Murty's K-best LAP algorithm (frontier approach).
   subroutine iso_kbest_perm(nm, M_lb, K_lb, lb_costs, lb_perms, n_found)
     integer(IK), intent(in)  :: nm, K_lb
     real(RK),    intent(in)  :: M_lb(MAX_NMOL, MAX_NMOL)
@@ -2197,14 +2198,110 @@ contains
     integer(IK) :: tmp_p(MAX_NMOL)
     integer(IK), parameter :: BRUTE_THRESHOLD = 7_IK
     if (nm > BRUTE_THRESHOLD) then
-      ! LAP fallback: minimize M_lb to find min-cost perm (SSD lower bound).
+      ! K-best LAP via Murty's frontier algorithm.
+      ! Guarantees the K_lb cheapest distinct assignments by M_lb cost.
       block
-        real(RK)    :: xL_tmp
-        integer(IK) :: perm_tmp(MAX_NMOL)
-        call xL_root(nm, M_lb, xL_tmp, perm_tmp)
+        ! FRTMAX: upper bound on frontier size = K_lb * nm ≤ ISO_KMAX * MAX_NMOL
+        integer(IK), parameter :: FRTMAX   = ISO_KMAX * MAX_NMOL
+        integer(IK), parameter :: MAX_EXCL = ISO_KMAX  ! max exclusions per entry
+        real(RK)    :: frt_cost(FRTMAX)
+        integer(IK) :: frt_perm(MAX_NMOL, FRTMAX)
+        integer(IK) :: frt_nexcl(FRTMAX)
+        integer(IK) :: frt_excl_r(MAX_EXCL, FRTMAX), frt_excl_c(MAX_EXCL, FRTMAX)
+        integer(IK) :: frt_sz, frt_min, ia, ie, ic, jp
+        real(RK)    :: M_exc(MAX_NMOL, MAX_NMOL), xL_exc, cur_cost
+        integer(IK) :: perm_exc(MAX_NMOL), cur_perm(MAX_NMOL)
+        integer(IK) :: cur_nexcl, cur_excl_r(MAX_EXCL), cur_excl_c(MAX_EXCL)
+        logical     :: dup, is_excl
+
+        ! Initial LAP → first best perm
+        call xL_root(nm, M_lb, cur_cost, cur_perm)
         n_found = 1
-        lb_perms(1:nm, 1) = perm_tmp(1:nm)
-        lb_costs(1) = xL_tmp
+        lb_costs(1) = cur_cost; lb_perms(1:nm, 1) = cur_perm(1:nm)
+        if (K_lb <= 1_IK) return
+
+        ! Push nm exclusion sub-problems for cur_perm to frontier
+        frt_sz = 0_IK; cur_nexcl = 0_IK
+        do ia = 1, nm
+          if (frt_sz >= FRTMAX) exit
+          M_exc = M_lb; M_exc(ia, cur_perm(ia)) = 2.0_RK * RHUGE
+          call xL_root(nm, M_exc, xL_exc, perm_exc)
+          if (xL_exc >= 0.5_RK * RHUGE) cycle
+          frt_sz = frt_sz + 1_IK
+          frt_cost(frt_sz) = xL_exc
+          frt_perm(1:nm, frt_sz) = perm_exc(1:nm)
+          frt_nexcl(frt_sz) = 1_IK
+          frt_excl_r(1, frt_sz) = ia; frt_excl_c(1, frt_sz) = cur_perm(ia)
+        end do
+
+        do while (n_found < K_lb .and. frt_sz > 0_IK)
+          ! Pop min-cost frontier entry (linear scan – frontier small in practice)
+          frt_min = 1_IK
+          do ic = 2, frt_sz
+            if (frt_cost(ic) < frt_cost(frt_min)) frt_min = ic
+          end do
+          cur_cost  = frt_cost(frt_min)
+          cur_perm(1:nm) = frt_perm(1:nm, frt_min)
+          cur_nexcl = frt_nexcl(frt_min)
+          cur_excl_r(1:cur_nexcl) = frt_excl_r(1:cur_nexcl, frt_min)
+          cur_excl_c(1:cur_nexcl) = frt_excl_c(1:cur_nexcl, frt_min)
+          ! Remove by swapping with last
+          frt_cost(frt_min) = frt_cost(frt_sz)
+          frt_perm(1:nm, frt_min) = frt_perm(1:nm, frt_sz)
+          frt_nexcl(frt_min) = frt_nexcl(frt_sz)
+          frt_excl_r(1:MAX_EXCL, frt_min) = frt_excl_r(1:MAX_EXCL, frt_sz)
+          frt_excl_c(1:MAX_EXCL, frt_min) = frt_excl_c(1:MAX_EXCL, frt_sz)
+          frt_sz = frt_sz - 1_IK
+
+          ! Skip duplicate perms already in K-best list
+          dup = .false.
+          do ic = 1, n_found
+            if (all(cur_perm(1:nm) == lb_perms(1:nm, ic))) then; dup = .true.; exit; end if
+          end do
+          if (dup) cycle
+
+          ! Insert into K-best (insertion sort, ascending by cost)
+          n_found = n_found + 1_IK
+          lb_costs(n_found) = cur_cost; lb_perms(1:nm, n_found) = cur_perm(1:nm)
+          jp = n_found
+          do while (jp > 1_IK)
+            if (lb_costs(jp) < lb_costs(jp-1)) then
+              tmp_c = lb_costs(jp); lb_costs(jp) = lb_costs(jp-1); lb_costs(jp-1) = tmp_c
+              tmp_p(1:nm) = lb_perms(1:nm, jp)
+              lb_perms(1:nm, jp) = lb_perms(1:nm, jp-1); lb_perms(1:nm, jp-1) = tmp_p(1:nm)
+              jp = jp - 1_IK
+            else; exit
+            end if
+          end do
+
+          ! Push new sub-problems: exclude each unexcluded edge of cur_perm
+          do ia = 1, nm
+            is_excl = .false.
+            do ie = 1, cur_nexcl
+              if (cur_excl_r(ie) == ia .and. cur_excl_c(ie) == cur_perm(ia)) then
+                is_excl = .true.; exit
+              end if
+            end do
+            if (is_excl) cycle
+            if (cur_nexcl >= MAX_EXCL) cycle
+            if (frt_sz >= FRTMAX) exit
+            M_exc = M_lb
+            do ie = 1, cur_nexcl
+              M_exc(cur_excl_r(ie), cur_excl_c(ie)) = 2.0_RK * RHUGE
+            end do
+            M_exc(ia, cur_perm(ia)) = 2.0_RK * RHUGE
+            call xL_root(nm, M_exc, xL_exc, perm_exc)
+            if (xL_exc >= 0.5_RK * RHUGE) cycle
+            frt_sz = frt_sz + 1_IK
+            frt_cost(frt_sz) = xL_exc
+            frt_perm(1:nm, frt_sz) = perm_exc(1:nm)
+            frt_nexcl(frt_sz) = cur_nexcl + 1_IK
+            frt_excl_r(1:cur_nexcl, frt_sz) = cur_excl_r(1:cur_nexcl)
+            frt_excl_c(1:cur_nexcl, frt_sz) = cur_excl_c(1:cur_nexcl)
+            frt_excl_r(cur_nexcl + 1_IK, frt_sz) = ia
+            frt_excl_c(cur_nexcl + 1_IK, frt_sz) = cur_perm(ia)
+          end do
+        end do
       end block
       return
     end if
