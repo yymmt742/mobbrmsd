@@ -121,7 +121,8 @@ module mod_bb_list_so3
   !--- IsometryOpt B&B heap (Rodrigues ball, 8-way cubic split) ---
   integer(IK), parameter :: ISO_HP_MAX = 100000_IK
   integer(IK), save      :: iso_hp_sz = 0_IK
-  real(RK),    save      :: iso_hp_ub(ISO_HP_MAX)
+  real(RK),    save      :: iso_hp_lb(ISO_HP_MAX)   ! min-heap key (LB_SSD)
+  real(RK),    save      :: iso_hp_ub(ISO_HP_MAX)   ! UB (stale check)
   real(RK),    save      :: iso_hp_r3(3, ISO_HP_MAX)
   real(RK),    save      :: iso_hp_d(ISO_HP_MAX)
   integer(IK), save      :: iso_debug_last_nodes = 0_IK
@@ -1914,28 +1915,31 @@ contains
 ! eps_diam=0.1, max_iter=1_000_000  (IsometryOpt C++ defaults, DO NOT CHANGE).
 
 !| Run IsometryOpt B&B (Rodrigues ball + 8-way cubic split, eps_diam=0.1 C++ default).
-  subroutine bb_list_so3_run_iso(q, W, S)
+  subroutine bb_list_so3_run_iso(q, W, S, X, Y)
     integer(IK), intent(in)    :: q(*)
-    real(RK), intent(inout)    :: W(*)
+    real(RK),    intent(inout) :: W(*)
     integer(IK), intent(inout) :: S(*)
+    real(RK),    intent(in)    :: X(*), Y(*)
     if (D /= 3 .or. q(QI_NKIND) /= 1) return
     iso_hp_sz = 0_IK
-    call iso_bb(q, W, S)
+    call iso_bb(q, W, S, X, Y)
   end subroutine bb_list_so3_run_iso
 
-  subroutine iso_bb(q, W, S)
+  subroutine iso_bb(q, W, S, X, Y)
     integer(IK), intent(in)    :: q(*)
-    real(RK), intent(inout)    :: W(*)
+    real(RK),    intent(inout) :: W(*)
     integer(IK), intent(inout) :: S(*)
+    real(RK),    intent(in)    :: X(*), Y(*)
     ! --- IsometryOpt C++ defaults: DO NOT CHANGE ---
     real(RK),    parameter :: EPS_DIAM  = 0.1_RK
     integer(IK), parameter :: MAXIT_ISO = 1000000_IK
     ! -----------------------------------------------
     integer(IK), parameter :: MAX_AO    = 50_IK
+    integer(IK), parameter :: ISO_KMAX  = 20_IK
     real(RK),    parameter :: ISO_PI    = 3.14159265358979323846_RK
     real(RK),    parameter :: ISO_TOL   = 1.0E-10_RK
     real(RK),    parameter :: AO_TOL    = 1.0E-10_RK
-    ! 8 octant directions in Rodrigues space (column-major: DIRS(:,k) = k-th direction)
+    real(RK),    parameter :: LB_TOL    = 1.0E-10_RK
     real(RK), parameter :: DIRS(3, 8) = RESHAPE([ &
        RONE, RONE, RONE,  RONE, RONE,-RONE, &
        RONE,-RONE, RONE,  RONE,-RONE,-RONE, &
@@ -1947,17 +1951,44 @@ contains
     integer(IK) :: cb_ki, cl_ki, woffi, addr
     real(RK)    :: S_lam(MAX_NMOL, MAX_NMOL)
     real(RK)    :: Cij(3, 3), Kij(4, 4), lij(4), Vij(4, 4)
-    real(RK)    :: Fa_tmp(MAX_NMOL, MAX_NMOL), xL_tmp
+    real(RK)    :: Fa_tmp(MAX_NMOL, MAX_NMOL), Fa_pure(MAX_NMOL, MAX_NMOL), xL_tmp
     integer(IK) :: perm_tmp(MAX_NMOL), perm_best(MAX_NMOL), perm_leaf(MAX_NMOL)
     real(RK)    :: q_cur(4), q_new(4), lam4(4), V4(4, 4)
     real(RK)    :: K_tot(4, 4), val_new, val_best, val_leaf
-    real(RK)    :: ub_node, r3_node(3), d_node
+    real(RK)    :: ub_node, lb_node, r3_node(3), d_node
     real(RK)    :: cc(3), cc_norm, q0c(4), th, child_diam, ub_c
+    ! Step 2: LB data
+    real(RK)    :: A_c(3, MAX_NMOL), B_c(3, MAX_NMOL), A_norms(MAX_NMOL)
+    real(RK)    :: sum_sq, CX(3), CY(3)
+    real(RK)    :: R_c(3, 3), RA_c(3, MAX_NMOL)
+    real(RK)    :: M_lb(MAX_NMOL, MAX_NMOL), dist_ij, gamma_lb_sc
+    real(RK)    :: lb_costs(ISO_KMAX), lb_child, val_c_lb, best_sum_lb
+    integer(IK) :: lb_perms(MAX_NMOL, ISO_KMAX), n_found, K_lb, s_idx
+    logical     :: pruned
 
     nmol = kind_nmol(q, 1)
     if (nmol < 1 .or. nmol > MAX_NMOL) return
     cb_ki = xcov_cb(q, 1); cl_ki = xcov_cl(q, 1); woffi = xcov_woff(q, 1)
     do ia = 1, nmol; all_mols(ia) = ia; all_pos(ia) = ia; end do
+
+    !-- Precompute A_c, B_c, A_norms, sum_sq from X, Y (layout: X(D*(ia-1)+kd) = coord kd of mol ia)
+    CX = RZERO; CY = RZERO
+    do ia = 1, nmol
+      do kd = 1, D
+        CX(kd) = CX(kd) + X(D*(ia-1) + kd)
+        CY(kd) = CY(kd) + Y(D*(ia-1) + kd)
+      end do
+    end do
+    CX = CX / REAL(nmol, RK); CY = CY / REAL(nmol, RK)
+    sum_sq = RZERO
+    do ia = 1, nmol
+      do kd = 1, D
+        A_c(kd, ia) = X(D*(ia-1) + kd) - CX(kd)
+        B_c(kd, ia) = Y(D*(ia-1) + kd) - CY(kd)
+      end do
+      A_norms(ia) = SQRT(SUM(A_c(:, ia)**2))
+      sum_sq = sum_sq + SUM(A_c(:, ia)**2) + SUM(B_c(:, ia)**2)
+    end do
 
     !-- Precompute spectral norms S_lam(ia,ib) = max eigenvalue of K[ia,ib]
     do ib = 1, nmol
@@ -1994,16 +2025,19 @@ contains
     end do
     W(W_UPPERBOUND) = -val_best; S(1:nmol) = perm_best(1:nmol)
 
-    !-- Push root (center=(0,0,0), diam=pi) to heap
+    !-- Push root (center=(0,0,0), diam=pi) to min-heap with lb=0
     q0c = [RONE, RZERO, RZERO, RZERO]
     call iso_lip_ub(q, W, nmol, all_mols, all_pos, S_lam, q0c, ISO_PI, ub_c, perm_tmp, Fa_tmp)
-    call iso_push(ub_c, [RZERO, RZERO, RZERO], ISO_PI)
+    call iso_push_lb(RZERO, ub_c, [RZERO, RZERO, RZERO], ISO_PI)
 
     !-- Main B&B loop
     n_nodes = 0
     do while (iso_hp_sz > 0 .and. n_nodes < MAXIT_ISO)
-      call iso_pop(ub_node, r3_node, d_node)
-      if (ub_node <= -W(W_UPPERBOUND) + ISO_TOL) cycle   ! stale UB
+      call iso_pop_lb(lb_node, ub_node, r3_node, d_node)
+      val_best = -W(W_UPPERBOUND)
+      if (ub_node <= val_best + ISO_TOL) cycle   ! stale UB
+      best_sum_lb = sum_sq - 2.0_RK * val_best
+      if (lb_node > best_sum_lb - LB_TOL) cycle  ! stale LB
 
       n_nodes = n_nodes + 1
       child_diam = d_node / 2.0_RK
@@ -2025,24 +2059,58 @@ contains
 
         ! Lipschitz UB for child
         call iso_lip_ub(q, W, nmol, all_mols, all_pos, S_lam, q0c, child_diam, ub_c, perm_tmp, Fa_tmp)
-        if (ub_c <= -W(W_UPPERBOUND) + ISO_TOL) cycle   ! UB prune
+        val_best = -W(W_UPPERBOUND)
+        if (ub_c <= val_best + ISO_TOL) cycle   ! UB prune
 
-        ! K=1 Kabsch: Kabsch(perm_tmp) → tighten val_best
-        K_tot = RZERO
+        !-- K-best Kabsch LB
+        K_lb = MIN(ISO_KMAX, MAX(1_IK, INT(NINT(LOG(ISO_PI / child_diam) / LOG(2.0_RK)), IK)))
+        call iso_quat_rot(q0c, R_c)
+        do ia = 1, nmol; RA_c(:, ia) = MATMUL(R_c, A_c(:, ia)); end do
+        gamma_lb_sc = 2.0_RK * SIN(MIN(SQRT(3.0_RK)*child_diam/2.0_RK, ISO_PI/2.0_RK))
+        do ib = 1, nmol
+          do ia = 1, nmol
+            dist_ij = SQRT(SUM((B_c(:, ib) - RA_c(:, ia))**2))
+            M_lb(ia, ib) = MAX(RZERO, dist_ij - gamma_lb_sc * A_norms(ia))**2
+          end do
+        end do
+        call iso_kbest_perm(nmol, M_lb, K_lb, lb_costs, lb_perms, n_found)
+
+        pruned = .false.
+        lb_child = RZERO
+        do s_idx = 1, n_found
+          val_best = -W(W_UPPERBOUND)
+          best_sum_lb = sum_sq - 2.0_RK * val_best
+          if (lb_costs(s_idx) > best_sum_lb - LB_TOL) then
+            pruned = .true.; exit
+          end if
+          lb_child = lb_costs(s_idx)
+          ! Kabsch for this perm
+          K_tot = RZERO
+          do ia = 1, nmol
+            ib = lb_perms(ia, s_idx)
+            addr = woffi + cl_ki*(ib - 1) + cb_ki*(ia - 1) + 1
+            Cij = RESHAPE(W(addr:addr + 8), [3, 3])
+            call build_K(Cij, Kij); K_tot = K_tot + Kij
+          end do
+          call eigh4(K_tot, lam4, V4); val_new = lam4(4)
+          if (val_new > -W(W_UPPERBOUND) + ISO_TOL) then
+            W(W_UPPERBOUND) = -val_new; S(1:nmol) = lb_perms(1:nmol, s_idx)
+            if (ub_c <= val_new + ISO_TOL) then
+              pruned = .true.; exit
+            end if
+          end if
+        end do
+        if (pruned) cycle
+
+        !-- AO trigger: if val_c_lb > val_best, run local AO from q0c
+        call fa_eval_qc(q, 1, W, nmol, all_mols(1:nmol), all_pos(1:nmol), q0c, Fa_pure)
+        val_c_lb = RZERO
         do ia = 1, nmol
           ib = perm_tmp(ia)
-          addr = woffi + cl_ki*(ib - 1) + cb_ki*(ia - 1) + 1
-          Cij = RESHAPE(W(addr:addr + 8), [3, 3])
-          call build_K(Cij, Kij); K_tot = K_tot + Kij
+          val_c_lb = val_c_lb - Fa_pure(ia, ib)
         end do
-        call eigh4(K_tot, lam4, V4); val_new = lam4(4)
-        if (val_new > -W(W_UPPERBOUND) + ISO_TOL) then
-          W(W_UPPERBOUND) = -val_new; S(1:nmol) = perm_tmp(1:nmol)
-          if (ub_c <= val_new + ISO_TOL) cycle   ! re-prune after tightening
-        end if
-
-        if (child_diam < EPS_DIAM) then
-          !-- Leaf: AO from q0c
+        val_best = -W(W_UPPERBOUND)
+        if (val_c_lb > val_best + ISO_TOL) then
           q_cur = q0c; val_leaf = -RHUGE
           perm_leaf(1:nmol) = perm_tmp(1:nmol)
           do it = 1, MAX_AO
@@ -2067,10 +2135,11 @@ contains
           if (val_leaf > -W(W_UPPERBOUND) + ISO_TOL) then
             W(W_UPPERBOUND) = -val_leaf; S(1:nmol) = perm_leaf(1:nmol)
           end if
-        else
-          !-- Internal: push child to heap
-          if (ub_c > -W(W_UPPERBOUND) + ISO_TOL) call iso_push(ub_c, cc, child_diam)
         end if
+
+        !-- Push child to min-heap with lb_child
+        val_best = -W(W_UPPERBOUND)
+        if (ub_c > val_best + ISO_TOL) call iso_push_lb(lb_child, ub_c, cc, child_diam)
       end do
     end do
     iso_debug_last_nodes = n_nodes
@@ -2098,49 +2167,133 @@ contains
     ub_out = -xL_out
   end subroutine iso_lip_ub
 
-  ! Max-heap push (priority = UB, largest first).
-  subroutine iso_push(ub, r3, d)
-    real(RK), intent(in) :: ub, r3(3), d
+  ! Quaternion → 3×3 rotation matrix. q = [q0, q1, q2, q3] (scalar first).
+  pure subroutine iso_quat_rot(q, R)
+    real(RK), intent(in)  :: q(4)
+    real(RK), intent(out) :: R(3, 3)
+    real(RK) :: q0, q1, q2, q3
+    q0 = q(1); q1 = q(2); q2 = q(3); q3 = q(4)
+    R(1,1) = RONE - 2.0_RK*(q2*q2 + q3*q3)
+    R(2,1) = 2.0_RK*(q1*q2 + q0*q3)
+    R(3,1) = 2.0_RK*(q1*q3 - q0*q2)
+    R(1,2) = 2.0_RK*(q1*q2 - q0*q3)
+    R(2,2) = RONE - 2.0_RK*(q1*q1 + q3*q3)
+    R(3,2) = 2.0_RK*(q2*q3 + q0*q1)
+    R(1,3) = 2.0_RK*(q1*q3 + q0*q2)
+    R(2,3) = 2.0_RK*(q2*q3 - q0*q1)
+    R(3,3) = RONE - 2.0_RK*(q1*q1 + q2*q2)
+  end subroutine iso_quat_rot
+
+  ! Enumerate all nm! permutations, keep K_lb cheapest by M_lb cost (ascending).
+  subroutine iso_kbest_perm(nm, M_lb, K_lb, lb_costs, lb_perms, n_found)
+    integer(IK), intent(in)  :: nm, K_lb
+    real(RK),    intent(in)  :: M_lb(MAX_NMOL, MAX_NMOL)
+    real(RK),    intent(out) :: lb_costs(*)
+    integer(IK), intent(out) :: lb_perms(MAX_NMOL, *)
+    integer(IK), intent(out) :: n_found
+    integer(IK) :: perm(MAX_NMOL), tmp, ii, jj, k
+    real(RK)    :: cost, tmp_c
+    integer(IK) :: tmp_p(MAX_NMOL)
+    do ii = 1, nm; perm(ii) = ii; end do
+    n_found = 0
+    do
+      cost = RZERO
+      do ii = 1, nm; cost = cost + M_lb(ii, perm(ii)); end do
+      if (n_found < K_lb) then
+        n_found = n_found + 1
+        lb_costs(n_found) = cost
+        lb_perms(1:nm, n_found) = perm(1:nm)
+        k = n_found
+        do while (k > 1)
+          if (lb_costs(k) < lb_costs(k-1)) then
+            tmp_c = lb_costs(k); lb_costs(k) = lb_costs(k-1); lb_costs(k-1) = tmp_c
+            tmp_p(1:nm) = lb_perms(1:nm, k)
+            lb_perms(1:nm, k) = lb_perms(1:nm, k-1)
+            lb_perms(1:nm, k-1) = tmp_p(1:nm)
+            k = k - 1
+          else; exit
+          end if
+        end do
+      else if (n_found > 0 .and. cost < lb_costs(n_found)) then
+        lb_costs(n_found) = cost
+        lb_perms(1:nm, n_found) = perm(1:nm)
+        k = n_found
+        do while (k > 1)
+          if (lb_costs(k) < lb_costs(k-1)) then
+            tmp_c = lb_costs(k); lb_costs(k) = lb_costs(k-1); lb_costs(k-1) = tmp_c
+            tmp_p(1:nm) = lb_perms(1:nm, k)
+            lb_perms(1:nm, k) = lb_perms(1:nm, k-1)
+            lb_perms(1:nm, k-1) = tmp_p(1:nm)
+            k = k - 1
+          else; exit
+          end if
+        end do
+      end if
+      ! Next permutation in lex order
+      ii = nm - 1
+      do while (ii >= 1)
+        if (perm(ii) < perm(ii+1)) exit; ii = ii - 1
+      end do
+      if (ii < 1) exit
+      jj = nm
+      do while (perm(jj) <= perm(ii)); jj = jj - 1; end do
+      tmp = perm(ii); perm(ii) = perm(jj); perm(jj) = tmp
+      ii = ii + 1; jj = nm
+      do while (ii < jj)
+        tmp = perm(ii); perm(ii) = perm(jj); perm(jj) = tmp
+        ii = ii + 1; jj = jj - 1
+      end do
+    end do
+  end subroutine iso_kbest_perm
+
+  ! Min-heap push (priority = lb, smallest first).
+  subroutine iso_push_lb(lb, ub, r3, d)
+    real(RK), intent(in) :: lb, ub, r3(3), d
     integer(IK) :: i, par
     if (iso_hp_sz >= ISO_HP_MAX) return
     iso_hp_sz = iso_hp_sz + 1_IK
     i = iso_hp_sz
-    iso_hp_ub(i) = ub; iso_hp_r3(:, i) = r3; iso_hp_d(i) = d
+    iso_hp_lb(i) = lb; iso_hp_ub(i) = ub
+    iso_hp_r3(:, i) = r3; iso_hp_d(i) = d
     do while (i > 1_IK)
       par = i / 2_IK
-      if (iso_hp_ub(par) < iso_hp_ub(i)) then
-        call iso_swap_hp(i, par); i = par
-      else
-        exit
+      if (iso_hp_lb(par) > iso_hp_lb(i)) then
+        call iso_swap_hp_lb(i, par); i = par
+      else; exit
       end if
     end do
-  end subroutine iso_push
+  end subroutine iso_push_lb
 
-  ! Max-heap pop (returns node with largest UB).
-  subroutine iso_pop(ub, r3, d)
-    real(RK), intent(out) :: ub, r3(3), d
-    integer(IK) :: i, left, right, largest
-    ub = iso_hp_ub(1); r3 = iso_hp_r3(:, 1); d = iso_hp_d(1)
+  ! Min-heap pop (returns node with smallest lb).
+  subroutine iso_pop_lb(lb, ub, r3, d)
+    real(RK), intent(out) :: lb, ub, r3(3), d
+    integer(IK) :: i, left, right, smallest
+    lb = iso_hp_lb(1); ub = iso_hp_ub(1)
+    r3 = iso_hp_r3(:, 1); d = iso_hp_d(1)
+    iso_hp_lb(1) = iso_hp_lb(iso_hp_sz)
     iso_hp_ub(1) = iso_hp_ub(iso_hp_sz)
     iso_hp_r3(:, 1) = iso_hp_r3(:, iso_hp_sz)
     iso_hp_d(1) = iso_hp_d(iso_hp_sz)
     iso_hp_sz = iso_hp_sz - 1_IK
     i = 1_IK
     do
-      left = 2_IK * i; right = 2_IK * i + 1_IK; largest = i
-      if (left <= iso_hp_sz .and. iso_hp_ub(left) > iso_hp_ub(largest)) largest = left
-      if (right <= iso_hp_sz .and. iso_hp_ub(right) > iso_hp_ub(largest)) largest = right
-      if (largest == i) exit
-      call iso_swap_hp(i, largest); i = largest
+      left = 2_IK * i; right = 2_IK * i + 1_IK; smallest = i
+      if (left <= iso_hp_sz .and. iso_hp_lb(left) < iso_hp_lb(smallest)) smallest = left
+      if (right <= iso_hp_sz .and. iso_hp_lb(right) < iso_hp_lb(smallest)) smallest = right
+      if (smallest == i) exit
+      call iso_swap_hp_lb(i, smallest); i = smallest
     end do
-  end subroutine iso_pop
+  end subroutine iso_pop_lb
 
-  subroutine iso_swap_hp(i, j)
+  subroutine iso_swap_hp_lb(i, j)
     integer(IK), intent(in) :: i, j
-    real(RK) :: tmp_ub, tmp_r3(3), tmp_d
-    tmp_ub = iso_hp_ub(i); tmp_r3 = iso_hp_r3(:, i); tmp_d = iso_hp_d(i)
-    iso_hp_ub(i) = iso_hp_ub(j); iso_hp_r3(:, i) = iso_hp_r3(:, j); iso_hp_d(i) = iso_hp_d(j)
-    iso_hp_ub(j) = tmp_ub; iso_hp_r3(:, j) = tmp_r3; iso_hp_d(j) = tmp_d
-  end subroutine iso_swap_hp
+    real(RK) :: tmp_lb, tmp_ub, tmp_r3(3), tmp_d
+    tmp_lb = iso_hp_lb(i); tmp_ub = iso_hp_ub(i)
+    tmp_r3 = iso_hp_r3(:, i); tmp_d = iso_hp_d(i)
+    iso_hp_lb(i) = iso_hp_lb(j); iso_hp_ub(i) = iso_hp_ub(j)
+    iso_hp_r3(:, i) = iso_hp_r3(:, j); iso_hp_d(i) = iso_hp_d(j)
+    iso_hp_lb(j) = tmp_lb; iso_hp_ub(j) = tmp_ub
+    iso_hp_r3(:, j) = tmp_r3; iso_hp_d(j) = tmp_d
+  end subroutine iso_swap_hp_lb
 
 end module mod_bb_list_so3
