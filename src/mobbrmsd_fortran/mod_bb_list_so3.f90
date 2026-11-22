@@ -32,6 +32,8 @@ module mod_bb_list_so3
   public :: bb_list_so3_setup
   public :: bb_list_so3_run
   public :: bb_list_so3_run_joint
+  public :: bb_list_so3_run_iso
+  public :: iso_debug_last_nodes
   public :: bb_list_so3_upperbound
   public :: bb_list_so3_n_kinds
   public :: bb_list_so3_total_nmol
@@ -115,6 +117,14 @@ module mod_bb_list_so3
   public :: so3_debug_forced_leaves, so3_debug_tight_prunes
   public :: MAX_LEAF_TRACE, so3_debug_leaf_count, so3_debug_leaf_q, so3_debug_leaf_forced
   public :: MAX_GRID_PTS, so3_debug_grid_ngrid, so3_debug_grid_pts, so3_debug_grid_result
+
+  !--- IsometryOpt B&B heap (Rodrigues ball, 8-way cubic split) ---
+  integer(IK), parameter :: ISO_HP_MAX = 100000_IK
+  integer(IK), save      :: iso_hp_sz = 0_IK
+  real(RK),    save      :: iso_hp_ub(ISO_HP_MAX)
+  real(RK),    save      :: iso_hp_r3(3, ISO_HP_MAX)
+  real(RK),    save      :: iso_hp_d(ISO_HP_MAX)
+  integer(IK), save      :: iso_debug_last_nodes = 0_IK
 
 !| Molecule-type specification.  sym(napm, nsym-1) lists atom permutations for sym ops 2..nsym.
   type bb_list_so3_mol_spec
@@ -1899,5 +1909,238 @@ contains
     end do
     so3_debug_last_nodes = n_nodes
   end subroutine dfs_so3_joint
+
+!--- IsometryOpt B&B: Rodrigues ball + 8-way cubic split ----------------------
+! eps_diam=0.1, max_iter=1_000_000  (IsometryOpt C++ defaults, DO NOT CHANGE).
+
+!| Run IsometryOpt B&B (Rodrigues ball + 8-way cubic split, eps_diam=0.1 C++ default).
+  subroutine bb_list_so3_run_iso(q, W, S)
+    integer(IK), intent(in)    :: q(*)
+    real(RK), intent(inout)    :: W(*)
+    integer(IK), intent(inout) :: S(*)
+    if (D /= 3 .or. q(QI_NKIND) /= 1) return
+    iso_hp_sz = 0_IK
+    call iso_bb(q, W, S)
+  end subroutine bb_list_so3_run_iso
+
+  subroutine iso_bb(q, W, S)
+    integer(IK), intent(in)    :: q(*)
+    real(RK), intent(inout)    :: W(*)
+    integer(IK), intent(inout) :: S(*)
+    ! --- IsometryOpt C++ defaults: DO NOT CHANGE ---
+    real(RK),    parameter :: EPS_DIAM  = 0.1_RK
+    integer(IK), parameter :: MAXIT_ISO = 1000000_IK
+    ! -----------------------------------------------
+    integer(IK), parameter :: MAX_AO    = 50_IK
+    real(RK),    parameter :: ISO_PI    = 3.14159265358979323846_RK
+    real(RK),    parameter :: ISO_TOL   = 1.0E-10_RK
+    real(RK),    parameter :: AO_TOL    = 1.0E-10_RK
+    ! 8 octant directions in Rodrigues space (column-major: DIRS(:,k) = k-th direction)
+    real(RK), parameter :: DIRS(3, 8) = RESHAPE([ &
+       RONE, RONE, RONE,  RONE, RONE,-RONE, &
+       RONE,-RONE, RONE,  RONE,-RONE,-RONE, &
+      -RONE, RONE, RONE, -RONE, RONE,-RONE, &
+      -RONE,-RONE, RONE, -RONE,-RONE,-RONE  ], [3, 8])
+
+    integer(IK) :: nmol, ia, ib, kd, it, n_nodes
+    integer(IK) :: all_mols(MAX_NMOL), all_pos(MAX_NMOL)
+    integer(IK) :: cb_ki, cl_ki, woffi, addr
+    real(RK)    :: S_lam(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: Cij(3, 3), Kij(4, 4), lij(4), Vij(4, 4)
+    real(RK)    :: Fa_tmp(MAX_NMOL, MAX_NMOL), xL_tmp
+    integer(IK) :: perm_tmp(MAX_NMOL), perm_best(MAX_NMOL), perm_leaf(MAX_NMOL)
+    real(RK)    :: q_cur(4), q_new(4), lam4(4), V4(4, 4)
+    real(RK)    :: K_tot(4, 4), val_new, val_best, val_leaf
+    real(RK)    :: ub_node, r3_node(3), d_node
+    real(RK)    :: cc(3), cc_norm, q0c(4), th, child_diam, ub_c
+
+    nmol = kind_nmol(q, 1)
+    if (nmol < 1 .or. nmol > MAX_NMOL) return
+    cb_ki = xcov_cb(q, 1); cl_ki = xcov_cl(q, 1); woffi = xcov_woff(q, 1)
+    do ia = 1, nmol; all_mols(ia) = ia; all_pos(ia) = ia; end do
+
+    !-- Precompute spectral norms S_lam(ia,ib) = max eigenvalue of K[ia,ib]
+    do ib = 1, nmol
+      do ia = 1, nmol
+        addr = woffi + cl_ki*(ib - 1) + cb_ki*(ia - 1) + 1
+        Cij = RESHAPE(W(addr:addr + 8), [3, 3])
+        call build_K(Cij, Kij)
+        call eigh4(Kij, lij, Vij)
+        S_lam(ia, ib) = lij(4)
+      end do
+    end do
+
+    !-- Warmstart: AO from q0 = [1,0,0,0] (R=I)
+    q_cur = [RONE, RZERO, RZERO, RZERO]
+    val_best = -RHUGE
+    do it = 1, MAX_AO
+      call fa_eval_qc(q, 1, W, nmol, all_mols(1:nmol), all_pos(1:nmol), q_cur, Fa_tmp)
+      call xL_root(nmol, Fa_tmp, xL_tmp, perm_tmp)
+      K_tot = RZERO
+      do ia = 1, nmol
+        ib = perm_tmp(ia)
+        addr = woffi + cl_ki*(ib - 1) + cb_ki*(ia - 1) + 1
+        Cij = RESHAPE(W(addr:addr + 8), [3, 3])
+        call build_K(Cij, Kij); K_tot = K_tot + Kij
+      end do
+      call eigh4(K_tot, lam4, V4)
+      q_new = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
+      val_new = lam4(4)
+      if (val_new > val_best) then
+        val_best = val_new; perm_best(1:nmol) = perm_tmp(1:nmol)
+      end if
+      if (MAXVAL(ABS(q_new - q_cur)) < AO_TOL) exit
+      q_cur = q_new
+    end do
+    W(W_UPPERBOUND) = -val_best; S(1:nmol) = perm_best(1:nmol)
+
+    !-- Push root (center=(0,0,0), diam=pi) to heap
+    q0c = [RONE, RZERO, RZERO, RZERO]
+    call iso_lip_ub(q, W, nmol, all_mols, all_pos, S_lam, q0c, ISO_PI, ub_c, perm_tmp, Fa_tmp)
+    call iso_push(ub_c, [RZERO, RZERO, RZERO], ISO_PI)
+
+    !-- Main B&B loop
+    n_nodes = 0
+    do while (iso_hp_sz > 0 .and. n_nodes < MAXIT_ISO)
+      call iso_pop(ub_node, r3_node, d_node)
+      if (ub_node <= -W(W_UPPERBOUND) + ISO_TOL) cycle   ! stale UB
+
+      n_nodes = n_nodes + 1
+      child_diam = d_node / 2.0_RK
+
+      do kd = 1, 8
+        cc = r3_node + DIRS(:, kd) * child_diam
+
+        ! Out-of-ball check
+        cc_norm = SQRT(SUM(cc**2))
+        if (cc_norm >= child_diam + ISO_PI) cycle
+
+        ! Rodrigues center → quaternion
+        th = cc_norm
+        if (th < 1.0E-14_RK) then
+          q0c = [RONE, RZERO, RZERO, RZERO]
+        else
+          q0c(1) = COS(th); q0c(2:4) = SIN(th) / th * cc
+        end if
+
+        ! Lipschitz UB for child
+        call iso_lip_ub(q, W, nmol, all_mols, all_pos, S_lam, q0c, child_diam, ub_c, perm_tmp, Fa_tmp)
+        if (ub_c <= -W(W_UPPERBOUND) + ISO_TOL) cycle   ! UB prune
+
+        ! K=1 Kabsch: Kabsch(perm_tmp) → tighten val_best
+        K_tot = RZERO
+        do ia = 1, nmol
+          ib = perm_tmp(ia)
+          addr = woffi + cl_ki*(ib - 1) + cb_ki*(ia - 1) + 1
+          Cij = RESHAPE(W(addr:addr + 8), [3, 3])
+          call build_K(Cij, Kij); K_tot = K_tot + Kij
+        end do
+        call eigh4(K_tot, lam4, V4); val_new = lam4(4)
+        if (val_new > -W(W_UPPERBOUND) + ISO_TOL) then
+          W(W_UPPERBOUND) = -val_new; S(1:nmol) = perm_tmp(1:nmol)
+          if (ub_c <= val_new + ISO_TOL) cycle   ! re-prune after tightening
+        end if
+
+        if (child_diam < EPS_DIAM) then
+          !-- Leaf: AO from q0c
+          q_cur = q0c; val_leaf = -RHUGE
+          perm_leaf(1:nmol) = perm_tmp(1:nmol)
+          do it = 1, MAX_AO
+            call fa_eval_qc(q, 1, W, nmol, all_mols(1:nmol), all_pos(1:nmol), q_cur, Fa_tmp)
+            call xL_root(nmol, Fa_tmp, xL_tmp, perm_tmp)
+            K_tot = RZERO
+            do ia = 1, nmol
+              ib = perm_tmp(ia)
+              addr = woffi + cl_ki*(ib - 1) + cb_ki*(ia - 1) + 1
+              Cij = RESHAPE(W(addr:addr + 8), [3, 3])
+              call build_K(Cij, Kij); K_tot = K_tot + Kij
+            end do
+            call eigh4(K_tot, lam4, V4)
+            q_new = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
+            val_new = lam4(4)
+            if (val_new > val_leaf) then
+              val_leaf = val_new; perm_leaf(1:nmol) = perm_tmp(1:nmol)
+            end if
+            if (MAXVAL(ABS(q_new - q_cur)) < AO_TOL) exit
+            q_cur = q_new
+          end do
+          if (val_leaf > -W(W_UPPERBOUND) + ISO_TOL) then
+            W(W_UPPERBOUND) = -val_leaf; S(1:nmol) = perm_leaf(1:nmol)
+          end if
+        else
+          !-- Internal: push child to heap
+          if (ub_c > -W(W_UPPERBOUND) + ISO_TOL) call iso_push(ub_c, cc, child_diam)
+        end if
+      end do
+    end do
+    iso_debug_last_nodes = n_nodes
+  end subroutine iso_bb
+
+  ! Lipschitz UB LAP for a Rodrigues-ball node.
+  ! Fa_out(ia,ib) = -(q0c^T K[ia,ib] q0c + 2*gamma*S_lam(ia,ib)); returns ub=-LAP(Fa_out).
+  subroutine iso_lip_ub(q, W, nmol, all_mols, all_pos, S_lam, q0c, diam, ub_out, perm_out, Fa_out)
+    integer(IK), intent(in)  :: q(*), nmol, all_mols(MAX_NMOL), all_pos(MAX_NMOL)
+    real(RK),    intent(in)  :: W(*), S_lam(MAX_NMOL, MAX_NMOL), q0c(4), diam
+    real(RK),    intent(out) :: ub_out, Fa_out(MAX_NMOL, MAX_NMOL)
+    integer(IK), intent(out) :: perm_out(MAX_NMOL)
+    real(RK), parameter :: ISO_PI = 3.14159265358979323846_RK
+    real(RK)    :: gamma, xL_out
+    integer(IK) :: ia, ib
+    gamma = MIN(SQRT(3.0_RK) * diam / 2.0_RK, ISO_PI / 2.0_RK)
+    gamma = 2.0_RK * SIN(gamma)
+    call fa_eval_qc(q, 1, W, nmol, all_mols(1:nmol), all_pos(1:nmol), q0c, Fa_out)
+    do ib = 1, nmol
+      do ia = 1, nmol
+        Fa_out(ia, ib) = Fa_out(ia, ib) - 2.0_RK * gamma * S_lam(ia, ib)
+      end do
+    end do
+    call xL_root(nmol, Fa_out, xL_out, perm_out)
+    ub_out = -xL_out
+  end subroutine iso_lip_ub
+
+  ! Max-heap push (priority = UB, largest first).
+  subroutine iso_push(ub, r3, d)
+    real(RK), intent(in) :: ub, r3(3), d
+    integer(IK) :: i, par
+    if (iso_hp_sz >= ISO_HP_MAX) return
+    iso_hp_sz = iso_hp_sz + 1_IK
+    i = iso_hp_sz
+    iso_hp_ub(i) = ub; iso_hp_r3(:, i) = r3; iso_hp_d(i) = d
+    do while (i > 1_IK)
+      par = i / 2_IK
+      if (iso_hp_ub(par) < iso_hp_ub(i)) then
+        call iso_swap_hp(i, par); i = par
+      else
+        exit
+      end if
+    end do
+  end subroutine iso_push
+
+  ! Max-heap pop (returns node with largest UB).
+  subroutine iso_pop(ub, r3, d)
+    real(RK), intent(out) :: ub, r3(3), d
+    integer(IK) :: i, left, right, largest
+    ub = iso_hp_ub(1); r3 = iso_hp_r3(:, 1); d = iso_hp_d(1)
+    iso_hp_ub(1) = iso_hp_ub(iso_hp_sz)
+    iso_hp_r3(:, 1) = iso_hp_r3(:, iso_hp_sz)
+    iso_hp_d(1) = iso_hp_d(iso_hp_sz)
+    iso_hp_sz = iso_hp_sz - 1_IK
+    i = 1_IK
+    do
+      left = 2_IK * i; right = 2_IK * i + 1_IK; largest = i
+      if (left <= iso_hp_sz .and. iso_hp_ub(left) > iso_hp_ub(largest)) largest = left
+      if (right <= iso_hp_sz .and. iso_hp_ub(right) > iso_hp_ub(largest)) largest = right
+      if (largest == i) exit
+      call iso_swap_hp(i, largest); i = largest
+    end do
+  end subroutine iso_pop
+
+  subroutine iso_swap_hp(i, j)
+    integer(IK), intent(in) :: i, j
+    real(RK) :: tmp_ub, tmp_r3(3), tmp_d
+    tmp_ub = iso_hp_ub(i); tmp_r3 = iso_hp_r3(:, i); tmp_d = iso_hp_d(i)
+    iso_hp_ub(i) = iso_hp_ub(j); iso_hp_r3(:, i) = iso_hp_r3(:, j); iso_hp_d(i) = iso_hp_d(j)
+    iso_hp_ub(j) = tmp_ub; iso_hp_r3(:, j) = tmp_r3; iso_hp_d(j) = tmp_d
+  end subroutine iso_swap_hp
 
 end module mod_bb_list_so3
