@@ -49,7 +49,7 @@ contains
       call mobbrmsd_input_add_molecule(inp, n, m, RESHAPE(seq(i + 3:i + 2 + ns), [n, s - 1]))
       i = i + 3 + ns
     end do
-    call mobbrmsd_init(mobb, inp, dso3=dso3)
+    call mobbrmsd_init(mobb, inp)
 
     call mobbrmsd_attributes(mobb &
                           &, n_dim=att(1) &
@@ -85,7 +85,7 @@ contains
       call mobbrmsd_input_add_molecule(inp, n, m, RESHAPE(seq(i + 3:i + 2 + ns), [n, s - 1]))
       i = i + 3 + ns
     end do
-    call mobbrmsd_init(mobb, inp, dso3=dso3)
+    call mobbrmsd_init(mobb, inp)
 
     header = mobbrmsd_dump(mobb)
 
@@ -476,7 +476,11 @@ contains
     g_total       = bb_list_so3_gtotal(solver%q, W)
     n_total_atoms = bb_list_so3_total_natm(solver%q)
 
-    call bb_list_so3_run(solver%q, W, S)
+    if (n_kinds == 1_IK) then
+      call bb_list_so3_run_iso(solver%q, W, S, X, Y)
+    else
+      call bb_list_so3_run(solver%q, W, S)
+    end if
 
     if (n_total_atoms > 0_IK) then
       rmsd = sqrt(max(ZERO, (g_total + 2.0_RK * bb_list_so3_upperbound(solver%q, W)) &
