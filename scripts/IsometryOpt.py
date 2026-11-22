@@ -840,9 +840,7 @@ class SO3BB:
             q = q_new
         return val_best, perm_best, q_best_local
 
-    def solve_isometry_opt(self, verbose: bool = False,
-                           max_iter: int = 1_000_000,
-                           eps_diam: float = 0.1) -> BBResult:
+    def solve_isometry_opt(self, verbose: bool = False) -> BBResult:
         """IsometryOpt-style B&B ported to Python.
 
         Uses Rodrigues parametrization (3D ball of radius pi) for SO(3),
@@ -859,12 +857,21 @@ class SO3BB:
             gamma   = 2*sin(min(sqrt(3)*diam/2, pi/2))
         Far cubes are pruned once  2*gamma*LAP(S) < val* - val(q0).
         Near-q* cubes are explored until they reach the leaf threshold.
+
+        Parameters are hardcoded to IsometryOpt C++ defaults.
+        DO NOT add eps_diam / max_iter / lb_mode as arguments to change them.
         """
         import heapq
+        # ---- IsometryOpt C++ defaults: DO NOT CHANGE ----
+        eps_diam = 0.1        # leaf threshold (Rodrigues radius); C++ default
+        max_iter = 1_000_000  # max B&B nodes; C++ default
+        # lb_mode: True iff A,B were supplied to SO3BB() — mirrors C++ which
+        # always takes A,B.  Determined by constructor; DO NOT override here.
+        lb_mode = self._A is not None
+        # -------------------------------------------------
         t0 = time.perf_counter()
         result = BBResult()
 
-        lb_mode = self._A is not None
         if lb_mode:
             # C++-equivalent: identity warmstart (single AO from R=I)
             val_best, perm_best, q_best = self._local_ao(np.array([1., 0., 0., 0.]))
