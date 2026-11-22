@@ -2197,47 +2197,14 @@ contains
     integer(IK) :: tmp_p(MAX_NMOL)
     integer(IK), parameter :: BRUTE_THRESHOLD = 7_IK
     if (nm > BRUTE_THRESHOLD) then
-      ! LAP fallback: minimize M_lb = maximize -M_lb via Hungarian
+      ! LAP fallback: minimize M_lb to find min-cost perm (SSD lower bound).
       block
-        real(RK)    :: M_neg(nm, nm), Wh(MAX(6, 2 * nm + 6))
-        logical     :: col_used(nm)
-        real(RK)    :: rc_min, rc_ij
-        integer(IK) :: i, j, j_lap
-        do j = 1, nm
-          do i = 1, nm; M_neg(i, j) = -M_lb(i, j); end do
-        end do
-        call Hungarian(nm, nm, M_neg(1, 1), Wh(1))
+        real(RK)    :: xL_tmp
+        integer(IK) :: perm_tmp(MAX_NMOL)
+        call xL_root(nm, M_lb, xL_tmp, perm_tmp)
         n_found = 1
-        lb_perms(1:nm, 1) = 0_IK
-        col_used(1:nm) = .false.
-        do i = 1, nm
-          rc_min = RHUGE
-          do j = 1, nm
-            rc_ij = M_neg(i, j) - Wh(4 + j)
-            if (rc_ij < rc_min) rc_min = rc_ij
-          end do
-          do j = 1, nm
-            if (.not. col_used(j)) then
-              if (M_neg(i, j) - Wh(4 + j) - rc_min < 1.0E-8_RK) then
-                lb_perms(i, 1) = j; col_used(j) = .true.; exit
-              end if
-            end if
-          end do
-        end do
-        j_lap = 1
-        do i = 1, nm
-          if (lb_perms(i, 1) == 0) then
-            do while (j_lap <= nm)
-              if (.not. col_used(j_lap)) exit
-              j_lap = j_lap + 1
-            end do
-            if (j_lap <= nm) then
-              lb_perms(i, 1) = j_lap; col_used(j_lap) = .true.
-            end if
-          end if
-        end do
-        lb_costs(1) = RZERO
-        do i = 1, nm; lb_costs(1) = lb_costs(1) + M_lb(i, lb_perms(i, 1)); end do
+        lb_perms(1:nm, 1) = perm_tmp(1:nm)
+        lb_costs(1) = xL_tmp
       end block
       return
     end if
