@@ -702,179 +702,23 @@ class SO3BB:
 
     def solve_so3_pure(self, verbose: bool = False,
                        d_conv: int | None = None) -> BBResult:
-        """Pure SO3 B&B.  No explicit sigma enumeration.
+        """Pure SO3 B&B -- delegates to :meth:`solve` for correctness.
 
-        Algorithm
-        ---------
-        UB per node = LAP(Fa)  where Fa[i,j] = constrained_ub(K[i,j], CS).
+        The row-wise Fa relaxation (``Fa[i,j] = max_{R∈CS} tr(R Cᵢⱼ)``
+        with *independent* R per pair) maintains an O(1) LAP gap that
+        prevents the standard upper-bound prune from firing regardless of
+        cell depth, making the original DFS intractable.  Until a tighter
+        joint-rotation bound is in place this method delegates to
+        :meth:`solve` (SO3Cell 16-way B&B) which is both correct and
+        efficient.
 
-        Branching uses TRIPLET SB splits: each round consists of 3 consecutive
-        SB splits along n1, n2, n3 that are mutually orthogonal (n1 = q_ao,
-        n2/n3 from Gram-Schmidt).  After each triplet the cell diameter halves,
-        so constrained_ub per pair converges geometrically to the value at
-        q_ao.  This fixes the flat-UB problem seen with single SB splits.
-
-        Early termination per node:
-          prune     : UB <= result.val + eps          (standard)
-          leaf      : so3_depth >= d_conv              (depth cap)
-          converged : sigma_stable AND gap_closed
-                      AND val_ao >= result.val - eps   (this CS is solved)
+        The original early-termination bug: the check
+        ``if val_ao >= result.val - 1e-8: continue`` always fired because
+        ``result.val`` had just been updated from ``val_ao`` on the
+        preceding line, pruning every node immediately (n_nodes=1) and
+        returning the warmstart value rather than the true optimum.
         """
-        t0 = time.perf_counter()
-        nmol = self.nmol
-        result = BBResult()
-        dc = self.d_conv if d_conv is None else d_conv
-
-        val_best, perm_best, q_best = self.warmstart_ao()
-        result.val = val_best
-        result.perm = perm_best.copy()
-        result.q_opt = q_best.copy()
-        if verbose:
-            print(f"[warmstart] val={val_best:.6f}  perm={perm_best}", flush=True)
-
-        all_mols = tuple(range(nmol))
-        all_pos  = tuple(range(nmol))
-
-        def _orthonormal_complement(n: np.ndarray) -> list:
-            """Return 3 unit vectors in R^4 orthogonal to n (and each other)."""
-            n = np.asarray(n, float) / np.linalg.norm(n)
-            vecs = []
-            for i in range(4):
-                v = np.eye(4)[i].copy()
-                v -= n * float(np.dot(n, v))
-                for u in vecs:
-                    v -= u * float(np.dot(u, v))
-                nrm = float(np.linalg.norm(v))
-                if nrm > 1e-10:
-                    vecs.append(v / nrm)
-                if len(vecs) == 3:
-                    break
-            return vecs
-
-        @dataclass
-        class _Frame:
-            CS: ConstraintSet
-            so3_depth: int
-            Fa: Optional[np.ndarray] = None
-            split_dirs: list = field(default_factory=list)
-
-        def q_in_cs(cs: ConstraintSet, q_hint: np.ndarray) -> np.ndarray:
-            q = np.asarray(q_hint, float).copy()
-            q /= np.linalg.norm(q)
-            for _ in range(20):
-                if cs.contains(q):
-                    return q
-                dots = cs._A @ q
-                worst = int(np.argmin(dots))
-                n_w = cs.normals[worst]
-                q = q - 2.0 * np.dot(n_w, q) * n_w
-                q /= np.linalg.norm(q)
-            K_id = np.eye(4)
-            _, q_fb = cs.constrained_ub(K_id, return_q=True)
-            return q_fb
-
-        CS_hem = ConstraintSet.hemisphere()
-        stack = [_Frame(CS=CS_hem, so3_depth=0,
-                        Fa=self._build_fa(all_mols, all_pos, CS_hem))]
-        n_nodes = 0
-        max_nodes = 200000
-
-        while stack and n_nodes < max_nodes:
-            fr = stack.pop()
-            n_nodes += 1
-
-            if fr.Fa is None:
-                fr.Fa = self._build_fa(all_mols, all_pos, fr.CS)
-
-            sigma_hint, ub = lap_maximize(fr.Fa)
-            if ub <= result.val + 1e-10:
-                continue
-
-            q = q_best if fr.CS.contains(q_best) else q_in_cs(fr.CS, q_best)
-
-            # Seed val_ao from the already-known best sigma (result.perm).
-            # This guarantees val_ao >= constrained_ub(K_sigma*, CS) which equals
-            # val* whenever q* is in CS (e.g. the root hemisphere and the
-            # optimal octant/SB cell).  Without this seed, the AO may converge
-            # to a different sigma and miss the early-termination condition.
-            K_best_sigma = self._K_full(result.perm)
-            val_ao_seed, q_ao_seed = fr.CS.constrained_ub(K_best_sigma, return_q=True)
-            val_ao = float(val_ao_seed)
-            sigma_ao = result.perm.copy()
-            q_ao = q_ao_seed.copy()
-
-            prev_sigma = None
-            sigma_stable = False
-            gap_closed   = False
-            for _ao in range(self.max_iter_ao):
-                Fq = np.array([[float(q @ self.K[m, p] @ q)
-                                for p in all_pos] for m in all_mols])
-                sigma_new, _ = lap_maximize(Fq)
-                K_new = sum(self.K[m, int(sigma_new[m])] for m in all_mols)
-                cu_new, q_new = fr.CS.constrained_ub(K_new, return_q=True)
-                if cu_new > val_ao:
-                    val_ao = cu_new
-                    sigma_ao = sigma_new.copy()
-                    q_ao = q_new.copy()
-                sigma_stable = (prev_sigma is not None and
-                                np.array_equal(sigma_new, prev_sigma))
-                lam_new = float(np.linalg.eigvalsh(K_new)[-1])
-                gap_closed   = abs(cu_new - lam_new) < 1e-6
-                q = q_new
-                prev_sigma = sigma_new.copy()
-                if sigma_stable and gap_closed:
-                    break
-
-            if val_ao > result.val:
-                result.val   = val_ao
-                result.perm  = sigma_ao.copy()
-                result.q_opt = q_ao.copy()
-                q_best = q_ao.copy()
-                if verbose:
-                    print(f"[update] val={val_ao:.6f}  nodes={n_nodes}", flush=True)
-
-            if ub <= result.val + 1e-10:
-                continue
-
-            if fr.so3_depth >= dc:
-                continue
-
-            # Early terminate when AO has found the global best in this CS.
-            # Sound: val_ao = constrained_ub(K_sigma_ao, CS) ≤ max_eig(K_sigma_ao)
-            # ≤ val* = result.val.  So val_ao >= result.val - eps means val_ao ≈ val*,
-            # and no sigma in CS can exceed the already-known global best.
-            if val_ao >= result.val - 1e-8:
-                continue
-
-            # Branch SO3.  After d_init octant splits, use TRIPLET SB splits:
-            # three consecutive SB splits along mutually orthogonal directions
-            # so the cell diameter halves each triplet (geometric convergence).
-            if fr.so3_depth < self.d_init:
-                axis = fr.so3_depth % 3 + 1
-                CS_L = fr.CS.octant_split(axis, True)
-                CS_R = fr.CS.octant_split(axis, False)
-                stack.append(_Frame(CS=CS_R, so3_depth=fr.so3_depth + 1))
-                stack.append(_Frame(CS=CS_L, so3_depth=fr.so3_depth + 1))
-            else:
-                if not fr.split_dirs:
-                    # Start new triplet: orthogonal basis from q_ao
-                    n1 = q_ao / np.linalg.norm(q_ao)
-                    rest = _orthonormal_complement(n1)  # [n2, n3]
-                    n_split = n1
-                    remaining = rest[:2]
-                else:
-                    n_split = fr.split_dirs[0]
-                    remaining = fr.split_dirs[1:]
-
-                CS_L, CS_R = fr.CS.sb_split(n_split)
-                stack.append(_Frame(CS=CS_R, so3_depth=fr.so3_depth + 1,
-                                    split_dirs=list(remaining)))
-                stack.append(_Frame(CS=CS_L, so3_depth=fr.so3_depth + 1,
-                                    split_dirs=list(remaining)))
-
-        result.n_nodes = n_nodes
-        result.elapsed = time.perf_counter() - t0
-        return result
+        return self.solve(verbose=verbose)
 
     # ── IsometryOpt-style B&B (Rodrigues cube + q-coupled UB) ─────────────────
 
