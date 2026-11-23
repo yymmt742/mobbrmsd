@@ -262,9 +262,12 @@ contains
     integer(IK), intent(inout) :: S(*)
     real(RK), intent(in)       :: X(*), Y(*)
     integer(IK) :: k
+    real(RK) :: CX_global(D), CY_global(D)
     S(1:q(QI_TNMOL)) = 0_IK
+    call compute_com(D, q(QI_TNATM), X, CX_global)
+    call compute_com(D, q(QI_TNATM), Y, CY_global)
     do k = 1, q(QI_NKIND)
-      call xcov_setup_kind(q, k, W, X(xy_kind_off(q, k)), Y(xy_kind_off(q, k)))
+      call xcov_setup_kind(q, k, W, X(xy_kind_off(q, k)), Y(xy_kind_off(q, k)), CX_global, CY_global)
     end do
     ! Initialise W(W_UPPERBOUND) with vanilla bb_list greedy solution (maxeval=0)
     if (D == 3 .and. q(QI_NKIND) == 1) then
@@ -395,12 +398,13 @@ contains
 
   ! -- private: xcov setup -------------------------------------------------------
 
-  pure subroutine xcov_setup_kind(q, k, W, X_k, Y_k)
+  pure subroutine xcov_setup_kind(q, k, W, X_k, Y_k, CX_in, CY_in)
     ! Fill xcov for kind k.  X_k(D, napm, nmol), Y_k(D, napm, nmol).
+    ! CX_in, CY_in: global system centroids (pre-computed by caller).
     integer(IK), intent(in) :: q(*), k
     real(RK), intent(inout) :: W(*)
-    real(RK), intent(in)    :: X_k(*), Y_k(*)
-    integer(IK) :: nmol, napm, nsym, cb_k, cl_k, woff, nat_k, sym_b
+    real(RK), intent(in)    :: X_k(*), Y_k(*), CX_in(D), CY_in(D)
+    integer(IK) :: nmol, napm, nsym, cb_k, cl_k, woff, sym_b
     integer(IK) :: mol_i, pos_j, sym_s, atom_t, atom_s, alpha
     real(RK)    :: CX(D), CY(D), GX_i, GY_j, val
     integer(IK) :: g_addr, c_addr
@@ -411,11 +415,9 @@ contains
     cb_k = xcov_cb(q, k)
     cl_k = xcov_cl(q, k)
     woff = xcov_woff(q, k)
-    nat_k = nmol * napm
     sym_b = kind_sym_base(q, k)
 
-    call compute_com(D, nat_k, X_k, CX)
-    call compute_com(D, nat_k, Y_k, CY)
+    CX = CX_in; CY = CY_in
 
     do mol_i = 1, nmol
       GX_i = RZERO
@@ -649,24 +651,17 @@ contains
       end do
     end do
 
-    !-- Precompute centroid A_c/B_c for napm=1 kinds (tighter centroid LB)
+    !-- Precompute centroid A_c/B_c for napm=1 kinds using global system centroid
     A_c_flat    = RZERO
     B_c_flat    = RZERO
     A_norms_flat = RZERO
+    call compute_com(D, q(QI_TNATM), X, CX_k)
+    call compute_com(D, q(QI_TNATM), Y, CY_k)
     do k = 1, nkind
       if (kind_napm_arr(k) /= 1) cycle
       off_k    = kind_off_arr(k)
       nmol_k   = kind_nmol_arr(k)
       xy_off_k = xy_kind_off(q, k)
-      CX_k = RZERO; CY_k = RZERO
-      do ia = 1, nmol_k
-        do kd = 1, D
-          CX_k(kd) = CX_k(kd) + X(xy_off_k - 1 + kd + D*(ia - 1))
-          CY_k(kd) = CY_k(kd) + Y(xy_off_k - 1 + kd + D*(ia - 1))
-        end do
-      end do
-      CX_k = CX_k / REAL(nmol_k, RK)
-      CY_k = CY_k / REAL(nmol_k, RK)
       do ia = 1, nmol_k
         do kd = 1, D
           A_c_flat(kd, off_k + ia) = X(xy_off_k - 1 + kd + D*(ia - 1)) - CX_k(kd)

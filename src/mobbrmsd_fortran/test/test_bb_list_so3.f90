@@ -2,6 +2,9 @@ program test_bb_list_so3
   use mod_params, only: IK, RK, RZERO, RHUGE
   use mod_dimspec_functions, only: D
   use mod_bb_list_so3
+  use mod_bb_list, only: bb_list, bb_list_init, bb_list_memsize, bb_list_setup, bb_list_run, &
+                         bb_list_destroy, bb_list_INDEX_TO_AUTOCORR, bb_list_INDEX_TO_UPPERBOUND
+  use mod_bb_block, only: bb_block, bb_block_init, bb_block_destroy
   use mod_unittest
   implicit none
   type(unittest) :: u
@@ -44,6 +47,12 @@ program test_bb_list_so3
 
   call u%init('bb_list_so3_run_iso: 1-kind napm=2 nmol=3 vs brute-force')
   call test_correctness_napm2()
+
+  call u%init('iso_bb vs sigma_bb: H2O-like 1-kind nmol=3 napm=3')
+  call test_iso_vs_sigma_water()
+
+  call u%init('iso_bb vs sigma_bb: HF(nm=2,na=2)+H2O(nm=3,na=3) 2-kind')
+  call test_iso_vs_sigma_hf_water()
 #endif
 
   call u%finish_and_terminate()
@@ -478,24 +487,19 @@ contains
     integer(IK), intent(in)  :: nm1, nm2
     real(RK),    intent(in)  :: X(*), Y(*)   ! (3,nm1) kind1 then (3,nm2) kind2
     real(RK),    intent(out) :: best_lam
-    integer(IK) :: perm1(nm1), perm2(nm2), i, j, tmp, ii, jj
-    real(RK)    :: CX1(3), CY1(3), CX2(3), CY2(3)
+    integer(IK) :: perm1(nm1), perm2(nm2), i, j, tmp, ii, jj, nat_total
+    real(RK)    :: CX(3), CY(3)
     real(RK)    :: Cmat(3,3), Ktot(4,4), lam(4), V(4,4)
     integer(IK) :: a, bc
 
-    CX1 = 0.0_RK; CY1 = 0.0_RK
-    do i = 1, nm1
-      CX1 = CX1 + X(3*i-2:3*i)
-      CY1 = CY1 + Y(3*i-2:3*i)
+    ! Global centroid of all nm1+nm2 atoms (napm=1 for both kinds)
+    nat_total = nm1 + nm2
+    CX = 0.0_RK; CY = 0.0_RK
+    do i = 1, nat_total
+      CX = CX + X(3*i-2:3*i)
+      CY = CY + Y(3*i-2:3*i)
     end do
-    CX1 = CX1 / real(nm1, RK); CY1 = CY1 / real(nm1, RK)
-
-    CX2 = 0.0_RK; CY2 = 0.0_RK
-    do i = 1, nm2
-      CX2 = CX2 + X(3*nm1+3*i-2:3*nm1+3*i)
-      CY2 = CY2 + Y(3*nm1+3*i-2:3*nm1+3*i)
-    end do
-    CX2 = CX2 / real(nm2, RK); CY2 = CY2 / real(nm2, RK)
+    CX = CX / real(nat_total, RK); CY = CY / real(nat_total, RK)
 
     best_lam = -RHUGE
     do i = 1, nm1; perm1(i) = i; end do
@@ -506,14 +510,14 @@ contains
         do i = 1, nm1
           j = perm1(i)
           do bc = 1, 3; do a = 1, 3
-            Cmat(a, bc) = Cmat(a, bc) + (X(3*i-2+a-1)-CX1(a)) * (Y(3*j-2+bc-1)-CY1(bc))
+            Cmat(a, bc) = Cmat(a, bc) + (X(3*i-2+a-1)-CX(a)) * (Y(3*j-2+bc-1)-CY(bc))
           end do; end do
         end do
         do i = 1, nm2
           j = perm2(i)
           do bc = 1, 3; do a = 1, 3
             Cmat(a, bc) = Cmat(a, bc) + &
-              (X(3*nm1+3*i-2+a-1)-CX2(a)) * (Y(3*nm1+3*j-2+bc-1)-CY2(bc))
+              (X(3*nm1+3*i-2+a-1)-CX(a)) * (Y(3*nm1+3*j-2+bc-1)-CY(bc))
           end do; end do
         end do
         call build_K(Cmat, Ktot); call eigh4(Ktot, lam, V)
@@ -622,6 +626,99 @@ contains
       end do
     end do
   end subroutine brute_force_max_napm
+
+  ! ── iso_bb vs sigma_bb: single-kind napm=3 (H2O-like) ───────────────────
+
+  subroutine test_iso_vs_sigma_water()
+    integer(IK), parameter :: nmol = 3_IK, napm = 3_IK
+    type(bb_list_so3)        :: b_iso
+    type(bb_list_so3_mol_spec) :: spec(1)
+    type(bb_list)            :: b_sig
+    type(bb_block)           :: blk
+    real(RK), allocatable    :: W_iso(:), W_sig(:), X(:), Y(:)
+    integer(IK), allocatable :: S(:)
+    integer(IK) :: i_trial, natm_total
+    real(RK)    :: lam_iso, lam_sig, lam_bf
+    character(len=80) :: msg
+
+    spec(1)%nmol = nmol; spec(1)%napm = napm; spec(1)%nsym = 1_IK
+    call bb_list_so3_init(b_iso, 1_IK, spec)
+    call bb_block_init(blk, napm, nmol)
+    call bb_list_init(b_sig, 1, [blk])
+
+    natm_total = D * bb_list_so3_total_natm(b_iso%q)
+    allocate(W_iso(bb_list_so3_memsize(b_iso%q)))
+    allocate(W_sig(bb_list_memsize(b_sig%q)))
+    allocate(S(bb_list_so3_statsize(b_iso%q)))
+    allocate(X(natm_total), Y(natm_total))
+
+    do i_trial = 1, 5
+      call random_coords(nmol * napm, X, Y)
+      call bb_list_so3_setup(b_iso%q, W_iso, S, X, Y)
+      call bb_list_so3_run_iso(b_iso%q, W_iso, S, X, Y)
+      lam_iso = -W_iso(bb_list_so3_INDEX_UPPERBOUND)
+      call bb_list_setup(b_sig%q, b_sig%s, X, Y, W_sig)
+      call bb_list_run(b_sig%q, b_sig%s, W_sig)
+      lam_sig = -W_sig(bb_list_INDEX_TO_UPPERBOUND)
+      call brute_force_max_napm(nmol, napm, X, Y, lam_bf)
+      write(msg, '(a,i0)') 'H2O BF=iso trial=', i_trial
+      call u%assert_almost_equal(lam_bf, lam_iso, trim(msg), place=place)
+      write(msg, '(a,i0)') 'H2O BF=sig trial=', i_trial
+      call u%assert_almost_equal(lam_bf, lam_sig, trim(msg), place=place)
+    end do
+
+    deallocate(W_iso, W_sig, S, X, Y)
+    call bb_list_so3_destroy(b_iso)
+    call bb_list_destroy(b_sig)
+    call bb_block_destroy(blk)
+  end subroutine test_iso_vs_sigma_water
+
+  ! ── iso_bb vs sigma_bb: HF(nm=2,na=2)+H2O(nm=3,na=3) 2-kind ────────────
+
+  subroutine test_iso_vs_sigma_hf_water()
+    integer(IK), parameter :: nm1 = 2_IK, na1 = 2_IK  ! HF: 2 mol, 2 atoms/mol
+    integer(IK), parameter :: nm2 = 3_IK, na2 = 3_IK  ! H2O: 3 mol, 3 atoms/mol
+    type(bb_list_so3)        :: b_iso
+    type(bb_list_so3_mol_spec) :: spec(2)
+    type(bb_list)            :: b_sig
+    type(bb_block)           :: blk1, blk2
+    real(RK), allocatable    :: W_iso(:), W_sig(:), X(:), Y(:)
+    integer(IK), allocatable :: S(:)
+    integer(IK) :: i_trial, natm_total
+    real(RK)    :: lam_iso, lam_sig
+    character(len=80) :: msg
+
+    call make_spec_nosym(nm1, na1, 1_IK, spec(1))
+    call make_spec_nosym(nm2, na2, 1_IK, spec(2))
+    call bb_list_so3_init(b_iso, 2_IK, spec)
+    call bb_block_init(blk1, na1, nm1)
+    call bb_block_init(blk2, na2, nm2)
+    call bb_list_init(b_sig, 2, [blk1, blk2])
+
+    natm_total = D * bb_list_so3_total_natm(b_iso%q)
+    allocate(W_iso(bb_list_so3_memsize(b_iso%q)))
+    allocate(W_sig(bb_list_memsize(b_sig%q)))
+    allocate(S(bb_list_so3_statsize(b_iso%q)))
+    allocate(X(natm_total), Y(natm_total))
+
+    do i_trial = 1, 5
+      call random_coords(nm1*na1 + nm2*na2, X, Y)
+      call bb_list_so3_setup(b_iso%q, W_iso, S, X, Y)
+      call bb_list_so3_run_iso(b_iso%q, W_iso, S, X, Y)
+      lam_iso = -W_iso(bb_list_so3_INDEX_UPPERBOUND)
+      call bb_list_setup(b_sig%q, b_sig%s, X, Y, W_sig)
+      call bb_list_run(b_sig%q, b_sig%s, W_sig)
+      lam_sig = -W_sig(bb_list_INDEX_TO_UPPERBOUND)
+      write(msg, '(a,i0)') 'HF+H2O iso=sigma trial=', i_trial
+      call u%assert_almost_equal(lam_sig, lam_iso, trim(msg), place=place)
+    end do
+
+    deallocate(W_iso, W_sig, S, X, Y)
+    call bb_list_so3_destroy(b_iso)
+    call bb_list_destroy(b_sig)
+    call bb_block_destroy(blk1)
+    call bb_block_destroy(blk2)
+  end subroutine test_iso_vs_sigma_hf_water
 
 #endif /* USE_DIM3 */
 
