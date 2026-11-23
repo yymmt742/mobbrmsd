@@ -38,6 +38,12 @@ program test_bb_list_so3
 #ifdef USE_DIM3
   call u%init('bb_list_so3_run_iso: correctness vs brute-force (nmol=3,4,5, napm=1)')
   call test_correctness_vs_brute_force()
+
+  call u%init('bb_list_so3_run_iso: 2-kind napm=1 (nm1=3,nm2=2) vs brute-force')
+  call test_correctness_two_kinds()
+
+  call u%init('bb_list_so3_run_iso: 1-kind napm=2 nmol=3 vs brute-force')
+  call test_correctness_napm2()
 #endif
 
   call u%finish_and_terminate()
@@ -431,6 +437,191 @@ contains
     call eigh4(Kmat, lam, V)
     if (lam(4) > best_lam) best_lam = lam(4)
   end subroutine eval_perm
+
+  ! ── 2-kind napm=1 correctness test ──────────────────────────────────────
+
+  subroutine test_correctness_two_kinds()
+    integer(IK), parameter :: nm1 = 3_IK, nm2 = 2_IK
+    type(bb_list_so3)        :: b
+    type(bb_list_so3_mol_spec) :: spec(2)
+    real(RK), allocatable    :: W(:), X(:), Y(:)
+    integer(IK), allocatable :: S(:)
+    integer(IK) :: i_trial, natm_total
+    real(RK)    :: bb_ub, bf_ub
+    character(len=80) :: msg
+
+    call make_spec_nosym(nm1, 1_IK, 1_IK, spec(1))
+    call make_spec_nosym(nm2, 1_IK, 1_IK, spec(2))
+    call bb_list_so3_init(b, 2_IK, spec)
+
+    natm_total = D * bb_list_so3_total_natm(b%q)
+    allocate(W(bb_list_so3_memsize(b%q)))
+    allocate(S(bb_list_so3_statsize(b%q)))
+    allocate(X(natm_total), Y(natm_total))
+
+    do i_trial = 1, 5
+      call random_coords(nm1 + nm2, X, Y)
+      call bb_list_so3_setup(b%q, W, S, X, Y)
+      call bb_list_so3_run_iso(b%q, W, S, X, Y)
+      bb_ub = -W(bb_list_so3_INDEX_UPPERBOUND)
+      call brute_force_two_kinds(nm1, nm2, X, Y, bf_ub)
+      write(msg, '(a,i0)') '2-kind BB=BF trial=', i_trial
+      call u%assert_almost_equal(bf_ub, bb_ub, trim(msg), place=place)
+    end do
+
+    deallocate(W, S, X, Y)
+    call bb_list_so3_destroy(b)
+  end subroutine test_correctness_two_kinds
+
+  subroutine brute_force_two_kinds(nm1, nm2, X, Y, best_lam)
+    use mod_constrained_rotation, only: build_K, eigh4
+    integer(IK), intent(in)  :: nm1, nm2
+    real(RK),    intent(in)  :: X(*), Y(*)   ! (3,nm1) kind1 then (3,nm2) kind2
+    real(RK),    intent(out) :: best_lam
+    integer(IK) :: perm1(nm1), perm2(nm2), i, j, tmp, ii, jj
+    real(RK)    :: CX1(3), CY1(3), CX2(3), CY2(3)
+    real(RK)    :: Cmat(3,3), Ktot(4,4), lam(4), V(4,4)
+    integer(IK) :: a, bc
+
+    CX1 = 0.0_RK; CY1 = 0.0_RK
+    do i = 1, nm1
+      CX1 = CX1 + X(3*i-2:3*i)
+      CY1 = CY1 + Y(3*i-2:3*i)
+    end do
+    CX1 = CX1 / real(nm1, RK); CY1 = CY1 / real(nm1, RK)
+
+    CX2 = 0.0_RK; CY2 = 0.0_RK
+    do i = 1, nm2
+      CX2 = CX2 + X(3*nm1+3*i-2:3*nm1+3*i)
+      CY2 = CY2 + Y(3*nm1+3*i-2:3*nm1+3*i)
+    end do
+    CX2 = CX2 / real(nm2, RK); CY2 = CY2 / real(nm2, RK)
+
+    best_lam = -RHUGE
+    do i = 1, nm1; perm1(i) = i; end do
+    do  ! enumerate perm1
+      do i = 1, nm2; perm2(i) = i; end do
+      do  ! enumerate perm2
+        Cmat = 0.0_RK
+        do i = 1, nm1
+          j = perm1(i)
+          do bc = 1, 3; do a = 1, 3
+            Cmat(a, bc) = Cmat(a, bc) + (X(3*i-2+a-1)-CX1(a)) * (Y(3*j-2+bc-1)-CY1(bc))
+          end do; end do
+        end do
+        do i = 1, nm2
+          j = perm2(i)
+          do bc = 1, 3; do a = 1, 3
+            Cmat(a, bc) = Cmat(a, bc) + &
+              (X(3*nm1+3*i-2+a-1)-CX2(a)) * (Y(3*nm1+3*j-2+bc-1)-CY2(bc))
+          end do; end do
+        end do
+        call build_K(Cmat, Ktot); call eigh4(Ktot, lam, V)
+        if (lam(4) > best_lam) best_lam = lam(4)
+        ! next perm2
+        ii = nm2 - 1
+        do while (ii >= 1); if (perm2(ii) < perm2(ii+1)) exit; ii = ii - 1; end do
+        if (ii < 1) exit
+        jj = nm2; do while (perm2(jj) <= perm2(ii)); jj = jj - 1; end do
+        tmp = perm2(ii); perm2(ii) = perm2(jj); perm2(jj) = tmp
+        ii = ii + 1; jj = nm2
+        do while (ii < jj)
+          tmp = perm2(ii); perm2(ii) = perm2(jj); perm2(jj) = tmp; ii = ii+1; jj = jj-1
+        end do
+      end do
+      ! next perm1
+      ii = nm1 - 1
+      do while (ii >= 1); if (perm1(ii) < perm1(ii+1)) exit; ii = ii - 1; end do
+      if (ii < 1) exit
+      jj = nm1; do while (perm1(jj) <= perm1(ii)); jj = jj - 1; end do
+      tmp = perm1(ii); perm1(ii) = perm1(jj); perm1(jj) = tmp
+      ii = ii + 1; jj = nm1
+      do while (ii < jj)
+        tmp = perm1(ii); perm1(ii) = perm1(jj); perm1(jj) = tmp; ii = ii+1; jj = jj-1
+      end do
+    end do
+  end subroutine brute_force_two_kinds
+
+  ! ── 1-kind napm=2 correctness test ──────────────────────────────────────
+
+  subroutine test_correctness_napm2()
+    integer(IK), parameter :: nmol = 3_IK, napm = 2_IK
+    type(bb_list_so3)        :: b
+    type(bb_list_so3_mol_spec) :: spec(1)
+    real(RK), allocatable    :: W(:), X(:), Y(:)
+    integer(IK), allocatable :: S(:)
+    integer(IK) :: i_trial, natm_total
+    real(RK)    :: bb_ub, bf_ub
+    character(len=80) :: msg
+
+    spec(1)%nmol = nmol; spec(1)%napm = napm; spec(1)%nsym = 1_IK
+    call bb_list_so3_init(b, 1_IK, spec)
+
+    natm_total = D * bb_list_so3_total_natm(b%q)
+    allocate(W(bb_list_so3_memsize(b%q)))
+    allocate(S(bb_list_so3_statsize(b%q)))
+    allocate(X(natm_total), Y(natm_total))
+
+    do i_trial = 1, 5
+      call random_coords(nmol * napm, X, Y)
+      call bb_list_so3_setup(b%q, W, S, X, Y)
+      call bb_list_so3_run_iso(b%q, W, S, X, Y)
+      bb_ub = -W(bb_list_so3_INDEX_UPPERBOUND)
+      call brute_force_max_napm(nmol, napm, X, Y, bf_ub)
+      write(msg, '(a,i0)') 'napm=2 BB=BF trial=', i_trial
+      call u%assert_almost_equal(bf_ub, bb_ub, trim(msg), place=place)
+    end do
+
+    deallocate(W, S, X, Y)
+    call bb_list_so3_destroy(b)
+  end subroutine test_correctness_napm2
+
+  subroutine brute_force_max_napm(nmol, napm, X, Y, best_lam)
+    use mod_constrained_rotation, only: build_K, eigh4
+    integer(IK), intent(in)  :: nmol, napm
+    real(RK),    intent(in)  :: X(*), Y(*)   ! layout: (D*napm) per mol, nmol mols
+    real(RK),    intent(out) :: best_lam
+    integer(IK) :: perm(nmol), i, j, t, tmp, ii, jj
+    real(RK)    :: CX(3), CY(3), Cmat(3,3), Kmat(4,4), lam(4), V(4,4)
+    integer(IK) :: a, bc, nat
+
+    nat = nmol * napm
+    CX = 0.0_RK; CY = 0.0_RK
+    do i = 1, nat
+      CX = CX + X(3*i-2:3*i)
+      CY = CY + Y(3*i-2:3*i)
+    end do
+    CX = CX / real(nat, RK); CY = CY / real(nat, RK)
+
+    best_lam = -RHUGE
+    do i = 1, nmol; perm(i) = i; end do
+    do
+      Cmat = 0.0_RK
+      do i = 1, nmol
+        j = perm(i)
+        do t = 1, napm
+          ! atom t of mol i in X: X(a + 3*(t-1) + 3*napm*(i-1)), a=1..3
+          do bc = 1, 3; do a = 1, 3
+            Cmat(a, bc) = Cmat(a, bc) + &
+              (X(3*(t-1) + 3*napm*(i-1) + a) - CX(a)) * &
+              (Y(3*(t-1) + 3*napm*(j-1) + bc) - CY(bc))
+          end do; end do
+        end do
+      end do
+      call build_K(Cmat, Kmat); call eigh4(Kmat, lam, V)
+      if (lam(4) > best_lam) best_lam = lam(4)
+      ! next_permutation
+      ii = nmol - 1
+      do while (ii >= 1); if (perm(ii) < perm(ii+1)) exit; ii = ii - 1; end do
+      if (ii < 1) exit
+      jj = nmol; do while (perm(jj) <= perm(ii)); jj = jj - 1; end do
+      tmp = perm(ii); perm(ii) = perm(jj); perm(jj) = tmp
+      ii = ii + 1; jj = nmol
+      do while (ii < jj)
+        tmp = perm(ii); perm(ii) = perm(jj); perm(jj) = tmp; ii = ii+1; jj = jj-1
+      end do
+    end do
+  end subroutine brute_force_max_napm
 
 #endif /* USE_DIM3 */
 

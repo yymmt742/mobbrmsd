@@ -547,15 +547,16 @@ contains
   end subroutine xL_root
 
 !--- IsometryOpt B&B: Rodrigues ball + 8-way cubic split ----------------------
-! eps_diam=0.1, max_iter=1_000_000  (IsometryOpt C++ defaults, DO NOT CHANGE).
+! max_iter=1_000_000  (IsometryOpt C++ default, DO NOT CHANGE).
 
-!| Run IsometryOpt B&B (Rodrigues ball + 8-way cubic split, eps_diam=0.1 C++ default).
+!| Run IsometryOpt B&B for all n_kinds >= 1 (multi-kind, multi-atom).
   subroutine bb_list_so3_run_iso(q, W, S, X, Y)
     integer(IK), intent(in)    :: q(*)
     real(RK),    intent(inout) :: W(*)
     integer(IK), intent(inout) :: S(*)
     real(RK),    intent(in)    :: X(*), Y(*)
-    if (D /= 3 .or. q(QI_NKIND) /= 1) return
+    if (D /= 3) return
+    if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
     iso_hp_sz = 0_IK
     call iso_bb(q, W, S, X, Y)
   end subroutine bb_list_so3_run_iso
@@ -578,88 +579,144 @@ contains
       -RONE, RONE, RONE, -RONE, RONE,-RONE, &
       -RONE,-RONE, RONE, -RONE,-RONE,-RONE  ], [3, 8])
 
-    integer(IK) :: nmol, ia, ib, kd, it, n_nodes
-    integer(IK) :: all_mols(MAX_NMOL), all_pos(MAX_NMOL)
-    integer(IK) :: cb_ki, cl_ki, woffi, addr
-    real(RK)    :: S_lam(MAX_NMOL, MAX_NMOL)
-    real(RK)    :: Cij(3, 3), Kij(4, 4), lij(4), Vij(4, 4)
-    real(RK)    :: Fa_tmp(MAX_NMOL, MAX_NMOL), Fa_pure(MAX_NMOL, MAX_NMOL), xL_tmp
+    ! Multi-kind arrays
+    integer(IK) :: nkind, nmol_total
+    integer(IK) :: kind_off_arr(MAX_NMOL), kind_nmol_arr(MAX_NMOL), kind_napm_arr(MAX_NMOL)
+    integer(IK) :: kind_woff_arr(MAX_NMOL), kind_cb_arr(MAX_NMOL), kind_cl_arr(MAX_NMOL)
+    integer(IK) :: flat_kind_arr(MAX_NMOL), flat_local_arr(MAX_NMOL)
+    integer(IK) :: mols_k(MAX_NMOL), pos_k(MAX_NMOL), perm_k(MAX_NMOL)
+    real(RK)    :: Fa_k(MAX_NMOL, MAX_NMOL), xL_k
+    real(RK)    :: S_lam(MAX_NMOL, MAX_NMOL), G_flat(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: A_c_flat(3, MAX_NMOL), B_c_flat(3, MAX_NMOL), A_norms_flat(MAX_NMOL)
+    real(RK)    :: sum_sq
+    real(RK)    :: Fa_inf(MAX_NMOL, MAX_NMOL)
     integer(IK) :: perm_tmp(MAX_NMOL), perm_best(MAX_NMOL), perm_leaf(MAX_NMOL)
+    real(RK)    :: Cij(3, 3), Kij(4, 4), lij(4), Vij(4, 4)
     real(RK)    :: q_cur(4), q_new(4), lam4(4), V4(4, 4)
     real(RK)    :: K_tot(4, 4), val_new, val_best, val_leaf
     real(RK)    :: ub_node, lb_node, r3_node(3), d_node
     real(RK)    :: cc(3), cc_norm, q0c(4), th, child_diam, ub_c
-    ! Step 2: LB data
-    real(RK)    :: A_c(3, MAX_NMOL), B_c(3, MAX_NMOL), A_norms(MAX_NMOL)
-    real(RK)    :: sum_sq, CX(3), CY(3)
-    real(RK)    :: R_c(3, 3), RA_c(3, MAX_NMOL)
+    real(RK)    :: R_c(3, 3), RA_c_flat(3, MAX_NMOL)
     real(RK)    :: M_lb(MAX_NMOL, MAX_NMOL), dist_ij, gamma_lb_sc
     real(RK)    :: lb_costs(ISO_KMAX), lb_child, val_c_lb, best_sum_lb
     integer(IK) :: lb_perms(MAX_NMOL, ISO_KMAX), n_found, K_lb, s_idx
     logical     :: pruned
+    integer(IK) :: k, ia, ib, kd, it, n_nodes, ia_flat, ib_flat
+    integer(IK) :: off_k, nmol_k, addr, woff_k, cb_k, cl_k, ia_local, ib_local, xy_off_k
+    real(RK)    :: CX_k(3), CY_k(3)
 
-    nmol = kind_nmol(q, 1)
-    if (nmol < 1 .or. nmol > MAX_NMOL) return
-    cb_ki = xcov_cb(q, 1); cl_ki = xcov_cl(q, 1); woffi = xcov_woff(q, 1)
-    do ia = 1, nmol; all_mols(ia) = ia; all_pos(ia) = ia; end do
+    nkind      = q(QI_NKIND)
+    nmol_total = q(QI_TNMOL)
+    if (nmol_total < 1 .or. nmol_total > MAX_NMOL) return
 
-    !-- Precompute A_c, B_c, A_norms, sum_sq from X, Y (layout: X(D*(ia-1)+kd) = coord kd of mol ia)
-    CX = RZERO; CY = RZERO
-    do ia = 1, nmol
-      do kd = 1, D
-        CX(kd) = CX(kd) + X(D*(ia-1) + kd)
-        CY(kd) = CY(kd) + Y(D*(ia-1) + kd)
-      end do
+    !-- Setup per-kind lookup tables
+    kind_off_arr(1) = 0_IK
+    do k = 1, nkind
+      kind_nmol_arr(k) = kind_nmol(q, k)
+      kind_napm_arr(k) = kind_napm(q, k)
+      kind_woff_arr(k) = xcov_woff(q, k)
+      kind_cb_arr(k)   = xcov_cb(q, k)
+      kind_cl_arr(k)   = xcov_cl(q, k)
+      if (k < nkind) kind_off_arr(k + 1) = kind_off_arr(k) + kind_nmol_arr(k)
     end do
-    CX = CX / REAL(nmol, RK); CY = CY / REAL(nmol, RK)
-    sum_sq = RZERO
-    do ia = 1, nmol
-      do kd = 1, D
-        A_c(kd, ia) = X(D*(ia-1) + kd) - CX(kd)
-        B_c(kd, ia) = Y(D*(ia-1) + kd) - CY(kd)
-      end do
-      A_norms(ia) = SQRT(SUM(A_c(:, ia)**2))
-      sum_sq = sum_sq + SUM(A_c(:, ia)**2) + SUM(B_c(:, ia)**2)
-    end do
-
-    !-- Precompute spectral norms S_lam(ia,ib) = max eigenvalue of K[ia,ib]
-    do ib = 1, nmol
-      do ia = 1, nmol
-        addr = woffi + cl_ki*(ib - 1) + cb_ki*(ia - 1) + 1
-        Cij = RESHAPE(W(addr:addr + 8), [3, 3])
-        call build_K(Cij, Kij)
-        call eigh4(Kij, lij, Vij)
-        S_lam(ia, ib) = lij(4)
+    do k = 1, nkind
+      off_k  = kind_off_arr(k)
+      nmol_k = kind_nmol_arr(k)
+      do ia = 1, nmol_k
+        flat_kind_arr(off_k + ia)  = k
+        flat_local_arr(off_k + ia) = ia
       end do
     end do
 
-    !-- Warmstart: AO from q0 = [1,0,0,0] (R=I)
-    q_cur = [RONE, RZERO, RZERO, RZERO]
+    !-- Precompute block-diagonal S_lam and G_flat from xcov data
+    S_lam  = RZERO
+    G_flat = RZERO
+    do k = 1, nkind
+      off_k  = kind_off_arr(k)
+      nmol_k = kind_nmol_arr(k)
+      woff_k = kind_woff_arr(k)
+      cb_k   = kind_cb_arr(k)
+      cl_k   = kind_cl_arr(k)
+      do ib = 1, nmol_k
+        do ia = 1, nmol_k
+          addr = woff_k + cl_k*(ib - 1) + cb_k*(ia - 1)
+          G_flat(off_k + ia, off_k + ib) = W(addr)
+          Cij = RESHAPE(W(addr + 1:addr + 9), [3, 3])
+          call build_K(Cij, Kij)
+          call eigh4(Kij, lij, Vij)
+          S_lam(off_k + ia, off_k + ib) = lij(4)
+        end do
+      end do
+    end do
+
+    !-- Precompute centroid A_c/B_c for napm=1 kinds (tighter centroid LB)
+    A_c_flat    = RZERO
+    B_c_flat    = RZERO
+    A_norms_flat = RZERO
+    do k = 1, nkind
+      if (kind_napm_arr(k) /= 1) cycle
+      off_k    = kind_off_arr(k)
+      nmol_k   = kind_nmol_arr(k)
+      xy_off_k = xy_kind_off(q, k)
+      CX_k = RZERO; CY_k = RZERO
+      do ia = 1, nmol_k
+        do kd = 1, D
+          CX_k(kd) = CX_k(kd) + X(xy_off_k - 1 + kd + D*(ia - 1))
+          CY_k(kd) = CY_k(kd) + Y(xy_off_k - 1 + kd + D*(ia - 1))
+        end do
+      end do
+      CX_k = CX_k / REAL(nmol_k, RK)
+      CY_k = CY_k / REAL(nmol_k, RK)
+      do ia = 1, nmol_k
+        do kd = 1, D
+          A_c_flat(kd, off_k + ia) = X(xy_off_k - 1 + kd + D*(ia - 1)) - CX_k(kd)
+          B_c_flat(kd, off_k + ia) = Y(xy_off_k - 1 + kd + D*(ia - 1)) - CY_k(kd)
+        end do
+        A_norms_flat(off_k + ia) = SQRT(SUM(A_c_flat(:, off_k + ia)**2))
+      end do
+    end do
+
+    sum_sq = bb_list_so3_gtotal(q, W)
+
+    !-- Warmstart AO from q0 = [1,0,0,0]
+    q_cur    = [RONE, RZERO, RZERO, RZERO]
     val_best = -RHUGE
     do it = 1, MAX_AO
-      call fa_eval_qc(q, 1, W, nmol, all_mols(1:nmol), all_pos(1:nmol), q_cur, Fa_tmp)
-      call xL_root(nmol, Fa_tmp, xL_tmp, perm_tmp)
       K_tot = RZERO
-      do ia = 1, nmol
-        ib = perm_tmp(ia)
-        addr = woffi + cl_ki*(ib - 1) + cb_ki*(ia - 1) + 1
-        Cij = RESHAPE(W(addr:addr + 8), [3, 3])
-        call build_K(Cij, Kij); K_tot = K_tot + Kij
+      do k = 1, nkind
+        off_k  = kind_off_arr(k)
+        nmol_k = kind_nmol_arr(k)
+        do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
+        call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q_cur, Fa_k)
+        call xL_root(nmol_k, Fa_k, xL_k, perm_k)
+        woff_k = kind_woff_arr(k)
+        cb_k   = kind_cb_arr(k)
+        cl_k   = kind_cl_arr(k)
+        do ia = 1, nmol_k
+          ib   = perm_k(ia)
+          addr = woff_k + cl_k*(ib - 1) + cb_k*(ia - 1) + 1
+          Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
+          call build_K(Cij, Kij); K_tot = K_tot + Kij
+        end do
+        perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
       end do
       call eigh4(K_tot, lam4, V4)
-      q_new = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
+      q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
       val_new = lam4(4)
       if (val_new > val_best) then
-        val_best = val_new; perm_best(1:nmol) = perm_tmp(1:nmol)
+        val_best = val_new
+        perm_best(1:nmol_total) = perm_tmp(1:nmol_total)
       end if
       if (MAXVAL(ABS(q_new - q_cur)) < AO_TOL) exit
       q_cur = q_new
     end do
-    W(W_UPPERBOUND) = -val_best; S(1:nmol) = perm_best(1:nmol)
+    W(W_UPPERBOUND) = -val_best
+    S(1:nmol_total) = perm_best(1:nmol_total)
 
-    !-- Push root (center=(0,0,0), diam=pi) to min-heap with lb=0
+    !-- Push root (center=(0,0,0), diam=pi) to min-heap
     q0c = [RONE, RZERO, RZERO, RZERO]
-    call iso_lip_ub(q, W, nmol, all_mols, all_pos, S_lam, q0c, ISO_PI, ub_c, perm_tmp, Fa_tmp)
+    call iso_lip_ub(q, W, nkind, kind_off_arr, kind_nmol_arr, S_lam, q0c, ISO_PI, &
+                    ub_c, perm_tmp, Fa_inf)
     call iso_push_lb(RZERO, ub_c, [RZERO, RZERO, RZERO], ISO_PI)
 
     !-- Main B&B loop
@@ -671,15 +728,13 @@ contains
       best_sum_lb = sum_sq - 2.0_RK * val_best
       if (lb_node > best_sum_lb - LB_TOL) cycle  ! stale LB
 
-      n_nodes = n_nodes + 1
+      n_nodes    = n_nodes + 1
       child_diam = d_node / 2.0_RK
 
       do kd = 1, 8
-        cc = r3_node + DIRS(:, kd) * child_diam
-
-        ! Out-of-ball check
+        cc      = r3_node + DIRS(:, kd) * child_diam
         cc_norm = SQRT(SUM(cc**2))
-        if (cc_norm >= child_diam + ISO_PI) cycle
+        if (cc_norm >= child_diam + ISO_PI) cycle  ! outside Rodrigues ball
 
         ! Rodrigues center → quaternion
         th = cc_norm
@@ -689,44 +744,67 @@ contains
           q0c(1) = COS(th); q0c(2:4) = SIN(th) / th * cc
         end if
 
-        ! Lipschitz UB for child
-        call iso_lip_ub(q, W, nmol, all_mols, all_pos, S_lam, q0c, child_diam, ub_c, perm_tmp, Fa_tmp)
+        ! Lipschitz UB for child (also returns Fa_inf for dual-of-UB LB)
+        call iso_lip_ub(q, W, nkind, kind_off_arr, kind_nmol_arr, S_lam, q0c, child_diam, &
+                        ub_c, perm_tmp, Fa_inf)
         val_best = -W(W_UPPERBOUND)
         if (ub_c <= val_best + ISO_TOL) cycle   ! UB prune
 
-        !-- K-best Kabsch LB
+        !-- K-best Kabsch LB (block-diagonal M_lb: centroid for napm=1, dual-of-UB for napm>1)
         K_lb = MIN(ISO_KMAX, MAX(1_IK, INT(NINT(LOG(ISO_PI / child_diam) / LOG(2.0_RK)), IK)))
         call iso_quat_rot(q0c, R_c)
-        do ia = 1, nmol; RA_c(:, ia) = MATMUL(R_c, A_c(:, ia)); end do
+        do ia_flat = 1, nmol_total
+          if (kind_napm_arr(flat_kind_arr(ia_flat)) == 1) then
+            RA_c_flat(:, ia_flat) = MATMUL(R_c, A_c_flat(:, ia_flat))
+          end if
+        end do
         gamma_lb_sc = 2.0_RK * SIN(MIN(SQRT(3.0_RK)*child_diam/2.0_RK, ISO_PI/2.0_RK))
-        do ib = 1, nmol
-          do ia = 1, nmol
-            dist_ij = SQRT(SUM((B_c(:, ib) - RA_c(:, ia))**2))
-            M_lb(ia, ib) = MAX(RZERO, dist_ij - gamma_lb_sc * A_norms(ia))**2
+
+        M_lb = RHUGE  ! RHUGE for cross-kind (pruned by iso_kbest_perm automatically)
+        do k = 1, nkind
+          off_k  = kind_off_arr(k)
+          nmol_k = kind_nmol_arr(k)
+          do ib_flat = off_k + 1, off_k + nmol_k
+            do ia_flat = off_k + 1, off_k + nmol_k
+              if (kind_napm_arr(k) == 1) then
+                dist_ij = SQRT(SUM((B_c_flat(:, ib_flat) - RA_c_flat(:, ia_flat))**2))
+                M_lb(ia_flat, ib_flat) = MAX(RZERO, dist_ij - gamma_lb_sc*A_norms_flat(ia_flat))**2
+              else
+                M_lb(ia_flat, ib_flat) = MAX(RZERO, G_flat(ia_flat, ib_flat) + &
+                                             2.0_RK * Fa_inf(ia_flat, ib_flat))
+              end if
+            end do
           end do
         end do
-        call iso_kbest_perm(nmol, M_lb, K_lb, lb_costs, lb_perms, n_found)
+        call iso_kbest_perm(nmol_total, M_lb, K_lb, lb_costs, lb_perms, n_found)
 
-        pruned = .false.
+        pruned   = .false.
         lb_child = RZERO
         do s_idx = 1, n_found
-          val_best = -W(W_UPPERBOUND)
+          val_best    = -W(W_UPPERBOUND)
           best_sum_lb = sum_sq - 2.0_RK * val_best
           if (lb_costs(s_idx) > best_sum_lb - LB_TOL) then
             pruned = .true.; exit
           end if
           lb_child = lb_costs(s_idx)
-          ! Kabsch for this perm
+          ! Kabsch for this K-best permutation
           K_tot = RZERO
-          do ia = 1, nmol
-            ib = lb_perms(ia, s_idx)
-            addr = woffi + cl_ki*(ib - 1) + cb_ki*(ia - 1) + 1
-            Cij = RESHAPE(W(addr:addr + 8), [3, 3])
+          do ia_flat = 1, nmol_total
+            ib_flat  = lb_perms(ia_flat, s_idx)
+            k        = flat_kind_arr(ia_flat)
+            ia_local = flat_local_arr(ia_flat)
+            ib_local = flat_local_arr(ib_flat)
+            addr     = kind_woff_arr(k) + kind_cl_arr(k)*(ib_local - 1) + &
+                       kind_cb_arr(k)*(ia_local - 1) + 1
+            Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
             call build_K(Cij, Kij); K_tot = K_tot + Kij
           end do
           call eigh4(K_tot, lam4, V4); val_new = lam4(4)
           if (val_new > -W(W_UPPERBOUND) + ISO_TOL) then
-            W(W_UPPERBOUND) = -val_new; S(1:nmol) = lb_perms(1:nmol, s_idx)
+            W(W_UPPERBOUND) = -val_new
+            do ia_flat = 1, nmol_total
+              S(ia_flat) = flat_local_arr(lb_perms(ia_flat, s_idx))
+            end do
             if (ub_c <= val_new + ISO_TOL) then
               pruned = .true.; exit
             end if
@@ -734,42 +812,59 @@ contains
         end do
         if (pruned) cycle
 
-        !-- AO trigger: if val_c_lb > val_best, run local AO from q0c
-        call fa_eval_qc(q, 1, W, nmol, all_mols(1:nmol), all_pos(1:nmol), q0c, Fa_pure)
+        !-- AO trigger: evaluate at q0c with perm_tmp (from UB LAP)
         val_c_lb = RZERO
-        do ia = 1, nmol
-          ib = perm_tmp(ia)
-          val_c_lb = val_c_lb - Fa_pure(ia, ib)
+        do k = 1, nkind
+          off_k  = kind_off_arr(k)
+          nmol_k = kind_nmol_arr(k)
+          do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
+          call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q0c, Fa_k)
+          do ia = 1, nmol_k
+            ib       = perm_tmp(off_k + ia)
+            val_c_lb = val_c_lb - Fa_k(ia, ib)
+          end do
         end do
         val_best = -W(W_UPPERBOUND)
         if (val_c_lb > val_best + ISO_TOL) then
-          q_cur = q0c; val_leaf = -RHUGE
-          perm_leaf(1:nmol) = perm_tmp(1:nmol)
+          q_cur    = q0c
+          val_leaf = -RHUGE
+          perm_leaf(1:nmol_total) = perm_tmp(1:nmol_total)
           do it = 1, MAX_AO
-            call fa_eval_qc(q, 1, W, nmol, all_mols(1:nmol), all_pos(1:nmol), q_cur, Fa_tmp)
-            call xL_root(nmol, Fa_tmp, xL_tmp, perm_tmp)
             K_tot = RZERO
-            do ia = 1, nmol
-              ib = perm_tmp(ia)
-              addr = woffi + cl_ki*(ib - 1) + cb_ki*(ia - 1) + 1
-              Cij = RESHAPE(W(addr:addr + 8), [3, 3])
-              call build_K(Cij, Kij); K_tot = K_tot + Kij
+            do k = 1, nkind
+              off_k  = kind_off_arr(k)
+              nmol_k = kind_nmol_arr(k)
+              do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
+              call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q_cur, Fa_k)
+              call xL_root(nmol_k, Fa_k, xL_k, perm_k)
+              woff_k = kind_woff_arr(k)
+              cb_k   = kind_cb_arr(k)
+              cl_k   = kind_cl_arr(k)
+              do ia = 1, nmol_k
+                ib   = perm_k(ia)
+                addr = woff_k + cl_k*(ib - 1) + cb_k*(ia - 1) + 1
+                Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
+                call build_K(Cij, Kij); K_tot = K_tot + Kij
+              end do
+              perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
             end do
             call eigh4(K_tot, lam4, V4)
-            q_new = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
+            q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
             val_new = lam4(4)
             if (val_new > val_leaf) then
-              val_leaf = val_new; perm_leaf(1:nmol) = perm_tmp(1:nmol)
+              val_leaf = val_new
+              perm_leaf(1:nmol_total) = perm_tmp(1:nmol_total)
             end if
             if (MAXVAL(ABS(q_new - q_cur)) < AO_TOL) exit
             q_cur = q_new
           end do
           if (val_leaf > -W(W_UPPERBOUND) + ISO_TOL) then
-            W(W_UPPERBOUND) = -val_leaf; S(1:nmol) = perm_leaf(1:nmol)
+            W(W_UPPERBOUND) = -val_leaf
+            S(1:nmol_total) = perm_leaf(1:nmol_total)
           end if
         end if
 
-        !-- Push child to min-heap with lb_child
+        !-- Push child to min-heap
         val_best = -W(W_UPPERBOUND)
         if (ub_c > val_best + ISO_TOL) call iso_push_lb(lb_child, ub_c, cc, child_diam)
       end do
@@ -777,26 +872,41 @@ contains
     iso_debug_last_nodes = n_nodes
   end subroutine iso_bb
 
-  ! Lipschitz UB LAP for a Rodrigues-ball node.
-  ! Fa_out(ia,ib) = -(q0c^T K[ia,ib] q0c + 2*gamma*S_lam(ia,ib)); returns ub=-LAP(Fa_out).
-  subroutine iso_lip_ub(q, W, nmol, all_mols, all_pos, S_lam, q0c, diam, ub_out, perm_out, Fa_out)
-    integer(IK), intent(in)  :: q(*), nmol, all_mols(MAX_NMOL), all_pos(MAX_NMOL)
-    real(RK),    intent(in)  :: W(*), S_lam(MAX_NMOL, MAX_NMOL), q0c(4), diam
-    real(RK),    intent(out) :: ub_out, Fa_out(MAX_NMOL, MAX_NMOL)
+  ! Lipschitz UB for a Rodrigues-ball node: sum of per-kind inflated LAPs.
+  ! Fa_inf_out(ia_flat,ib_flat) = Fa_pure - 2*gamma*S_lam (block-diagonal).
+  ! perm_out stores local indices: perm_out(off_k+ia) ∈ 1..nmol_k.
+  subroutine iso_lip_ub(q, W, nkind, kind_off_arr, kind_nmol_arr, S_lam, &
+                        q0c, diam, ub_out, perm_out, Fa_inf_out)
+    integer(IK), intent(in)  :: q(*), nkind
+    real(RK),    intent(in)  :: W(*)
+    integer(IK), intent(in)  :: kind_off_arr(MAX_NMOL), kind_nmol_arr(MAX_NMOL)
+    real(RK),    intent(in)  :: S_lam(MAX_NMOL, MAX_NMOL), q0c(4), diam
+    real(RK),    intent(out) :: ub_out, Fa_inf_out(MAX_NMOL, MAX_NMOL)
     integer(IK), intent(out) :: perm_out(MAX_NMOL)
     real(RK), parameter :: ISO_PI = 3.14159265358979323846_RK
-    real(RK)    :: gamma, xL_out
-    integer(IK) :: ia, ib
+    real(RK)    :: gamma, xL_k
+    integer(IK) :: k, ia, ib, off_k, nmol_k
+    integer(IK) :: mols_k(MAX_NMOL), pos_k(MAX_NMOL), perm_k(MAX_NMOL)
+    real(RK)    :: Fa_k(MAX_NMOL, MAX_NMOL)
     gamma = MIN(SQRT(3.0_RK) * diam / 2.0_RK, ISO_PI / 2.0_RK)
     gamma = 2.0_RK * SIN(gamma)
-    call fa_eval_qc(q, 1, W, nmol, all_mols(1:nmol), all_pos(1:nmol), q0c, Fa_out)
-    do ib = 1, nmol
-      do ia = 1, nmol
-        Fa_out(ia, ib) = Fa_out(ia, ib) - 2.0_RK * gamma * S_lam(ia, ib)
+    Fa_inf_out = RZERO
+    ub_out     = RZERO
+    do k = 1, nkind
+      off_k  = kind_off_arr(k)
+      nmol_k = kind_nmol_arr(k)
+      do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
+      call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q0c, Fa_k)
+      do ib = 1, nmol_k
+        do ia = 1, nmol_k
+          Fa_k(ia, ib) = Fa_k(ia, ib) - 2.0_RK * gamma * S_lam(off_k + ia, off_k + ib)
+          Fa_inf_out(off_k + ia, off_k + ib) = Fa_k(ia, ib)
+        end do
       end do
+      call xL_root(nmol_k, Fa_k, xL_k, perm_k)
+      ub_out = ub_out - xL_k
+      perm_out(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
     end do
-    call xL_root(nmol, Fa_out, xL_out, perm_out)
-    ub_out = -xL_out
   end subroutine iso_lip_ub
 
   ! Quaternion → 3×3 rotation matrix. q = [q0, q1, q2, q3] (scalar first).
