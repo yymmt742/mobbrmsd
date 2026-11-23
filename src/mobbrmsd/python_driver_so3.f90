@@ -20,6 +20,7 @@ module driver_so3
   public batch_run_tri
   public min_span_tree
   public so3_run_rmsd
+  public so3_get_last_node_counts
 
 contains
 !   return attributes
@@ -493,5 +494,15 @@ contains
     call bb_list_so3_destroy(solver)
 
   end subroutine so3_run_rmsd
+
+  !| Return node counts from the last bb_list_so3_run_iso call.
+  !  n_iso: nodes visited by IsometryOpt B&B (iso_debug_last_nodes)
+  !  n_dfs: nodes visited by DFS SO3 B&B (so3_debug_last_nodes)
+  subroutine so3_get_last_node_counts(n_iso, n_dfs)
+    integer(IK), intent(out) :: n_iso
+    integer(IK), intent(out) :: n_dfs
+    n_iso = iso_debug_last_nodes
+    n_dfs = so3_debug_last_nodes
+  end subroutine so3_get_last_node_counts
 
 end module driver_so3
