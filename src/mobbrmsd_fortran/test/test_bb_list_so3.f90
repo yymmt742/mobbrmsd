@@ -36,7 +36,7 @@ program test_bb_list_so3
   call test_setup_run_upperbound()
 
 #ifdef USE_DIM3
-  call u%init('bb_list_so3_run_joint: correctness vs brute-force (nmol=3,4,5, napm=1)')
+  call u%init('bb_list_so3_run_iso: correctness vs brute-force (nmol=3,4,5, napm=1)')
   call test_correctness_vs_brute_force()
 #endif
 
@@ -178,7 +178,7 @@ contains
     call u%assert_almost_equal(RZERO, W(bb_list_so3_INDEX_UPPERBOUND), &
       &                        'W(UB) = 0 after setup', place=place)
 
-    call bb_list_so3_run(b%q, W, S)
+    call bb_list_so3_run_iso(b%q, W, S, X_dummy, Y_dummy)
     call u%assert_almost_equal(RZERO, bb_list_so3_upperbound(b%q, W), &
       &                        'upperbound = 0 after run (dummy)', place=place)
 
@@ -218,7 +218,7 @@ contains
     do i_trial = 1, n_trials
       call random_coords(nmol, X, Y)
       call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run_joint(b%q, W, S)
+      call bb_list_so3_run_iso(b%q, W, S, X, Y)
       bb_ub = -W(bb_list_so3_INDEX_UPPERBOUND)   ! = max_sigma lambda_max(K_sigma) per B&B
       call brute_force_max(nmol, X, Y, bf_ub)
       if (ABS(bf_ub - bb_ub) > 1.0E-4_RK) then

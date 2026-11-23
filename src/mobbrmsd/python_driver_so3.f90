@@ -477,11 +477,7 @@ contains
     g_total       = bb_list_so3_gtotal(solver%q, W)
     n_total_atoms = bb_list_so3_total_natm(solver%q)
 
-    if (n_kinds == 1_IK) then
-      call bb_list_so3_run_iso(solver%q, W, S, X, Y)
-    else
-      call bb_list_so3_run(solver%q, W, S)
-    end if
+    call bb_list_so3_run_iso(solver%q, W, S, X, Y)
 
     if (n_total_atoms > 0_IK) then
       rmsd = sqrt(max(ZERO, (g_total + 2.0_RK * bb_list_so3_upperbound(solver%q, W)) &
@@ -497,12 +493,12 @@ contains
 
   !| Return node counts from the last bb_list_so3_run_iso call.
   !  n_iso: nodes visited by IsometryOpt B&B (iso_debug_last_nodes)
-  !  n_dfs: nodes visited by DFS SO3 B&B (so3_debug_last_nodes)
+  !  n_dfs: always 0 (DFS SO3 removed)
   subroutine so3_get_last_node_counts(n_iso, n_dfs)
     integer(IK), intent(out) :: n_iso
     integer(IK), intent(out) :: n_dfs
     n_iso = iso_debug_last_nodes
-    n_dfs = so3_debug_last_nodes
+    n_dfs = 0_IK
   end subroutine so3_get_last_node_counts
 
 end module driver_so3
