@@ -65,7 +65,7 @@ module mod_bb_list_so3
   integer(IK)            :: sigma_star_perm(MAX_NMOL)
 
   !--- IsometryOpt B&B heap (Rodrigues ball, 8-way cubic split) ---
-  integer(IK), parameter :: ISO_HP_MAX = 100000_IK
+  integer(IK), parameter :: ISO_HP_MAX = 1000000_IK
   integer(IK), save      :: iso_hp_sz = 0_IK
   real(RK),    save      :: iso_hp_lb(ISO_HP_MAX)   ! min-heap key (LB_SSD)
   real(RK),    save      :: iso_hp_ub(ISO_HP_MAX)   ! UB (stale check)
@@ -673,9 +673,10 @@ contains
 
     sum_sq = bb_list_so3_gtotal(q, W)
 
-    !-- Warmstart AO from q0 = [1,0,0,0]
+    !-- Warmstart AO from q0 = [1,0,0,0] (perm-unchanged convergence, matches Python)
     q_cur    = [RONE, RZERO, RZERO, RZERO]
     val_best = -RHUGE
+    perm_tmp(1:nmol_total) = -1_IK  ! invalid initial: forces at least one AO iteration
     do it = 1, MAX_AO
       K_tot = RZERO
       do k = 1, nkind
@@ -693,16 +694,17 @@ contains
           Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
           call build_K(Cij, Kij); K_tot = K_tot + Kij
         end do
-        perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
+        perm_leaf(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
       end do
       call eigh4(K_tot, lam4, V4)
       q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
       val_new = lam4(4)
       if (val_new > val_best) then
         val_best = val_new
-        perm_best(1:nmol_total) = perm_tmp(1:nmol_total)
+        perm_best(1:nmol_total) = perm_leaf(1:nmol_total)
       end if
-      if (MAXVAL(ABS(q_new - q_cur)) < AO_TOL) exit
+      if (ALL(perm_leaf(1:nmol_total) == perm_tmp(1:nmol_total))) exit
+      perm_tmp(1:nmol_total) = perm_leaf(1:nmol_total)
       q_cur = q_new
     end do
     W(W_UPPERBOUND) = -val_best
@@ -714,14 +716,12 @@ contains
                     ub_c, perm_tmp, Fa_inf)
     call iso_push_lb(RZERO, ub_c, [RZERO, RZERO, RZERO], ISO_PI)
 
-    !-- Main B&B loop
+    !-- Main B&B loop (UB-only pruning; matches Python IsometryOpt with eps_diam=0)
     n_nodes = 0
     do while (iso_hp_sz > 0 .and. n_nodes < MAXIT_ISO)
       call iso_pop_lb(lb_node, ub_node, r3_node, d_node)
       val_best = -W(W_UPPERBOUND)
       if (ub_node <= val_best + ISO_TOL) cycle   ! stale UB
-      best_sum_lb = sum_sq - 2.0_RK * val_best
-      if (lb_node > best_sum_lb - LB_TOL) cycle  ! stale LB
 
       n_nodes    = n_nodes + 1
       child_diam = d_node / 2.0_RK
@@ -739,91 +739,28 @@ contains
           q0c(1) = COS(th); q0c(2:4) = SIN(th) / th * cc
         end if
 
-        ! Lipschitz UB for child (also returns Fa_inf for dual-of-UB LB)
+        ! Lipschitz UB for child
         call iso_lip_ub(q, W, nkind, kind_off_arr, kind_nmol_arr, S_lam, q0c, child_diam, &
                         ub_c, perm_tmp, Fa_inf)
         val_best = -W(W_UPPERBOUND)
         if (ub_c <= val_best + ISO_TOL) cycle   ! UB prune
 
-        !-- K-best Kabsch LB (block-diagonal M_lb: centroid for napm=1, dual-of-UB for napm>1)
-        K_lb = MIN(ISO_KMAX, MAX(1_IK, INT(NINT(LOG(ISO_PI / child_diam) / LOG(2.0_RK)), IK)))
-        call iso_quat_rot(q0c, R_c)
-        do ia_flat = 1, nmol_total
-          if (kind_napm_arr(flat_kind_arr(ia_flat)) == 1) then
-            RA_c_flat(:, ia_flat) = MATMUL(R_c, A_c_flat(:, ia_flat))
-          end if
-        end do
-        gamma_lb_sc = 2.0_RK * SIN(MIN(SQRT(3.0_RK)*child_diam/2.0_RK, ISO_PI/2.0_RK))
-
-        M_lb = RHUGE  ! RHUGE for cross-kind (pruned by iso_kbest_perm automatically)
+        !-- val at center with UB perm (val_c_lb = ub_c - 2*gamma*S_lam; matches Python val_c_lb)
+        gamma_lb_sc = 2.0_RK * SIN(MIN(SQRT(3.0_RK) * child_diam / 2.0_RK, ISO_PI / 2.0_RK))
+        val_c_lb = ub_c
         do k = 1, nkind
           off_k  = kind_off_arr(k)
           nmol_k = kind_nmol_arr(k)
-          do ib_flat = off_k + 1, off_k + nmol_k
-            do ia_flat = off_k + 1, off_k + nmol_k
-              if (kind_napm_arr(k) == 1) then
-                dist_ij = SQRT(SUM((B_c_flat(:, ib_flat) - RA_c_flat(:, ia_flat))**2))
-                M_lb(ia_flat, ib_flat) = MAX(RZERO, dist_ij - gamma_lb_sc*A_norms_flat(ia_flat))**2
-              else
-                M_lb(ia_flat, ib_flat) = MAX(RZERO, G_flat(ia_flat, ib_flat) + &
-                                             2.0_RK * Fa_inf(ia_flat, ib_flat))
-              end if
-            end do
-          end do
-        end do
-        call iso_kbest_perm(nmol_total, M_lb, K_lb, lb_costs, lb_perms, n_found)
-
-        pruned   = .false.
-        lb_child = RZERO
-        do s_idx = 1, n_found
-          val_best    = -W(W_UPPERBOUND)
-          best_sum_lb = sum_sq - 2.0_RK * val_best
-          if (lb_costs(s_idx) > best_sum_lb - LB_TOL) then
-            pruned = .true.; exit
-          end if
-          lb_child = lb_costs(s_idx)
-          ! Kabsch for this K-best permutation
-          K_tot = RZERO
-          do ia_flat = 1, nmol_total
-            ib_flat  = lb_perms(ia_flat, s_idx)
-            k        = flat_kind_arr(ia_flat)
-            ia_local = flat_local_arr(ia_flat)
-            ib_local = flat_local_arr(ib_flat)
-            addr     = kind_woff_arr(k) + kind_cl_arr(k)*(ib_local - 1) + &
-                       kind_cb_arr(k)*(ia_local - 1) + 1
-            Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
-            call build_K(Cij, Kij); K_tot = K_tot + Kij
-          end do
-          call eigh4(K_tot, lam4, V4); val_new = lam4(4)
-          if (val_new > -W(W_UPPERBOUND) + ISO_TOL) then
-            W(W_UPPERBOUND) = -val_new
-            do ia_flat = 1, nmol_total
-              S(ia_flat) = flat_local_arr(lb_perms(ia_flat, s_idx))
-            end do
-            if (ub_c <= val_new + ISO_TOL) then
-              pruned = .true.; exit
-            end if
-          end if
-        end do
-        if (pruned) cycle
-
-        !-- AO trigger: evaluate at q0c with perm_tmp (from UB LAP)
-        val_c_lb = RZERO
-        do k = 1, nkind
-          off_k  = kind_off_arr(k)
-          nmol_k = kind_nmol_arr(k)
-          do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
-          call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q0c, Fa_k)
           do ia = 1, nmol_k
             ib       = perm_tmp(off_k + ia)
-            val_c_lb = val_c_lb - Fa_k(ia, ib)
+            val_c_lb = val_c_lb - 2.0_RK * gamma_lb_sc * S_lam(off_k + ia, off_k + ib)
           end do
         end do
-        val_best = -W(W_UPPERBOUND)
-        if (val_c_lb > val_best + ISO_TOL) then
-          q_cur    = q0c
-          val_leaf = -RHUGE
-          perm_leaf(1:nmol_total) = perm_tmp(1:nmol_total)
+
+        !-- Mid-loop AO from q0c if center looks better (matches Python IsometryOpt)
+        if (val_c_lb > val_best) then
+          q_cur = q0c
+          perm_tmp(1:nmol_total) = -1_IK
           do it = 1, MAX_AO
             K_tot = RZERO
             do k = 1, nkind
@@ -841,27 +778,26 @@ contains
                 Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
                 call build_K(Cij, Kij); K_tot = K_tot + Kij
               end do
-              perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
+              perm_leaf(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
             end do
             call eigh4(K_tot, lam4, V4)
             q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
             val_new = lam4(4)
-            if (val_new > val_leaf) then
-              val_leaf = val_new
-              perm_leaf(1:nmol_total) = perm_tmp(1:nmol_total)
+            if (val_new > val_best) then
+              val_best = val_new
+              W(W_UPPERBOUND) = -val_best
+              perm_best(1:nmol_total) = perm_leaf(1:nmol_total)
+              S(1:nmol_total) = perm_best(1:nmol_total)
             end if
-            if (MAXVAL(ABS(q_new - q_cur)) < AO_TOL) exit
+            if (ALL(perm_leaf(1:nmol_total) == perm_tmp(1:nmol_total))) exit
+            perm_tmp(1:nmol_total) = perm_leaf(1:nmol_total)
             q_cur = q_new
           end do
-          if (val_leaf > -W(W_UPPERBOUND) + ISO_TOL) then
-            W(W_UPPERBOUND) = -val_leaf
-            S(1:nmol_total) = perm_leaf(1:nmol_total)
-          end if
+          if (ub_c <= val_best + ISO_TOL) cycle   ! re-prune with updated val_best
         end if
 
-        !-- Push child to min-heap
-        val_best = -W(W_UPPERBOUND)
-        if (ub_c > val_best + ISO_TOL) call iso_push_lb(lb_child, ub_c, cc, child_diam)
+        !-- Push child: best-first by -UB
+        call iso_push_lb(-ub_c, ub_c, cc, child_diam)
       end do
     end do
     iso_debug_last_nodes = n_nodes

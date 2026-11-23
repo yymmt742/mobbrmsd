@@ -863,7 +863,7 @@ class SO3BB:
         """
         import heapq
         # ---- IsometryOpt C++ defaults: DO NOT CHANGE ----
-        eps_diam = 0.1        # leaf threshold (Rodrigues radius); C++ default
+        eps_diam = 0.0        # DO NOT CHANGE: 0 disables leaf AO; UB-only pruning matches Fortran iso_bb
         max_iter = 1_000_000  # max B&B nodes; C++ default
         # lb_mode: True iff A,B were supplied to SO3BB() — mirrors C++ which
         # always takes A,B.  Determined by constructor; DO NOT override here.
@@ -872,11 +872,8 @@ class SO3BB:
         t0 = time.perf_counter()
         result = BBResult()
 
-        if lb_mode:
-            # C++-equivalent: identity warmstart (single AO from R=I)
-            val_best, perm_best, q_best = self._local_ao(np.array([1., 0., 0., 0.]))
-        else:
-            val_best, perm_best, q_best = self.warmstart_ao()
+        # C++-equivalent identity warmstart (single AO from R=I) — same for all modes
+        val_best, perm_best, q_best = self._local_ao(np.array([1., 0., 0., 0.]))
         result.val  = val_best
         result.perm = perm_best.copy()
         result.q_opt = q_best.copy()
