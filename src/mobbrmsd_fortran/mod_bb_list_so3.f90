@@ -1,19 +1,25 @@
-!| SO3 Branch-and-Bound for RMSD minimisation (XD version).
-!  For D=3: IsometryOpt B&B (Rodrigues ball, 8-way cubic split, min-heap).  For D/=3: no-op.
-!  Interface: q(*) static params, W(*) real workspace (xcov + UB), S(*) integer state (best perm).
+!| SO3 branch-and-bound RMSD minimisation (3-D).
+!
+!  Implements the **IsometryOpt B&B** algorithm:
+!  Rodrigues-ball 8-way cubic subdivision with a min-heap frontier,
+!  block-diagonal K-best Kabsch lower bound, and alternating-optimisation
+!  upper-bound tightening.  For D≠3 all entry points are no-ops.
+!
+!  Supports multiple molecule kinds (multi-kind) and multi-atom-per-molecule
+!  (napm>1) systems.  Intra-molecular symmetry operations (nsym>1) are handled
+!  through the xcov covariance block.
+!
+!  **Interface convention**
+!  - `q(*)` – packed integer parameter block (allocated by `bb_list_so3_init`)
+!  - `W(*)` – real workspace: slot 1 = best upper bound (negated SSD/2),
+!             slots 2.. = per-kind cross-covariance data
+!  - `S(*)` – integer state: best permutation (1-indexed position for each mol)
 module mod_bb_list_so3
   use mod_dimspec_functions, only: D, DD, compute_com
   use mod_constrained_rotation, only: build_K, eigh4
   use mod_Hungarian, only: Hungarian, Hungarian_perm
 
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
-  use mod_bb_block, only: bb_block, bb_block_init, bb_block_destroy
-  use mod_bb_list, only: vanilla_bb_list => bb_list, &
-                          vanilla_bb_list_init => bb_list_init, &
-                          vanilla_bb_list_destroy => bb_list_destroy, &
-                          bb_list_memsize, bb_list_setup, bb_list_run, &
-                          bb_list_collect_sigma_classes, &
-                          bb_list_collect_sigma_star
   implicit none
   private
 
@@ -49,20 +55,6 @@ module mod_bb_list_so3
 
   integer(IK), parameter :: MAX_NMOL = 20_IK
   integer(IK), parameter :: ISO_KMAX = 20_IK
-
-  ! σ-class data (single-kind, D=3 only); populated in bb_list_so3_setup.
-  integer(IK), parameter :: MAX_SIGMA_K = 50_IK
-  integer(IK)            :: n_sigma_classes = 0_IK
-  real(RK)               :: sigma_class_K4(4, 4, MAX_SIGMA_K)
-  real(RK)               :: sigma_class_lam(4, MAX_SIGMA_K)
-  real(RK)               :: sigma_class_V(4, 4, MAX_SIGMA_K)
-  real(RK)               :: sigma_class_lap_rem(MAX_SIGMA_K)
-  real(RK)               :: sigma_class_max_potential = -RHUGE
-  logical                :: have_sigma_star = .false.
-  real(RK)               :: sigma_star_K4(4, 4)
-  real(RK)               :: sigma_star_lam(4)
-  real(RK)               :: sigma_star_V(4, 4)
-  integer(IK)            :: sigma_star_perm(MAX_NMOL)
 
   !--- IsometryOpt B&B heap (Rodrigues ball, 8-way cubic split) ---
   integer(IK), parameter :: ISO_HP_MAX = 1000000_IK
@@ -271,78 +263,7 @@ contains
     do k = 1, q(QI_NKIND)
       call xcov_setup_kind(q, k, W, X(xy_kind_off(q, k)), Y(xy_kind_off(q, k)), CX_global, CY_global)
     end do
-    ! Initialise W(W_UPPERBOUND) with vanilla bb_list greedy solution (maxeval=0)
-    if (D == 3 .and. q(QI_NKIND) == 1) then
-      block
-        type(vanilla_bb_list) :: bblst
-        type(bb_block)        :: blk
-        real(RK), allocatable :: bb_W(:)
-        integer(IK) :: napm_k, nmol_k, nsym_k, sym_b
-        napm_k = kind_napm(q, 1); nmol_k = kind_nmol(q, 1); nsym_k = kind_nsym(q, 1)
-        if (nsym_k > 1) then
-          sym_b = kind_sym_base(q, 1)
-          call bb_block_init(blk, napm_k, nmol_k, &
-            sym=RESHAPE(q(sym_b:sym_b + napm_k*(nsym_k - 1) - 1), [napm_k, nsym_k - 1]))
-        else
-          call bb_block_init(blk, napm_k, nmol_k)
-        end if
-        call vanilla_bb_list_init(bblst, 1, [blk])
-        allocate(bb_W(bb_list_memsize(bblst%q)))
-        call bb_list_setup(bblst%q, bblst%s, X, Y, bb_W)
-        call bb_list_run(bblst%q, bblst%s, bb_W, maxeval=0_IK)
-        W(W_UPPERBOUND) = RZERO  ! DFS starts from 0; vanilla greedy provides σ-class data only
-        ! Collect open σ-classes and precompute K4/eigh4 for combined SO3 bound
-        block
-          real(RK)    :: Cmat_k(DD, MAX_SIGMA_K), lbound_k(MAX_SIGMA_K)
-          real(RK)    :: Cmat_star(DD), lbound_star
-          real(RK)    :: K4_k(4, 4), lam_k(4), V_k(4, 4)
-          integer(IK) :: ik
-          call bb_list_collect_sigma_classes(bblst%q, bblst%s, bb_W, &
-                                             MAX_SIGMA_K, n_sigma_classes, &
-                                             Cmat_k, lbound_k)
-          do ik = 1, n_sigma_classes
-            call build_K(RESHAPE(Cmat_k(1:DD, ik), [3, 3]), K4_k)
-            call eigh4(K4_k, lam_k, V_k)
-            sigma_class_K4(:, :, ik) = K4_k
-            sigma_class_lam(:, ik)   = lam_k
-            sigma_class_V(:, :, ik)  = V_k
-            ! lbound_k = -(max_eig + LAP_rem)  →  LAP_rem = -lbound - max_eig
-            sigma_class_lap_rem(ik) = -lbound_k(ik) - lam_k(4)
-          end do
-          ! σ* (greedy's selected full assignment): LAP_rem = 0, C_star accumulated at bottom.
-          call bb_list_collect_sigma_star(bblst%q, bblst%s, bb_W, Cmat_star, lbound_star, &
-            sigma_star_perm)
-          if (lbound_star < RZERO) then
-            call build_K(RESHAPE(Cmat_star, [3, 3]), K4_k)
-            call eigh4(K4_k, lam_k, V_k)
-            sigma_star_K4 = K4_k
-            sigma_star_lam = lam_k
-            sigma_star_V   = V_k
-            have_sigma_star = .true.
-          else
-            have_sigma_star = .false.
-            sigma_star_perm(1:nmol_k) = [(ik, ik=1,nmol_k)]
-          end if
-          ! Precompute max potential over all classes (and σ*) for the cheap DFS check.
-          sigma_class_max_potential = -RHUGE
-          do ik = 1, n_sigma_classes
-            sigma_class_max_potential = max(sigma_class_max_potential, &
-              sigma_class_lam(4, ik) + sigma_class_lap_rem(ik))
-          end do
-          if (have_sigma_star) then
-            sigma_class_max_potential = max(sigma_class_max_potential, sigma_star_lam(4))
-          end if
-        end block
-        call bb_block_destroy(blk)
-        call vanilla_bb_list_destroy(bblst)
-        deallocate(bb_W)
-      end block
-    else
-      n_sigma_classes = 0_IK
-      have_sigma_star = .false.
-      sigma_class_max_potential = -RHUGE
-      W(W_UPPERBOUND) = RZERO
-    end if
+    W(W_UPPERBOUND) = RZERO
   end subroutine bb_list_so3_setup
 
 !| Return the current best upper bound stored in W(1) (negative of best RMSD² / 2).
@@ -400,9 +321,18 @@ contains
 
   ! -- private: xcov setup -------------------------------------------------------
 
+!| Fill the cross-covariance block W for molecule kind k.
+!
+!  For each pair (mol_i, pos_j) stores:
+!  - `G(mol_i,pos_j)` = ||Xc_i||² + ||Yc_j||²  (sum-of-squares, permutation-free part)
+!  - `C_{ij,s}` = Yc_{sym_s(j)} Xc_i^T  (3×3 covariance, stored row-major as 9 reals)
+!    for s = 1..nsym (identity first).
+!
+!  Atom coordinates are centred against the **global** system centroid `CX_in/CY_in`.
   pure subroutine xcov_setup_kind(q, k, W, X_k, Y_k, CX_in, CY_in)
-    ! Fill xcov for kind k.  X_k(D, napm, nmol), Y_k(D, napm, nmol).
-    ! CX_in, CY_in: global system centroids (pre-computed by caller).
+    !! X_k(D,napm,nmol_k): reference coordinates for kind k.
+    !! Y_k(D,napm,nmol_k): target coordinates for kind k.
+    !! CX_in(D), CY_in(D): global centre-of-mass of the whole system (pre-computed by caller).
     integer(IK), intent(in) :: q(*), k
     real(RK), intent(inout) :: W(*)
     real(RK), intent(in)    :: X_k(*), Y_k(*), CX_in(D), CY_in(D)
@@ -450,8 +380,14 @@ contains
     end do
   end subroutine xcov_setup_kind
 
+!| Compute one 3×3 covariance block C_{ij,s}.
+!
+!  C_{ij,s}[α,β] = Σ_t  Yc[α, sym_s(t), pos_j] · Xc[β, t, mol_i]
+!
+!  where Xc / Yc are global-centroid-subtracted coordinates and sym_s maps
+!  atom index t to its image under intra-molecular symmetry operation s.
   pure subroutine xcov_pair(q, k, X_k, Y_k, CX, CY, napm, mol_i, pos_j, sym_s, sym_b, Cij_out)
-    ! Cij_s[alpha,beta] = sum_t Yc[alpha, sym_s(t), pos_j] * Xc[beta, t, mol_i]
+    !! Cij_out(DD): 3×3 covariance, stored column-major (Fortran order).
     integer(IK), intent(in) :: q(*), k, napm, mol_i, pos_j, sym_s, sym_b
     real(RK), intent(in)    :: X_k(*), Y_k(*), CX(D), CY(D)
     real(RK), intent(out)   :: Cij_out(DD)
@@ -479,8 +415,18 @@ contains
     Cij_out(1:DD) = RESHAPE(Cij, [DD])
   end subroutine xcov_pair
 
-  ! fa_eval_qc: Fa(ia,ib) = -max_s q_c^T K_{rem_mols(ia),rem_pos(ib),s} q_c  (exact at q_c)
+!| Evaluate the assignment cost matrix Fa at a fixed quaternion q_c (negated alignment score).
+!
+!  Fa(ia,ib) = -max_s  q_c^T K_{rem_mols(ia), rem_pos(ib), s}  q_c
+!
+!  where K_{i,j,s} is the 4×4 Davenport K-matrix built from the covariance C_{i,j,s}.
+!  Taking the maximum over symmetry operations s selects the best orientation for each pair.
+!  The negation makes Fa a *minimisation* cost suitable for the Hungarian LAP.
   pure subroutine fa_eval_qc(q, k, W, nmol_rem, rem_mols, rem_pos, q_c, Fa)
+    !! rem_mols(nmol_rem): 1-indexed molecule indices for the remaining rows.
+    !! rem_pos(nmol_rem): 1-indexed position indices for the remaining columns.
+    !! q_c(4): unit quaternion [q0,q1,q2,q3] (scalar first) at which to evaluate.
+    !! Fa(MAX_NMOL,MAX_NMOL): output cost matrix (only the nmol_rem×nmol_rem block is filled).
     integer(IK), intent(in) :: q(*), k, nmol_rem, rem_mols(nmol_rem), rem_pos(nmol_rem)
     real(RK), intent(in)    :: W(*), q_c(4)
     real(RK), intent(out)   :: Fa(MAX_NMOL, MAX_NMOL)
@@ -505,7 +451,10 @@ contains
     end do
   end subroutine fa_eval_qc
 
-  ! xL_root: Hungarian LAP, return optimal cost and perm via Hungarian_perm
+!| Solve the linear assignment problem on the nmol×nmol cost submatrix of Fa.
+!
+!  Calls `Hungarian_perm` and returns both the minimum cost `xL_out` and
+!  the optimal permutation `perm_out(1..nmol)` (row i → column perm_out(i)).
   pure subroutine xL_root(nmol, Fa, xL_out, perm_out)
     integer(IK), intent(in)  :: nmol
     real(RK), intent(in)     :: Fa(MAX_NMOL, MAX_NMOL)
@@ -521,9 +470,16 @@ contains
   end subroutine xL_root
 
 !--- IsometryOpt B&B: Rodrigues ball + 8-way cubic split ----------------------
-! max_iter=1_000_000  (IsometryOpt C++ default, DO NOT CHANGE).
 
-!| Run IsometryOpt B&B for all n_kinds >= 1 (multi-kind, multi-atom).
+!| Entry point: run the IsometryOpt B&B to global optimality.
+!
+!  Clears the min-heap and calls `iso_bb`.  On return:
+!  - `W(1)` = −val_best  (negated best Kabsch value, i.e. −Σ_i λ_max(K_{σ(i),i}))
+!  - `S(1..total_nmol)` = best permutation (1-indexed position for each molecule)
+!  - `iso_debug_last_nodes` = number of B&B nodes expanded
+!
+!  No-op for D≠3 or total_nmol outside [1, MAX_NMOL].
+!  Max iterations: 1 000 000 (IsometryOpt C++ default; do not change without profiling).
   subroutine bb_list_so3_run_iso(q, W, S, X, Y)
     integer(IK), intent(in)    :: q(*)
     real(RK),    intent(inout) :: W(*)
@@ -536,6 +492,30 @@ contains
     call iso_bb(q, W, S, X, Y)
   end subroutine bb_list_so3_run_iso
 
+!| Core IsometryOpt branch-and-bound over SO(3).
+!
+!  **Algorithm overview** (matches the C++ IsometryOpt reference implementation):
+!
+!  1. *Warmstart AO* – alternating optimisation from the identity rotation:
+!     repeat { LAP(Fa(q)) → σ ; Kabsch(σ) → q } until convergence (≤50 iter).
+!     Provides an initial upper bound UB₀ stored in W(1).
+!
+!  2. *Root push* – push the full Rodrigues ball (centre=(0,0,0), diam=π) onto
+!     the min-heap keyed by its LAP lower bound (0 at the root).
+!
+!  3. *B&B loop* – pop the cheapest node; if its stale-UB or stale-LB check
+!     prunes it, skip.  Otherwise subdivide into 8 cubic children:
+!     - **Lipschitz UB** (`iso_lip_ub`): inflated LAP upper bound.
+!     - **K-best Kabsch LB** (`iso_kbest_perm`): block-diagonal M_lb matrix
+!       (centroid distance for napm=1 kinds; dual-of-UB Fa_inf for napm>1 kinds)
+!       with Murty K-best LAP (nm>7) or brute-force (nm≤7).
+!       Factorial perturbation ensures unique permutation costs.
+!     - **Eager AO**: if the centre permutation value exceeds UB, run local AO
+!       to tighten the upper bound before deciding to push.
+!     - If not pruned, push the child with its LB and UB.
+!
+!  **Convergence**: terminates when the heap is empty or MAXIT_ISO nodes are
+!  expanded.  On exit W(1) = −val_best (best Kabsch value negated).
   subroutine iso_bb(q, W, S, X, Y)
     integer(IK), intent(in)    :: q(*)
     real(RK),    intent(inout) :: W(*)
@@ -579,7 +559,7 @@ contains
     real(RK)    :: M_iso_val, M_mobb_val
     real(RK)    :: lb_costs(ISO_KMAX), lb_child, best_sum_lb
     integer(IK) :: lb_perms(MAX_NMOL, ISO_KMAX), n_found, K_lb, s_idx
-    logical     :: pruned, dbg_case
+    logical     :: pruned
     integer(IK) :: k, ia, ib, kd, it, n_nodes, ia_flat, ib_flat
     integer(IK) :: off_k, nmol_k, addr, woff_k, cb_k, cl_k, ia_local, ib_local, xy_off_k
     real(RK)    :: CX_k(3), CY_k(3)
@@ -692,9 +672,6 @@ contains
     end do
     W(W_UPPERBOUND) = -val_best
     S(1:nmol_total) = perm_best(1:nmol_total)
-    dbg_case = (nmol_total == 4 .and. ABS(val_best - 2.936657522016618_RK) < 1.0E-8_RK)
-    if (dbg_case) write(0,'(A,F20.15)') 'F warmstart=', val_best
-
     !-- Push root (center=(0,0,0), diam=pi) to min-heap
     q0c = [RONE, RZERO, RZERO, RZERO]
     call iso_lip_ub(q, W, nkind, kind_off_arr, kind_nmol_arr, S_lam, q0c, ISO_PI, &
@@ -870,19 +847,24 @@ contains
         !-- Push child to min-heap
         val_best = -W(W_UPPERBOUND)
         if (ub_c > val_best + ISO_TOL) then
-          if (dbg_case) write(0,'(A,I4,A,I2,A,F14.12,A,F20.12,A,F10.8)') &
-            'F node=',n_nodes,' ki=',kd-1,' lb=',lb_child,' ub=',ub_c,' diam=',child_diam
           call iso_push_lb(lb_child, ub_c, cc, child_diam)
         end if
       end do
     end do
-    if (dbg_case) write(0,'(A,I6,A,F20.15)') 'F FINAL n_nodes=',n_nodes,' val_best=',(-W(W_UPPERBOUND))
     iso_debug_last_nodes = n_nodes
   end subroutine iso_bb
 
-  ! Lipschitz UB for a Rodrigues-ball node: sum of per-kind inflated LAPs.
-  ! Fa_inf_out(ia_flat,ib_flat) = Fa_pure - 2*gamma*S_lam (block-diagonal).
-  ! perm_out stores local indices: perm_out(off_k+ia) ∈ 1..nmol_k.
+!| Compute the Lipschitz upper bound for a Rodrigues-ball node.
+!
+!  For each kind k, builds the inflated cost matrix
+!    Fa_inf(i,j) = Fa_pure(i,j) − 2γ · S_lam(i,j)
+!  where γ = 2 sin(min(√3·diam/2, π/2)) is the Lipschitz constant and
+!  S_lam(i,j) = λ_max(K_{ij}) is the maximum-eigenvalue of the Davenport matrix.
+!  The LAP of Fa_inf gives the upper bound contribution from kind k.
+!
+!  Also returns `Fa_inf_out` (block-diagonal), which is reused as the
+!  dual-of-UB lower bound matrix for napm>1 kinds in `iso_bb`.
+!  `perm_out` stores the LAP-optimal permutation (local 1-indexed).
   subroutine iso_lip_ub(q, W, nkind, kind_off_arr, kind_nmol_arr, S_lam, &
                         q0c, diam, ub_out, perm_out, Fa_inf_out)
     integer(IK), intent(in)  :: q(*), nkind
@@ -921,7 +903,8 @@ contains
     end do
   end subroutine iso_lip_ub
 
-  ! Quaternion → 3×3 rotation matrix. q = [q0, q1, q2, q3] (scalar first).
+!| Convert a unit quaternion to its 3×3 rotation matrix.
+!  Convention: q = [q0, q1, q2, q3] with q0 the scalar part.
   pure subroutine iso_quat_rot(q, R)
     real(RK), intent(in)  :: q(4)
     real(RK), intent(out) :: R(3, 3)
@@ -938,9 +921,27 @@ contains
     R(3,3) = RONE - 2.0_RK*(q1*q1 + q2*q2)
   end subroutine iso_quat_rot
 
-  ! Enumerate all nm! permutations, keep K_lb cheapest by M_lb cost (ascending).
-  ! For nm > BRUTE_THRESHOLD, uses Murty's K-best LAP algorithm (frontier approach).
+!| Find the K_lb cheapest permutations of [1..nm] under the cost matrix M_lb.
+!
+!  - For nm ≤ BRUTE_THRESHOLD (=7): enumerates all nm! permutations in
+!    lexicographic order (Narayana Pandita algorithm) and keeps the K_lb cheapest.
+!    Entries ≥ RHUGE/2 are treated as forbidden (cost set to RHUGE and skipped).
+!  - For nm > BRUTE_THRESHOLD: Murty's K-best LAP frontier algorithm.
+!    Starts from the optimal LAP (via `xL_root`), then iteratively excludes
+!    individual assignment edges to generate the next-cheapest permutations.
+!    Duplicate permutations are suppressed; overflow entries (≥ RHUGE/2) are skipped.
+!
+!  `lb_costs(1..n_found)` and `lb_perms(1..nm, 1..n_found)` are returned sorted
+!  in ascending cost order.  n_found ≤ K_lb on exit.
+!
+!  **Factorial perturbation** (applied by the caller before invoking this routine):
+!  M_lb[m,j] += 1e-6 · nm^m · j / (nm^nm−1) ensures all nm! costs are unique,
+!  so the lexicographic tie-break in brute-force and duplicate suppression in
+!  Murty both give consistent, reproducible K-best orderings.
   subroutine iso_kbest_perm(nm, M_lb, K_lb, lb_costs, lb_perms, n_found)
+    !! M_lb(MAX_NMOL,MAX_NMOL): nm×nm lower-bound cost matrix (block-diagonal; cross-kind = RHUGE).
+    !! K_lb: requested number of best permutations.
+    !! lb_costs(*): output costs (ascending). lb_perms(MAX_NMOL,*): output permutations.
     integer(IK), intent(in)  :: nm, K_lb
     real(RK),    intent(in)  :: M_lb(MAX_NMOL, MAX_NMOL)
     real(RK),    intent(out) :: lb_costs(*)
@@ -1113,7 +1114,10 @@ contains
     end do
   end subroutine iso_kbest_perm
 
-  ! Min-heap push (priority = (lb, cnt), smallest first; cnt gives FIFO for equal lb).
+!| Push a B&B node onto the binary min-heap.
+!  Priority key is (lb, cnt) lexicographically; cnt is a monotone push counter
+!  that breaks ties in LB by insertion order (FIFO), matching Python heapq behaviour.
+!  Silently drops the push if the heap is full (ISO_HP_MAX entries).
   subroutine iso_push_lb(lb, ub, r3, d)
     real(RK), intent(in) :: lb, ub, r3(3), d
     integer(IK) :: i, par
@@ -1134,7 +1138,8 @@ contains
     end do
   end subroutine iso_push_lb
 
-  ! Min-heap pop (returns node with smallest (lb, cnt)).
+!| Pop the minimum-priority node from the min-heap and return its fields.
+!  Restores the heap invariant with sift-down (O(log n)).
   subroutine iso_pop_lb(lb, ub, r3, d)
     real(RK), intent(out) :: lb, ub, r3(3), d
     integer(IK) :: i, left, right, smallest
@@ -1162,6 +1167,7 @@ contains
     end do
   end subroutine iso_pop_lb
 
+!| Swap heap nodes at positions i and j (all five fields).
   subroutine iso_swap_hp_lb(i, j)
     integer(IK), intent(in) :: i, j
     real(RK)    :: tmp_lb, tmp_ub, tmp_r3(3), tmp_d
@@ -1177,9 +1183,10 @@ contains
     iso_hp_cnt(j) = tmp_cnt
   end subroutine iso_swap_hp_lb
 
-  ! Brute-force first-lex LAP maximization for nm <= 7, xL_root fallback for nm > 7.
-  ! Fa(i,j) = -tr(R*C_ij) is negated; minimize Fa sum = maximize alignment.
-  ! Matches Python lap_maximize: returns lex-first permutation achieving max alignment.
+!| Solve the assignment problem and return the lex-first optimal permutation.
+!  For nm <= BF_THRESH=7: brute-force over all nm! permutations (Narayana Pandita order).
+!  For nm > 7: delegates to xL_root (Hungarian / Murty LAP).
+!  Fa(i,j) is the negated alignment cost -tr(R*C_ij); the routine minimises sum Fa(i,sigma(i)).
   subroutine lap_firstlex(nm, Fa, perm_out)
     integer(IK), intent(in)  :: nm
     real(RK),    intent(in)  :: Fa(MAX_NMOL, MAX_NMOL)
