@@ -6,6 +6,7 @@ module mod_Hungarian
   private
   public :: Hungarian_worksize
   public :: Hungarian
+  public :: Hungarian_perm
 !
 contains
 !
@@ -59,6 +60,41 @@ contains
     end if
 !
   end subroutine Hungarian
+!
+!| Like Hungarian, but also returns the optimal row→column perm (perm_out(i)=j means row i → col j).
+!  Uses piv array from get_piv directly — avoids greedy dual extraction which can fail on degenerate cases.
+  pure subroutine Hungarian_perm(m, n, C, W, perm_out)
+    integer(IK), intent(in)    :: m, n
+    real(RK),    intent(in)    :: C(*)
+    real(RK),    intent(inout) :: W(*)
+    integer(IK), intent(out)   :: perm_out(*)
+    integer(IK)                :: j, mn
+    mn = MAX(m, n)
+    if (n == 0 .or. m == 0) then
+      W(1) = ZERO
+      return
+    elseif (m <= n) then
+      block
+        integer(IK) :: iw(n + n + n + 3)
+        call get_piv(m, n, C, iw(1), iw(n + 2), iw(n + n + 3), &
+       &             W(5), W(n + 5), W(2), W(3), W(4), W(1))
+        perm_out(1:m) = 0
+        do j = 1, n
+          if (iw(j) >= 1 .and. iw(j) <= m) perm_out(iw(j)) = j
+        end do
+      end block
+    elseif (m > n) then
+      block
+        integer(IK) :: iw(m + m + m + 3)
+        call get_piv_T(m, n, C, iw(1), iw(m + 2), iw(m + m + 3), &
+       &               W(5), W(m + 5), W(2), W(3), W(4), W(1))
+        perm_out(1:m) = 0
+        do j = 1, n
+          if (iw(j) >= 1 .and. iw(j) <= m) perm_out(iw(j)) = j
+        end do
+      end block
+    end if
+  end subroutine Hungarian_perm
 !
   pure subroutine get_piv(m, n, C, piv, is_visited, prv, y, cij, minc, edge, cedg, res)
     integer(IK), intent(in)    :: m, n

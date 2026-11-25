@@ -3707,5 +3707,227 @@
       "t_so3_q25": 4838477.850003983,
       "t_so3_q75": 6033594.600012293
     }
+  },
+  "isobb": {
+    "2": {
+      "t_isobb_median": 7.9500023275613785,
+      "t_isobb_q25": 7.800059393048286,
+      "t_isobb_q75": 8.00006091594696,
+      "nodes_median": 3.0,
+      "nodes_q25": 3.0,
+      "nodes_q75": 3.0,
+      "nodes_max": 4.0
+    },
+    "3": {
+      "t_isobb_median": 9.09995287656784,
+      "t_isobb_q25": 8.899951353669167,
+      "t_isobb_q75": 9.399955160915852,
+      "nodes_median": 8.0,
+      "nodes_q25": 6.0,
+      "nodes_q75": 9.0,
+      "nodes_max": 15.0
+    },
+    "4": {
+      "t_isobb_median": 14.199991710484028,
+      "t_isobb_q25": 12.675009202212095,
+      "t_isobb_q75": 16.700010746717453,
+      "nodes_median": 25.5,
+      "nodes_q25": 19.0,
+      "nodes_q75": 34.0,
+      "nodes_max": 61.0
+    },
+    "5": {
+      "t_isobb_median": 29.699993319809437,
+      "t_isobb_q25": 24.1999514400959,
+      "t_isobb_q75": 37.00001980178058,
+      "nodes_median": 84.0,
+      "nodes_q25": 63.0,
+      "nodes_q75": 111.0,
+      "nodes_max": 192.0
+    },
+    "6": {
+      "t_isobb_median": 78.40001489967108,
+      "t_isobb_q25": 62.30000872164965,
+      "t_isobb_q75": 104.39998004585505,
+      "nodes_median": 244.5,
+      "nodes_q25": 195.75,
+      "nodes_q75": 352.0,
+      "nodes_max": 536.0
+    },
+    "7": {
+      "t_isobb_median": 266.20004791766405,
+      "t_isobb_q25": 187.6999158412218,
+      "t_isobb_q75": 344.775035046041,
+      "nodes_median": 925.0,
+      "nodes_q25": 611.25,
+      "nodes_q75": 1225.5,
+      "nodes_max": 2068.0
+    },
+    "8": {
+      "t_isobb_median": 871.4499999769032,
+      "t_isobb_q25": 644.8500498663634,
+      "t_isobb_q75": 1186.0749509651214,
+      "nodes_median": 2905.0,
+      "nodes_q25": 1978.0,
+      "nodes_q75": 4216.75,
+      "nodes_max": 8189.0
+    },
+    "9": {
+      "t_isobb_median": 2917.649981100112,
+      "t_isobb_q25": 1856.7249353509396,
+      "t_isobb_q75": 4573.200014419854,
+      "nodes_median": 9065.5,
+      "nodes_q25": 5258.25,
+      "nodes_q75": 14654.75,
+      "nodes_max": 32750.0
+    },
+    "10": {
+      "t_isobb_median": 9610.24995194748,
+      "t_isobb_q25": 4669.349989853799,
+      "t_isobb_q75": 13640.800025314093,
+      "nodes_median": 29975.5,
+      "nodes_q25": 14324.75,
+      "nodes_q75": 41668.75,
+      "nodes_max": 108530.0
+    },
+    "11": {
+      "t_isobb_median": 35449.79996513575,
+      "t_isobb_q25": 19770.225015236065,
+      "t_isobb_q75": 56651.9750864245,
+      "nodes_median": 92926.5,
+      "nodes_q25": 52381.25,
+      "nodes_q75": 163244.5,
+      "nodes_max": 592604.0
+    },
+    "12": {
+      "t_isobb_median": 115210.50008013844,
+      "t_isobb_q25": 82304.00003958493,
+      "t_isobb_q75": 155597.4500370212,
+      "nodes_median": 288905.0,
+      "nodes_q25": 199610.5,
+      "nodes_q75": 403472.5,
+      "nodes_max": 1578293.0
+    },
+    "13": {
+      "t_isobb_median": 826742.3000070266,
+      "t_isobb_q25": 458736.1999438144,
+      "t_isobb_q75": 1235575.8749472443,
+      "nodes_median": 1972145.5,
+      "nodes_q25": 1087523.25,
+      "nodes_q75": 3013424.75,
+      "nodes_max": 3715914.0
+    },
+    "14": {
+      "t_isobb_median": 3289955.8000499383,
+      "t_isobb_q25": 2376424.850022886,
+      "t_isobb_q75": 5520779.7000184655,
+      "nodes_median": 7962400.0,
+      "nodes_q25": 4728396.5,
+      "nodes_q75": 12608490.0,
+      "nodes_max": 26836061.0
+    },
+    "15": {
+      "t_isobb_median": 6122863.200027496,
+      "t_isobb_q25": 5458086.699945852,
+      "t_isobb_q75": 8307679.800083861,
+      "nodes_median": 10894932.0,
+      "nodes_q25": 10556884.0,
+      "nodes_q75": 18653842.0,
+      "nodes_max": 35060335.0
+    }
+  },
+  "isoopt_py": {
+    "2": {
+      "t_isoopt_median": 396376.15,
+      "t_isoopt_q25": 388169.175,
+      "t_isoopt_q75": 408983.225,
+      "nodes_median": 2075.0,
+      "nodes_q25": 2030.0,
+      "nodes_q75": 2091.25,
+      "nodes_max": 2131.0
+    },
+    "3": {
+      "t_isoopt_median": 597346.9,
+      "t_isoopt_q25": 532734.55,
+      "t_isoopt_q75": 699439.55,
+      "nodes_median": 2613.0,
+      "nodes_q25": 2319.0,
+      "nodes_q75": 2754.5,
+      "nodes_max": 2813.0
+    },
+    "4": {
+      "t_isoopt_median": 1855703.25,
+      "t_isoopt_q25": 1440626.8,
+      "t_isoopt_q75": 1942780.075,
+      "nodes_median": 2845.5,
+      "nodes_q25": 2827.5,
+      "nodes_q75": 2849.0,
+      "nodes_max": 2849.0
+    },
+    "5": {
+      "t_isoopt_median": 5816081.0,
+      "t_isoopt_q25": 5202017.9,
+      "t_isoopt_q75": 6526587.1,
+      "nodes_median": 2845.0,
+      "nodes_q25": 2811.0,
+      "nodes_q75": 2848.0,
+      "nodes_max": 2849.0
+    },
+    "6": {
+      "t_isoopt_median": 41302636.5,
+      "t_isoopt_q25": 39223304.6,
+      "t_isoopt_q75": 43611685.2,
+      "nodes_median": 2849.0,
+      "nodes_q25": 2849.0,
+      "nodes_q75": 2849.0,
+      "nodes_max": 2849.0
+    }
+  },
+  "mobb_so3_py": {
+    "2": {
+      "t_mobbso3_median": 195805.7,
+      "t_mobbso3_q25": 186553.82499999998,
+      "t_mobbso3_q75": 201920.775,
+      "nodes_median": 1125.0,
+      "nodes_q25": 1078.75,
+      "nodes_q75": 1153.0,
+      "nodes_max": 1208.0
+    },
+    "3": {
+      "t_mobbso3_median": 207650.0,
+      "t_mobbso3_q25": 179589.6,
+      "t_mobbso3_q75": 223799.1,
+      "nodes_median": 1083.0,
+      "nodes_q25": 977.5,
+      "nodes_q75": 1268.5,
+      "nodes_max": 1371.0
+    },
+    "4": {
+      "t_mobbso3_median": 576553.45,
+      "t_mobbso3_q25": 441102.52499999997,
+      "t_mobbso3_q75": 620785.5249999999,
+      "nodes_median": 1690.5,
+      "nodes_q25": 1306.75,
+      "nodes_q75": 1807.75,
+      "nodes_max": 2205.0
+    },
+    "5": {
+      "t_mobbso3_median": 2005072.3,
+      "t_mobbso3_q25": 1758470.5,
+      "t_mobbso3_q75": 2440806.8499999996,
+      "nodes_median": 1579.0,
+      "nodes_q25": 1375.5,
+      "nodes_q75": 1895.5,
+      "nodes_max": 2192.0
+    },
+    "6": {
+      "t_mobbso3_median": 18271417.6,
+      "t_mobbso3_q25": 15951427.9,
+      "t_mobbso3_q75": 18725530.0,
+      "nodes_median": 2138.0,
+      "nodes_q25": 1953.0,
+      "nodes_q75": 2410.0,
+      "nodes_max": 2502.0
+    }
   }
 }

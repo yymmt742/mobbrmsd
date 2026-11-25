@@ -980,6 +980,18 @@ class SO3BB:
                                          - 2.0 * gamma_lb[:, np.newaxis]
                                          * self._B_norms[np.newaxis, :])
                     M_lb    = np.maximum(M_iso, M_mobb)
+                    # Factorial perturbation: M_lb[m,j] += eps * nm^m * j / (nm^nm-1).
+                    # Guarantees unique perm costs for all nm! permutations, so K-best
+                    # ordering is identical between Python and Fortran regardless of
+                    # floating-point noise (~nm*2.2e-16*max_M_lb ≈ 1e-14 for nm<=8).
+                    # Min perm-cost gap = 3*1e-6/(nm^nm-1) >> floating-point noise.
+                    _nm = M_lb.shape[0]
+                    if _nm >= 2:
+                        _nm_f = float(_nm)
+                        _row_wt = np.array([_nm_f**m for m in range(_nm)])
+                        _col_wt = np.arange(_nm, dtype=float)
+                        _norm_f = _nm_f**_nm - 1.0
+                        M_lb = M_lb + 1e-6 * np.outer(_row_wt, _col_wt) / _norm_f
 
                     lb_costs, lb_cols = SO3BB._kbest_lap(M_lb, K_lb)
 

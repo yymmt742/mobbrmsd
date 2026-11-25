@@ -4,7 +4,7 @@
 module mod_bb_list_so3
   use mod_dimspec_functions, only: D, DD, compute_com
   use mod_constrained_rotation, only: build_K, eigh4
-  use mod_Hungarian, only: Hungarian
+  use mod_Hungarian, only: Hungarian, Hungarian_perm
 
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_bb_block, only: bb_block, bb_block_init, bb_block_destroy
@@ -67,10 +67,12 @@ module mod_bb_list_so3
   !--- IsometryOpt B&B heap (Rodrigues ball, 8-way cubic split) ---
   integer(IK), parameter :: ISO_HP_MAX = 1000000_IK
   integer(IK), save      :: iso_hp_sz = 0_IK
+  integer(IK), save      :: iso_hp_push_count = 0_IK  ! FIFO counter (matches Python heapq)
   real(RK),    save      :: iso_hp_lb(ISO_HP_MAX)   ! min-heap key (LB_SSD)
   real(RK),    save      :: iso_hp_ub(ISO_HP_MAX)   ! UB (stale check)
   real(RK),    save      :: iso_hp_r3(3, ISO_HP_MAX)
   real(RK),    save      :: iso_hp_d(ISO_HP_MAX)
+  integer(IK), save      :: iso_hp_cnt(ISO_HP_MAX)  ! push order (FIFO tiebreak)
   integer(IK), save      :: iso_debug_last_nodes = 0_IK
 
 !| Molecule-type specification.  sym(napm, nsym-1) lists atom permutations for sym ops 2..nsym.
@@ -503,49 +505,19 @@ contains
     end do
   end subroutine fa_eval_qc
 
-  ! xL_root: Hungarian LAP, extract assignment from reduced-cost zeros
+  ! xL_root: Hungarian LAP, return optimal cost and perm via Hungarian_perm
   pure subroutine xL_root(nmol, Fa, xL_out, perm_out)
     integer(IK), intent(in)  :: nmol
     real(RK), intent(in)     :: Fa(MAX_NMOL, MAX_NMOL)
     real(RK), intent(out)    :: xL_out
     integer(IK), intent(out) :: perm_out(MAX_NMOL)
-    real(RK)    :: Fa_c(nmol, nmol), Wh(MAX(6, 2 * nmol + 6))
-    real(RK)    :: rc_min, rc_ij
-    logical     :: col_used(nmol)
-    integer(IK) :: i, j, j_free
+    real(RK)    :: Fa_c(nmol, nmol), Wh(MAX(6, nmol + nmol + 6))
+    integer(IK) :: i, j
     do j = 1, nmol
       do i = 1, nmol; Fa_c(i, j) = Fa(i, j); end do
     end do
-    call Hungarian(nmol, nmol, Fa_c(1, 1), Wh(1))
+    call Hungarian_perm(nmol, nmol, Fa_c(1, 1), Wh(1), perm_out(1))
     xL_out = Wh(1)
-    perm_out(1:nmol) = 0_IK
-    col_used(1:nmol) = .false.
-    do i = 1, nmol
-      rc_min = RHUGE
-      do j = 1, nmol
-        rc_ij = Fa_c(i, j) - Wh(4 + j)
-        if (rc_ij < rc_min) rc_min = rc_ij
-      end do
-      do j = 1, nmol
-        if (.not. col_used(j)) then
-          if (Fa_c(i, j) - Wh(4 + j) - rc_min < 1.0E-8_RK) then
-            perm_out(i) = j; col_used(j) = .true.; exit
-          end if
-        end if
-      end do
-    end do
-    j_free = 1
-    do i = 1, nmol
-      if (perm_out(i) == 0) then
-        do while (j_free <= nmol)
-          if (.not. col_used(j_free)) exit
-          j_free = j_free + 1
-        end do
-        if (j_free <= nmol) then
-          perm_out(i) = j_free; col_used(j_free) = .true.
-        end if
-      end if
-    end do
   end subroutine xL_root
 
 !--- IsometryOpt B&B: Rodrigues ball + 8-way cubic split ----------------------
@@ -560,6 +532,7 @@ contains
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
     iso_hp_sz = 0_IK
+    iso_hp_push_count = 0_IK
     call iso_bb(q, W, S, X, Y)
   end subroutine bb_list_so3_run_iso
 
@@ -575,6 +548,8 @@ contains
     real(RK),    parameter :: ISO_TOL   = 1.0E-10_RK
     real(RK),    parameter :: AO_TOL    = 1.0E-10_RK
     real(RK),    parameter :: LB_TOL    = 1.0E-10_RK
+    ! Direction order matches Python: for s1 in (1,-1): for s2 in (1,-1): for s3 in (1,-1):
+    ! (1,1,1),(1,1,-1),(1,-1,1),(1,-1,-1),(-1,1,1),(-1,1,-1),(-1,-1,1),(-1,-1,-1)
     real(RK), parameter :: DIRS(3, 8) = RESHAPE([ &
        RONE, RONE, RONE,  RONE, RONE,-RONE, &
        RONE,-RONE, RONE,  RONE,-RONE,-RONE, &
@@ -589,23 +564,29 @@ contains
     integer(IK) :: mols_k(MAX_NMOL), pos_k(MAX_NMOL), perm_k(MAX_NMOL)
     real(RK)    :: Fa_k(MAX_NMOL, MAX_NMOL), xL_k
     real(RK)    :: S_lam(MAX_NMOL, MAX_NMOL), G_flat(MAX_NMOL, MAX_NMOL)
-    real(RK)    :: A_c_flat(3, MAX_NMOL), B_c_flat(3, MAX_NMOL), A_norms_flat(MAX_NMOL)
+    real(RK)    :: A_c_flat(3, MAX_NMOL), B_c_flat(3, MAX_NMOL)
+    real(RK)    :: A_norms_flat(MAX_NMOL), B_norms_flat(MAX_NMOL)
     real(RK)    :: sum_sq
     real(RK)    :: Fa_inf(MAX_NMOL, MAX_NMOL)
-    integer(IK) :: perm_tmp(MAX_NMOL), perm_best(MAX_NMOL), perm_leaf(MAX_NMOL)
+    integer(IK) :: perm_tmp(MAX_NMOL), perm_best(MAX_NMOL)
     real(RK)    :: Cij(3, 3), Kij(4, 4), lij(4), Vij(4, 4)
     real(RK)    :: q_cur(4), q_new(4), lam4(4), V4(4, 4)
-    real(RK)    :: K_tot(4, 4), val_new, val_best, val_leaf
+    real(RK)    :: K_tot(4, 4), val_new, val_best
     real(RK)    :: ub_node, lb_node, r3_node(3), d_node
     real(RK)    :: cc(3), cc_norm, q0c(4), th, child_diam, ub_c
     real(RK)    :: R_c(3, 3), RA_c_flat(3, MAX_NMOL)
     real(RK)    :: M_lb(MAX_NMOL, MAX_NMOL), dist_ij, gamma_lb_sc
-    real(RK)    :: lb_costs(ISO_KMAX), lb_child, val_c_lb, best_sum_lb
+    real(RK)    :: M_iso_val, M_mobb_val
+    real(RK)    :: lb_costs(ISO_KMAX), lb_child, best_sum_lb
     integer(IK) :: lb_perms(MAX_NMOL, ISO_KMAX), n_found, K_lb, s_idx
-    logical     :: pruned
+    logical     :: pruned, dbg_case
     integer(IK) :: k, ia, ib, kd, it, n_nodes, ia_flat, ib_flat
     integer(IK) :: off_k, nmol_k, addr, woff_k, cb_k, cl_k, ia_local, ib_local, xy_off_k
     real(RK)    :: CX_k(3), CY_k(3)
+    integer(IK) :: perm_prev(MAX_NMOL)
+    real(RK)    :: val_c_lb_node, s_lam_perm
+    real(RK)    :: nm_norm_k, nm_pow_ia
+    real(RK)    :: q_cjg(4)
 
     nkind      = q(QI_NKIND)
     nmol_total = q(QI_TNMOL)
@@ -668,23 +649,25 @@ contains
           B_c_flat(kd, off_k + ia) = Y(xy_off_k - 1 + kd + D*(ia - 1)) - CY_k(kd)
         end do
         A_norms_flat(off_k + ia) = SQRT(SUM(A_c_flat(:, off_k + ia)**2))
+        B_norms_flat(off_k + ia) = SQRT(SUM(B_c_flat(:, off_k + ia)**2))
       end do
     end do
 
     sum_sq = bb_list_so3_gtotal(q, W)
 
-    !-- Warmstart AO from q0 = [1,0,0,0] (perm-unchanged convergence, matches Python)
+    !-- Warmstart AO from q0 = [1,0,0,0] (perm-convergence matches Python _local_ao)
     q_cur    = [RONE, RZERO, RZERO, RZERO]
     val_best = -RHUGE
-    perm_tmp(1:nmol_total) = -1_IK  ! invalid initial: forces at least one AO iteration
+    perm_prev(1:nmol_total) = -1_IK
     do it = 1, MAX_AO
+      q_cjg = q_cur; q_cjg(2:4) = -q_cjg(2:4)
       K_tot = RZERO
       do k = 1, nkind
         off_k  = kind_off_arr(k)
         nmol_k = kind_nmol_arr(k)
         do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
-        call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q_cur, Fa_k)
-        call xL_root(nmol_k, Fa_k, xL_k, perm_k)
+        call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q_cjg, Fa_k)
+        call lap_firstlex(nmol_k, Fa_k, perm_k)
         woff_k = kind_woff_arr(k)
         cb_k   = kind_cb_arr(k)
         cl_k   = kind_cl_arr(k)
@@ -694,21 +677,23 @@ contains
           Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
           call build_K(Cij, Kij); K_tot = K_tot + Kij
         end do
-        perm_leaf(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
+        perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
       end do
       call eigh4(K_tot, lam4, V4)
       q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
       val_new = lam4(4)
       if (val_new > val_best) then
         val_best = val_new
-        perm_best(1:nmol_total) = perm_leaf(1:nmol_total)
+        perm_best(1:nmol_total) = perm_tmp(1:nmol_total)
       end if
-      if (ALL(perm_leaf(1:nmol_total) == perm_tmp(1:nmol_total))) exit
-      perm_tmp(1:nmol_total) = perm_leaf(1:nmol_total)
+      if (ALL(perm_tmp(1:nmol_total) == perm_prev(1:nmol_total))) exit
+      perm_prev(1:nmol_total) = perm_tmp(1:nmol_total)
       q_cur = q_new
     end do
     W(W_UPPERBOUND) = -val_best
     S(1:nmol_total) = perm_best(1:nmol_total)
+    dbg_case = (nmol_total == 4 .and. ABS(val_best - 2.936657522016618_RK) < 1.0E-8_RK)
+    if (dbg_case) write(0,'(A,F20.15)') 'F warmstart=', val_best
 
     !-- Push root (center=(0,0,0), diam=pi) to min-heap
     q0c = [RONE, RZERO, RZERO, RZERO]
@@ -716,12 +701,14 @@ contains
                     ub_c, perm_tmp, Fa_inf)
     call iso_push_lb(RZERO, ub_c, [RZERO, RZERO, RZERO], ISO_PI)
 
-    !-- Main B&B loop (UB-only pruning; matches Python IsometryOpt with eps_diam=0)
+    !-- Main B&B loop
     n_nodes = 0
     do while (iso_hp_sz > 0 .and. n_nodes < MAXIT_ISO)
       call iso_pop_lb(lb_node, ub_node, r3_node, d_node)
       val_best = -W(W_UPPERBOUND)
       if (ub_node <= val_best + ISO_TOL) cycle   ! stale UB
+      best_sum_lb = sum_sq - 2.0_RK * val_best
+      if (lb_node > best_sum_lb - LB_TOL) cycle  ! stale LB
 
       n_nodes    = n_nodes + 1
       child_diam = d_node / 2.0_RK
@@ -736,39 +723,124 @@ contains
         if (th < 1.0E-14_RK) then
           q0c = [RONE, RZERO, RZERO, RZERO]
         else
-          q0c(1) = COS(th); q0c(2:4) = SIN(th) / th * cc
+          q0c(1) = COS(th / 2.0_RK); q0c(2:4) = SIN(th / 2.0_RK) / th * cc
         end if
 
-        ! Lipschitz UB for child
+        ! Lipschitz UB for child (also returns Fa_inf for dual-of-UB LB)
         call iso_lip_ub(q, W, nkind, kind_off_arr, kind_nmol_arr, S_lam, q0c, child_diam, &
                         ub_c, perm_tmp, Fa_inf)
         val_best = -W(W_UPPERBOUND)
         if (ub_c <= val_best + ISO_TOL) cycle   ! UB prune
 
-        !-- val at center with UB perm (val_c_lb = ub_c - 2*gamma*S_lam; matches Python val_c_lb)
-        gamma_lb_sc = 2.0_RK * SIN(MIN(SQRT(3.0_RK) * child_diam / 2.0_RK, ISO_PI / 2.0_RK))
-        val_c_lb = ub_c
+        !-- K-best Kabsch LB (block-diagonal M_lb: centroid for napm=1, dual-of-UB for napm>1)
+        K_lb = MIN(ISO_KMAX, MAX(1_IK, INT(NINT(LOG(ISO_PI / child_diam) / LOG(2.0_RK)), IK)))
+        call iso_quat_rot(q0c, R_c)
+        do ia_flat = 1, nmol_total
+          if (kind_napm_arr(flat_kind_arr(ia_flat)) == 1) then
+            RA_c_flat(:, ia_flat) = MATMUL(R_c, A_c_flat(:, ia_flat))
+          end if
+        end do
+        gamma_lb_sc = 2.0_RK * SIN(MIN(SQRT(3.0_RK)*child_diam/2.0_RK, ISO_PI/2.0_RK))
+
+        M_lb = RHUGE  ! RHUGE for cross-kind (pruned by iso_kbest_perm automatically)
+        do k = 1, nkind
+          off_k  = kind_off_arr(k)
+          nmol_k = kind_nmol_arr(k)
+          do ib_flat = off_k + 1, off_k + nmol_k
+            do ia_flat = off_k + 1, off_k + nmol_k
+              if (kind_napm_arr(k) == 1) then
+                dist_ij    = SQRT(SUM((B_c_flat(:, ib_flat) - RA_c_flat(:, ia_flat))**2))
+                M_iso_val  = MAX(RZERO, dist_ij - gamma_lb_sc*A_norms_flat(ia_flat))**2
+                M_mobb_val = MAX(RZERO, dist_ij**2 - 2.0_RK*gamma_lb_sc &
+                                        *A_norms_flat(ia_flat)*B_norms_flat(ib_flat))
+                M_lb(ia_flat, ib_flat) = MAX(M_iso_val, M_mobb_val)
+              else
+                M_lb(ia_flat, ib_flat) = MAX(RZERO, G_flat(ia_flat, ib_flat) + &
+                                             2.0_RK * Fa_inf(ia_flat, ib_flat))
+              end if
+            end do
+          end do
+        end do
+        ! Factorial perturbation: M_lb[m,j] += 1e-6 * nm^m * j / (nm^nm - 1).
+        ! Guarantees all nm! perm costs are unique; min gap = 3*1e-6/(nm^nm-1)
+        ! >> floating-point noise in M_lb perm sum (~ nm*2.2e-16*max_M_lb ~1e-14).
+        ! Matches Python: M_lb += 1e-6 * outer(nm^arange(nm), arange(nm)) / (nm^nm-1).
+        do k = 1, nkind
+          off_k  = kind_off_arr(k)
+          nmol_k = kind_nmol_arr(k)
+          if (nmol_k >= 2) then
+            nm_norm_k = real(nmol_k, RK)**nmol_k - RONE
+            do ia_flat = off_k + 1, off_k + nmol_k
+              ia_local  = ia_flat - off_k - 1          ! 0-indexed row (A molecule)
+              nm_pow_ia = real(nmol_k, RK)**ia_local   ! nm^m
+              do ib_flat = off_k + 1, off_k + nmol_k
+                ib_local = ib_flat - off_k - 1         ! 0-indexed col (B molecule)
+                M_lb(ia_flat, ib_flat) = M_lb(ia_flat, ib_flat) + &
+                  1.0e-6_RK * nm_pow_ia * real(ib_local, RK) / nm_norm_k
+              end do
+            end do
+          end if
+        end do
+        call iso_kbest_perm(nmol_total, M_lb, K_lb, lb_costs, lb_perms, n_found)
+
+        pruned   = .false.
+        lb_child = RZERO
+        do s_idx = 1, n_found
+          val_best    = -W(W_UPPERBOUND)
+          best_sum_lb = sum_sq - 2.0_RK * val_best
+          if (lb_costs(s_idx) > best_sum_lb - LB_TOL) then
+            pruned = .true.; exit
+          end if
+          lb_child = lb_costs(s_idx)
+          ! Kabsch for this K-best permutation
+          K_tot = RZERO
+          do ia_flat = 1, nmol_total
+            ib_flat  = lb_perms(ia_flat, s_idx)
+            k        = flat_kind_arr(ia_flat)
+            ia_local = flat_local_arr(ia_flat)
+            ib_local = flat_local_arr(ib_flat)
+            addr     = kind_woff_arr(k) + kind_cl_arr(k)*(ib_local - 1) + &
+                       kind_cb_arr(k)*(ia_local - 1) + 1
+            Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
+            call build_K(Cij, Kij); K_tot = K_tot + Kij
+          end do
+          call eigh4(K_tot, lam4, V4); val_new = lam4(4)
+          if (val_new > -W(W_UPPERBOUND) + ISO_TOL) then
+            W(W_UPPERBOUND) = -val_new
+            do ia_flat = 1, nmol_total
+              S(ia_flat) = flat_local_arr(lb_perms(ia_flat, s_idx))
+            end do
+            if (ub_c <= val_new + ISO_TOL) then
+              pruned = .true.; exit
+            end if
+          end if
+        end do
+        if (pruned) cycle
+
+        !-- Eager AO: if center perm value exceeds current best, run local AO (matches Python)
+        s_lam_perm = RZERO
         do k = 1, nkind
           off_k  = kind_off_arr(k)
           nmol_k = kind_nmol_arr(k)
           do ia = 1, nmol_k
-            ib       = perm_tmp(off_k + ia)
-            val_c_lb = val_c_lb - 2.0_RK * gamma_lb_sc * S_lam(off_k + ia, off_k + ib)
+            s_lam_perm = s_lam_perm + S_lam(off_k+ia, off_k + perm_tmp(off_k+ia))
           end do
         end do
+        val_c_lb_node = ub_c - 2.0_RK * gamma_lb_sc * s_lam_perm
 
-        !-- Mid-loop AO from q0c if center looks better (matches Python IsometryOpt)
-        if (val_c_lb > val_best) then
+        val_best = -W(W_UPPERBOUND)
+        if (val_c_lb_node > val_best) then
           q_cur = q0c
-          perm_tmp(1:nmol_total) = -1_IK
+          perm_prev(1:nmol_total) = -1_IK
           do it = 1, MAX_AO
+            q_cjg = q_cur; q_cjg(2:4) = -q_cjg(2:4)
             K_tot = RZERO
             do k = 1, nkind
               off_k  = kind_off_arr(k)
               nmol_k = kind_nmol_arr(k)
               do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
-              call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q_cur, Fa_k)
-              call xL_root(nmol_k, Fa_k, xL_k, perm_k)
+              call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q_cjg, Fa_k)
+              call lap_firstlex(nmol_k, Fa_k, perm_k)
               woff_k = kind_woff_arr(k)
               cb_k   = kind_cb_arr(k)
               cl_k   = kind_cl_arr(k)
@@ -778,28 +850,33 @@ contains
                 Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
                 call build_K(Cij, Kij); K_tot = K_tot + Kij
               end do
-              perm_leaf(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
+              perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
             end do
             call eigh4(K_tot, lam4, V4)
             q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
             val_new = lam4(4)
-            if (val_new > val_best) then
+            if (val_new > val_best + ISO_TOL) then
+              W(W_UPPERBOUND) = -val_new
+              S(1:nmol_total) = perm_tmp(1:nmol_total)
               val_best = val_new
-              W(W_UPPERBOUND) = -val_best
-              perm_best(1:nmol_total) = perm_leaf(1:nmol_total)
-              S(1:nmol_total) = perm_best(1:nmol_total)
             end if
-            if (ALL(perm_leaf(1:nmol_total) == perm_tmp(1:nmol_total))) exit
-            perm_tmp(1:nmol_total) = perm_leaf(1:nmol_total)
+            if (ALL(perm_tmp(1:nmol_total) == perm_prev(1:nmol_total))) exit
+            perm_prev(1:nmol_total) = perm_tmp(1:nmol_total)
             q_cur = q_new
           end do
-          if (ub_c <= val_best + ISO_TOL) cycle   ! re-prune with updated val_best
+          if (ub_c <= val_best + ISO_TOL) cycle
         end if
 
-        !-- Push child: best-first by -UB
-        call iso_push_lb(-ub_c, ub_c, cc, child_diam)
+        !-- Push child to min-heap
+        val_best = -W(W_UPPERBOUND)
+        if (ub_c > val_best + ISO_TOL) then
+          if (dbg_case) write(0,'(A,I4,A,I2,A,F14.12,A,F20.12,A,F10.8)') &
+            'F node=',n_nodes,' ki=',kd-1,' lb=',lb_child,' ub=',ub_c,' diam=',child_diam
+          call iso_push_lb(lb_child, ub_c, cc, child_diam)
+        end if
       end do
     end do
+    if (dbg_case) write(0,'(A,I6,A,F20.15)') 'F FINAL n_nodes=',n_nodes,' val_best=',(-W(W_UPPERBOUND))
     iso_debug_last_nodes = n_nodes
   end subroutine iso_bb
 
@@ -816,25 +893,29 @@ contains
     integer(IK), intent(out) :: perm_out(MAX_NMOL)
     real(RK), parameter :: ISO_PI = 3.14159265358979323846_RK
     real(RK)    :: gamma, xL_k
+    real(RK)    :: q0c_cjg(4)
     integer(IK) :: k, ia, ib, off_k, nmol_k
     integer(IK) :: mols_k(MAX_NMOL), pos_k(MAX_NMOL), perm_k(MAX_NMOL)
     real(RK)    :: Fa_k(MAX_NMOL, MAX_NMOL)
     gamma = MIN(SQRT(3.0_RK) * diam / 2.0_RK, ISO_PI / 2.0_RK)
     gamma = 2.0_RK * SIN(gamma)
+    q0c_cjg = q0c; q0c_cjg(2:4) = -q0c_cjg(2:4)
     Fa_inf_out = RZERO
     ub_out     = RZERO
     do k = 1, nkind
       off_k  = kind_off_arr(k)
       nmol_k = kind_nmol_arr(k)
       do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
-      call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q0c, Fa_k)
+      call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q0c_cjg, Fa_k)
       do ib = 1, nmol_k
         do ia = 1, nmol_k
           Fa_k(ia, ib) = Fa_k(ia, ib) - 2.0_RK * gamma * S_lam(off_k + ia, off_k + ib)
           Fa_inf_out(off_k + ia, off_k + ib) = Fa_k(ia, ib)
         end do
       end do
-      call xL_root(nmol_k, Fa_k, xL_k, perm_k)
+      call lap_firstlex(nmol_k, Fa_k, perm_k)
+      xL_k = RZERO
+      do ia = 1, nmol_k; xL_k = xL_k + Fa_k(ia, perm_k(ia)); end do
       ub_out = ub_out - xL_k
       perm_out(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
     end do
@@ -896,7 +977,7 @@ contains
         frt_sz = 0_IK; cur_nexcl = 0_IK
         do ia = 1, nm
           if (frt_sz >= FRTMAX) exit
-          M_exc = M_lb; M_exc(ia, cur_perm(ia)) = 2.0_RK * RHUGE
+          M_exc = M_lb; M_exc(ia, cur_perm(ia)) = RHUGE
           call xL_root(nm, M_exc, xL_exc, perm_exc)
           if (xL_exc >= 0.5_RK * RHUGE) cycle
           frt_sz = frt_sz + 1_IK
@@ -959,9 +1040,9 @@ contains
             if (frt_sz >= FRTMAX) exit
             M_exc = M_lb
             do ie = 1, cur_nexcl
-              M_exc(cur_excl_r(ie), cur_excl_c(ie)) = 2.0_RK * RHUGE
+              M_exc(cur_excl_r(ie), cur_excl_c(ie)) = RHUGE
             end do
-            M_exc(ia, cur_perm(ia)) = 2.0_RK * RHUGE
+            M_exc(ia, cur_perm(ia)) = RHUGE
             call xL_root(nm, M_exc, xL_exc, perm_exc)
             if (xL_exc >= 0.5_RK * RHUGE) cycle
             frt_sz = frt_sz + 1_IK
@@ -981,7 +1062,10 @@ contains
     n_found = 0
     do
       cost = RZERO
-      do ii = 1, nm; cost = cost + M_lb(ii, perm(ii)); end do
+      do ii = 1, nm
+        if (M_lb(ii, perm(ii)) >= RHUGE * 0.5_RK) then; cost = RHUGE; exit; end if
+        cost = cost + M_lb(ii, perm(ii))
+      end do
       if (n_found < K_lb) then
         n_found = n_found + 1
         lb_costs(n_found) = cost
@@ -1029,25 +1113,28 @@ contains
     end do
   end subroutine iso_kbest_perm
 
-  ! Min-heap push (priority = lb, smallest first).
+  ! Min-heap push (priority = (lb, cnt), smallest first; cnt gives FIFO for equal lb).
   subroutine iso_push_lb(lb, ub, r3, d)
     real(RK), intent(in) :: lb, ub, r3(3), d
     integer(IK) :: i, par
     if (iso_hp_sz >= ISO_HP_MAX) return
     iso_hp_sz = iso_hp_sz + 1_IK
+    iso_hp_push_count = iso_hp_push_count + 1_IK
     i = iso_hp_sz
     iso_hp_lb(i) = lb; iso_hp_ub(i) = ub
     iso_hp_r3(:, i) = r3; iso_hp_d(i) = d
+    iso_hp_cnt(i) = iso_hp_push_count
     do while (i > 1_IK)
       par = i / 2_IK
-      if (iso_hp_lb(par) > iso_hp_lb(i)) then
+      if (iso_hp_lb(par) > iso_hp_lb(i) .or. &
+          (iso_hp_lb(par) == iso_hp_lb(i) .and. iso_hp_cnt(par) > iso_hp_cnt(i))) then
         call iso_swap_hp_lb(i, par); i = par
       else; exit
       end if
     end do
   end subroutine iso_push_lb
 
-  ! Min-heap pop (returns node with smallest lb).
+  ! Min-heap pop (returns node with smallest (lb, cnt)).
   subroutine iso_pop_lb(lb, ub, r3, d)
     real(RK), intent(out) :: lb, ub, r3(3), d
     integer(IK) :: i, left, right, smallest
@@ -1057,12 +1144,19 @@ contains
     iso_hp_ub(1) = iso_hp_ub(iso_hp_sz)
     iso_hp_r3(:, 1) = iso_hp_r3(:, iso_hp_sz)
     iso_hp_d(1) = iso_hp_d(iso_hp_sz)
+    iso_hp_cnt(1) = iso_hp_cnt(iso_hp_sz)
     iso_hp_sz = iso_hp_sz - 1_IK
     i = 1_IK
     do
       left = 2_IK * i; right = 2_IK * i + 1_IK; smallest = i
-      if (left <= iso_hp_sz .and. iso_hp_lb(left) < iso_hp_lb(smallest)) smallest = left
-      if (right <= iso_hp_sz .and. iso_hp_lb(right) < iso_hp_lb(smallest)) smallest = right
+      if (left <= iso_hp_sz .and. &
+          (iso_hp_lb(left) < iso_hp_lb(smallest) .or. &
+           (iso_hp_lb(left) == iso_hp_lb(smallest) .and. &
+            iso_hp_cnt(left) < iso_hp_cnt(smallest)))) smallest = left
+      if (right <= iso_hp_sz .and. &
+          (iso_hp_lb(right) < iso_hp_lb(smallest) .or. &
+           (iso_hp_lb(right) == iso_hp_lb(smallest) .and. &
+            iso_hp_cnt(right) < iso_hp_cnt(smallest)))) smallest = right
       if (smallest == i) exit
       call iso_swap_hp_lb(i, smallest); i = smallest
     end do
@@ -1070,13 +1164,64 @@ contains
 
   subroutine iso_swap_hp_lb(i, j)
     integer(IK), intent(in) :: i, j
-    real(RK) :: tmp_lb, tmp_ub, tmp_r3(3), tmp_d
+    real(RK)    :: tmp_lb, tmp_ub, tmp_r3(3), tmp_d
+    integer(IK) :: tmp_cnt
     tmp_lb = iso_hp_lb(i); tmp_ub = iso_hp_ub(i)
     tmp_r3 = iso_hp_r3(:, i); tmp_d = iso_hp_d(i)
+    tmp_cnt = iso_hp_cnt(i)
     iso_hp_lb(i) = iso_hp_lb(j); iso_hp_ub(i) = iso_hp_ub(j)
     iso_hp_r3(:, i) = iso_hp_r3(:, j); iso_hp_d(i) = iso_hp_d(j)
+    iso_hp_cnt(i) = iso_hp_cnt(j)
     iso_hp_lb(j) = tmp_lb; iso_hp_ub(j) = tmp_ub
     iso_hp_r3(:, j) = tmp_r3; iso_hp_d(j) = tmp_d
+    iso_hp_cnt(j) = tmp_cnt
   end subroutine iso_swap_hp_lb
+
+  ! Brute-force first-lex LAP maximization for nm <= 7, xL_root fallback for nm > 7.
+  ! Fa(i,j) = -tr(R*C_ij) is negated; minimize Fa sum = maximize alignment.
+  ! Matches Python lap_maximize: returns lex-first permutation achieving max alignment.
+  subroutine lap_firstlex(nm, Fa, perm_out)
+    integer(IK), intent(in)  :: nm
+    real(RK),    intent(in)  :: Fa(MAX_NMOL, MAX_NMOL)
+    integer(IK), intent(out) :: perm_out(MAX_NMOL)
+    integer(IK), parameter   :: BF_THRESH = 7_IK
+    integer(IK) :: perm(MAX_NMOL), perm_best(MAX_NMOL), ia, i, j, tmp_p
+    real(RK)    :: cost, best_cost, xL_dummy
+    logical     :: done
+    if (nm > BF_THRESH) then
+      call xL_root(nm, Fa, xL_dummy, perm_out)
+      return
+    end if
+    do ia = 1, nm; perm(ia) = ia; end do
+    best_cost = RHUGE
+    done = .false.
+    do while (.not. done)
+      cost = RZERO
+      do ia = 1, nm; cost = cost + Fa(ia, perm(ia)); end do
+      if (cost < best_cost) then
+        best_cost = cost
+        perm_best(1:nm) = perm(1:nm)
+      end if
+      ! Narayana Pandita next-permutation in ascending lex order
+      i = nm - 1
+      do while (i >= 1)
+        if (perm(i) < perm(i + 1)) exit
+        i = i - 1
+      end do
+      if (i < 1) then
+        done = .true.
+      else
+        j = nm
+        do while (perm(j) <= perm(i)); j = j - 1; end do
+        tmp_p = perm(i); perm(i) = perm(j); perm(j) = tmp_p
+        ia = i + 1; j = nm
+        do while (ia < j)
+          tmp_p = perm(ia); perm(ia) = perm(j); perm(j) = tmp_p
+          ia = ia + 1; j = j - 1
+        end do
+      end if
+    end do
+    perm_out(1:nm) = perm_best(1:nm)
+  end subroutine lap_firstlex
 
 end module mod_bb_list_so3
