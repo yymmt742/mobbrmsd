@@ -34,6 +34,7 @@ module mod_bb_list_so3
   public :: bb_list_so3_setup
   public :: bb_list_so3_run_iso
   public :: iso_debug_last_nodes
+  public :: iso_best_rot
   public :: bb_list_so3_upperbound
   public :: bb_list_so3_n_kinds
   public :: bb_list_so3_total_nmol
@@ -66,6 +67,7 @@ module mod_bb_list_so3
   real(RK),    save      :: iso_hp_d(ISO_HP_MAX)
   integer(IK), save      :: iso_hp_cnt(ISO_HP_MAX)  ! push order (FIFO tiebreak)
   integer(IK), save      :: iso_debug_last_nodes = 0_IK
+  real(RK),    save      :: iso_best_rot(3, 3)         !! Best rotation matrix from last iso_bb call.
 
 !| Molecule-type specification.  sym(napm, nsym-1) lists atom permutations for sym ops 2..nsym.
   type bb_list_so3_mol_spec
@@ -636,8 +638,9 @@ contains
     sum_sq = bb_list_so3_gtotal(q, W)
 
     !-- Warmstart AO from q0 = [1,0,0,0] (perm-convergence matches Python _local_ao)
-    q_cur    = [RONE, RZERO, RZERO, RZERO]
-    val_best = -RHUGE
+    q_cur      = [RONE, RZERO, RZERO, RZERO]
+    val_best   = -RHUGE
+    iso_best_rot = reshape([RONE, RZERO, RZERO, RZERO, RONE, RZERO, RZERO, RZERO, RONE], [3, 3])
     perm_prev(1:nmol_total) = -1_IK
     do it = 1, MAX_AO
       q_cjg = q_cur; q_cjg(2:4) = -q_cjg(2:4)
@@ -665,6 +668,7 @@ contains
       if (val_new > val_best) then
         val_best = val_new
         perm_best(1:nmol_total) = perm_tmp(1:nmol_total)
+        call iso_quat_rot(q_new, iso_best_rot)
       end if
       if (ALL(perm_tmp(1:nmol_total) == perm_prev(1:nmol_total))) exit
       perm_prev(1:nmol_total) = perm_tmp(1:nmol_total)
@@ -836,6 +840,7 @@ contains
               W(W_UPPERBOUND) = -val_new
               S(1:nmol_total) = perm_tmp(1:nmol_total)
               val_best = val_new
+              call iso_quat_rot(q_new, iso_best_rot)
             end if
             if (ALL(perm_tmp(1:nmol_total) == perm_prev(1:nmol_total))) exit
             perm_prev(1:nmol_total) = perm_tmp(1:nmol_total)

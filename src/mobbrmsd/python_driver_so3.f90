@@ -20,6 +20,7 @@ module driver_so3
   public batch_run_tri
   public min_span_tree
   public so3_run_rmsd
+  public so3_run
   public so3_get_last_node_counts
 
 contains
@@ -490,6 +491,88 @@ contains
     call bb_list_so3_destroy(solver)
 
   end subroutine so3_run_rmsd
+
+!| Run SO3 iso_bb for one structural pair and return mobbrmsd_state-compatible arrays.
+!  Fills istate(n_int)/rstate(n_float)/rotation(n_rot) with the same index layout used by
+!  mobbrmsd_state: RECIPROCAL_OF_N, AUTOCORR, UPPERBOUND, LOWERBOUND, N_EVAL, LOG_RATIO,
+!  ROTMAT.  LB equals UB because iso_bb terminates at proof-of-optimality.
+!  rotation(1:9) is set only when get_rotation is .true. and n_rot >= 9.
+  subroutine so3_run(l, seq, X, Y, get_rotation, n_int, n_float, n_rot, istate, rstate, rotation)
+    integer(IK), intent(in)  :: l
+    integer(IK), intent(in)  :: seq(l)
+    real(RK),    intent(in)  :: X(*)
+    real(RK),    intent(in)  :: Y(*)
+    logical,     intent(in)  :: get_rotation
+    integer(IK), intent(in)  :: n_int, n_float, n_rot
+    integer(IK), intent(out) :: istate(n_int)
+    real(RK),    intent(out) :: rstate(n_float)
+    real(RK),    intent(out) :: rotation(n_rot)
+
+    type(bb_list_so3)                       :: solver
+    type(bb_list_so3_mol_spec), allocatable :: spec(:)
+    real(RK),    allocatable                :: W(:)
+    integer(IK), allocatable                :: S(:)
+    real(RK)    :: g_total, ub
+    integer(IK) :: n_total_atoms, n_kinds, k, i, n, m, s_, ns, RT
+
+    n_kinds = 0_IK; i = 1_IK
+    do while (i < l)
+      n  = max(seq(i),         1_IK)
+      s_ = max(seq(i + 2_IK),  1_IK)
+      ns = n * (s_ - 1_IK)
+      n_kinds = n_kinds + 1_IK
+      i = i + 3_IK + ns
+    end do
+
+    allocate(spec(n_kinds))
+    k = 0_IK; i = 1_IK
+    do while (i < l)
+      k  = k + 1_IK
+      n  = max(seq(i),         1_IK)
+      m  = max(seq(i + 1_IK),  1_IK)
+      s_ = max(seq(i + 2_IK),  1_IK)
+      ns = n * (s_ - 1_IK)
+      spec(k)%napm = n; spec(k)%nmol = m; spec(k)%nsym = s_
+      if (s_ > 1_IK .and. ns > 0_IK) then
+        allocate(spec(k)%sym(n, s_ - 1_IK))
+        spec(k)%sym = RESHAPE(seq(i + 3_IK : i + 2_IK + ns), [n, s_ - 1_IK])
+      end if
+      i = i + 3_IK + ns
+    end do
+
+    call bb_list_so3_init(solver, n_kinds, spec)
+    deallocate(spec)
+    allocate(W(bb_list_so3_memsize(solver%q)))
+    allocate(S(bb_list_so3_statsize(solver%q)))
+
+    call bb_list_so3_setup(solver%q, W, S, X, Y)
+    g_total       = bb_list_so3_gtotal(solver%q, W)
+    n_total_atoms = bb_list_so3_total_natm(solver%q)
+    call bb_list_so3_run_iso(solver%q, W, S, X, Y)
+    ub = bb_list_so3_upperbound(solver%q, W)
+
+    !-- Pack state arrays (mobbrmsd_state layout, 1-indexed)
+    istate = 0_IK   ! last element = IS_FINISHED_FLAG = 0
+    rstate = ZERO
+    if (n_total_atoms > 0_IK) &
+      rstate(mobbrmsd_state_RECIPROCAL_OF_N)   = ONE / real(n_total_atoms, RK)
+    rstate(mobbrmsd_state_INDEX_TO_AUTOCORR)   = g_total
+    rstate(mobbrmsd_state_INDEX_TO_UPPERBOUND) = ub
+    rstate(mobbrmsd_state_INDEX_TO_LOWERBOUND) = ub
+    rstate(mobbrmsd_state_INDEX_TO_N_EVAL)     = real(iso_debug_last_nodes, RK)
+    rstate(mobbrmsd_state_INDEX_TO_LOG_RATIO)  = ZERO
+    RT = mobbrmsd_state_INDEX_TO_ROTMAT
+    if (n_float >= RT + 8) rstate(RT : RT + 8) = reshape(iso_best_rot, [9])
+    if (get_rotation .and. n_rot >= 9) then
+      rotation(1:9) = reshape(iso_best_rot, [9])
+    else
+      rotation = ZERO
+    end if
+
+    deallocate(W, S)
+    call bb_list_so3_destroy(solver)
+
+  end subroutine so3_run
 
   !| Return node counts from the last bb_list_so3_run_iso call.
   !  n_iso: nodes visited by IsometryOpt B&B (iso_debug_last_nodes)

@@ -515,6 +515,13 @@ class mobbrmsd:
             If the calculation is terminated prematurely,
             the results retain the data needed to restart the calculation.
 
+            When ``use_so3=True`` (set at construction), runs the SO3 iso_bb
+            branch-and-bound to global optimality over SO(3) and returns a
+            :class:`mobbrmsd_result` whose ``rmsd()``, ``upperbound()``,
+            ``lowerbound()``, ``n_eval()``, and ``rotmat()`` are all populated.
+            The ``cutoff``/``ub_cutoff``/``difflim``/``maxeval`` termination
+            options have no effect in SO3 mode (iso_bb always runs to completion).
+
         Args:
             x (npt.NDArray): Reference coordinates $X\in\mathbb R^{d\times n}$, shape [n,d].
             y (npt.NDArray): Target coordinates $Y\in\mathbb R^{d\times n}$, shape [n,d].
@@ -545,6 +552,15 @@ class mobbrmsd:
             raise ValueError(
                 "run() requires single-frame inputs; use batch_run() for multiple frames."
             )
+        if self.use_so3 and self.d == 3:
+            driver_so3 = _select_driver_so3(self.d, dtype=dt)
+            iret, rret, rot = driver_so3.so3_run(
+                self.ms_seq, x_, y_, get_rotation,
+                self.n_int, self.n_float, self.n_rot,
+            )
+            ret = mobbrmsd_result(driver_so3, self.d, self.header, iret, rret, rot, use_so3=True)
+            del driver_so3
+            return ret
         driver = _select_driver(self.d, dtype=dt)
         w = numpy.empty(self.memsize, dtype=dt)
         ropts = numpy.array([cutoff, ub_cutoff, difflim], dtype=dt)
@@ -590,7 +606,11 @@ class mobbrmsd:
            When only structure $X$ is provided,
            it returns the RMSD symmetric matrix $D(X,X)$;
            when both $X$ and $Y$ are provided,
-           it returns the RMSD matrix $D(X,Y).
+           it returns the RMSD matrix $D(X,Y)$.
+
+           When ``use_so3=True`` (set at construction), each pair is solved
+           exactly with SO3 iso_bb.  The cutoff/ub_cutoff/difflim/maxeval
+           options have no effect in SO3 mode.
 
         Args:
             x (npt.NDArray): Reference coordinates $X\in\mathbb R^{d\times n}$, shape [n,d] or [m_X, n, d].
@@ -609,7 +629,7 @@ class mobbrmsd:
                 Any remaining keyword arguments are passed to tqdm.trange for progress-bar customisation.
 
         Returns:
-            ret (npt.NDArray): A mobbRMSD matrix, shape[$n_X$, $n_X$] if $Y$ is None, else shape[$n_X$, $n_Y$].
+            ret (npt.NDArray): A mobbRMSD matrix, shape[$n_X$, $n_X$] if $Y$ is None, else shape[$n_Y$, $n_X$].
         """
 
         cutoff = run_kwargs.pop("cutoff", float("inf"))
@@ -624,6 +644,24 @@ class mobbrmsd:
 
         if y is None:
             dt = x.dtype
+            if self.use_so3 and self.d == 3:
+                x_arr = numpy.asarray(x, dtype=dt)
+                if x_arr.ndim == 2:
+                    x_arr = x_arr[numpy.newaxis]
+                n_x = x_arr.shape[0]
+                driver_so3 = _select_driver_so3(self.d, dtype=dt)
+                ret = numpy.zeros([n_x, n_x], dtype=dt)
+                js = trange(n_x, **run_kwargs) if verbose else range(n_x)
+                for j in js:
+                    _, xj = self._coerce_coords(x_arr[j], dtype=dt)
+                    for i in range(j):
+                        _, xi = self._coerce_coords(x_arr[i], dtype=dt)
+                        val = float(driver_so3.so3_run_rmsd(self.ms_seq, xj, xi))
+                        ret[i, j] = val
+                        ret[j, i] = val
+                del driver_so3
+                self.n_eval = 0
+                return ret
             n_target, x_ = self._coerce_coords(x, dtype=dt)
             driver = _select_driver(self.d, dtype=dt)
             n_tri = (n_target * (n_target - 1)) // 2
@@ -679,6 +717,26 @@ class mobbrmsd:
             ret += ret.T
         else:
             dt = _select_dtype(x, y)
+            if self.use_so3 and self.d == 3:
+                x_arr = numpy.asarray(x, dtype=dt)
+                y_arr = numpy.asarray(y, dtype=dt)
+                if x_arr.ndim == 2:
+                    x_arr = x_arr[numpy.newaxis]
+                if y_arr.ndim == 2:
+                    y_arr = y_arr[numpy.newaxis]
+                n_x = x_arr.shape[0]
+                n_y = y_arr.shape[0]
+                driver_so3 = _select_driver_so3(self.d, dtype=dt)
+                ret = numpy.zeros([n_y, n_x], dtype=dt)
+                js = trange(n_x, **run_kwargs) if verbose else range(n_x)
+                for j in js:
+                    _, xj = self._coerce_coords(x_arr[j], dtype=dt)
+                    for i in range(n_y):
+                        _, yi = self._coerce_coords(y_arr[i], dtype=dt)
+                        ret[i, j] = float(driver_so3.so3_run_rmsd(self.ms_seq, xj, yi))
+                del driver_so3
+                self.n_eval = 0
+                return ret
             n_reference, x_ = self._coerce_coords(x, dtype=dt)
             n_target, y_ = self._coerce_coords(y, dtype=dt)
             driver = _select_driver(self.d, dtype=dt)
