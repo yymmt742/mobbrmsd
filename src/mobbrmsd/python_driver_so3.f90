@@ -425,11 +425,12 @@ contains
 
 !| Compute exact SO3 B&B RMSD from molecule spec seq(l) and coordinates X(*), Y(*).
 !  Returns rmsd = sqrt(max(0, (G_total + 2*W(1)) / n_total_atoms)).
-  subroutine so3_run_rmsd(l, seq, X, Y, rmsd)
+  subroutine so3_run_rmsd(l, seq, X, Y, greedy, rmsd)
     integer(IK), intent(in)  :: l
     integer(IK), intent(in)  :: seq(l)
     real(RK), intent(in)     :: X(*)
     real(RK), intent(in)     :: Y(*)
+    logical,     intent(in)  :: greedy
     real(RK), intent(out)    :: rmsd
 
     type(bb_list_so3) :: solver
@@ -478,7 +479,7 @@ contains
     g_total       = bb_list_so3_gtotal(solver%q, W)
     n_total_atoms = bb_list_so3_total_natm(solver%q)
 
-    call bb_list_so3_run_iso(solver%q, W, S, X, Y)
+    call bb_list_so3_run_iso(solver%q, W, S, X, Y, greedy=greedy)
 
     if (n_total_atoms > 0_IK) then
       rmsd = sqrt(max(ZERO, (g_total + 2.0_RK * bb_list_so3_upperbound(solver%q, W)) &
@@ -497,11 +498,12 @@ contains
 !  mobbrmsd_state: RECIPROCAL_OF_N, AUTOCORR, UPPERBOUND, LOWERBOUND, N_EVAL, LOG_RATIO,
 !  ROTMAT.  LB equals UB because iso_bb terminates at proof-of-optimality.
 !  rotation(1:9) is set only when get_rotation is .true. and n_rot >= 9.
-  subroutine so3_run(l, seq, X, Y, get_rotation, n_int, n_float, n_rot, istate, rstate, rotation)
+  subroutine so3_run(l, seq, X, Y, greedy, get_rotation, n_int, n_float, n_rot, istate, rstate, rotation)
     integer(IK), intent(in)  :: l
     integer(IK), intent(in)  :: seq(l)
     real(RK),    intent(in)  :: X(*)
     real(RK),    intent(in)  :: Y(*)
+    logical,     intent(in)  :: greedy
     logical,     intent(in)  :: get_rotation
     integer(IK), intent(in)  :: n_int, n_float, n_rot
     integer(IK), intent(out) :: istate(n_int)
@@ -548,7 +550,7 @@ contains
     call bb_list_so3_setup(solver%q, W, S, X, Y)
     g_total       = bb_list_so3_gtotal(solver%q, W)
     n_total_atoms = bb_list_so3_total_natm(solver%q)
-    call bb_list_so3_run_iso(solver%q, W, S, X, Y)
+    call bb_list_so3_run_iso(solver%q, W, S, X, Y, greedy=greedy)
     ub = bb_list_so3_upperbound(solver%q, W)
 
     !-- Pack state arrays (mobbrmsd_state layout, 1-indexed)

@@ -376,6 +376,7 @@ class mobbrmsd:
         mols: molecular_system,
         d: int = 3,
         use_so3: bool = False,
+        greedy: bool = False,
     ) -> None:
 
         if type(mols) is molecules:
@@ -410,6 +411,7 @@ class mobbrmsd:
             ms += add_molecule(m)
 
         self.use_so3 = bool(use_so3)
+        self.greedy = bool(greedy)
         driver = _select_driver(d, dtype=None)
         att = driver.decode_attributes(ms)
         self.d = att[0]
@@ -462,7 +464,7 @@ class mobbrmsd:
             )
         if self.use_so3 and self.d == 3:
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
-            rmsd_val = driver_so3.so3_run_rmsd(self.ms_seq, x_, y_)
+            rmsd_val = driver_so3.so3_run_rmsd(self.ms_seq, x_, y_, self.greedy)
             del driver_so3
             return float(rmsd_val)
         driver = _select_driver(self.d, dtype=dt)
@@ -555,7 +557,7 @@ class mobbrmsd:
         if self.use_so3 and self.d == 3:
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
             iret, rret, rot = driver_so3.so3_run(
-                self.ms_seq, x_, y_, get_rotation,
+                self.ms_seq, x_, y_, self.greedy, get_rotation,
                 self.n_int, self.n_float, self.n_rot,
             )
             ret = mobbrmsd_result(driver_so3, self.d, self.header, iret, rret, rot, use_so3=True)
@@ -656,7 +658,7 @@ class mobbrmsd:
                     _, xj = self._coerce_coords(x_arr[j], dtype=dt)
                     for i in range(j):
                         _, xi = self._coerce_coords(x_arr[i], dtype=dt)
-                        val = float(driver_so3.so3_run_rmsd(self.ms_seq, xj, xi))
+                        val = float(driver_so3.so3_run_rmsd(self.ms_seq, xj, xi, self.greedy))
                         ret[i, j] = val
                         ret[j, i] = val
                 del driver_so3
@@ -733,7 +735,7 @@ class mobbrmsd:
                     _, xj = self._coerce_coords(x_arr[j], dtype=dt)
                     for i in range(n_y):
                         _, yi = self._coerce_coords(y_arr[i], dtype=dt)
-                        ret[i, j] = float(driver_so3.so3_run_rmsd(self.ms_seq, xj, yi))
+                        ret[i, j] = float(driver_so3.so3_run_rmsd(self.ms_seq, xj, yi, self.greedy))
                 del driver_so3
                 self.n_eval = 0
                 return ret

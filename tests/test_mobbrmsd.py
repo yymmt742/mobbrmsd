@@ -624,3 +624,70 @@ class TestFromMDTrajWithSym:
         sym_ang = [m.sym for m in ms_ang.mols]
         sym_nm  = [m.sym for m in ms_nm.mols]
         assert sym_ang == sym_nm
+
+
+class TestRunSO3:
+    """SO3 B&B interface: use_so3=True, greedy={False,True}."""
+
+    @pytest.fixture
+    def setup(self):
+        cog = make_cogen(d=3, seed=7)
+        mols = molecules(n_apm=3, n_mol=3)
+        ms = molecular_system(mols=[mols])
+        x, y = cog.generate_pair(3, 3, alpha=0.8, beta=1.0)
+        return ms, x, y
+
+    def test_rmsd_nonnegative_ao(self, setup):
+        ms, x, y = setup
+        val = mobbrmsd(mols=ms, use_so3=True, greedy=False).rmsd(x, y)
+        assert val >= 0.0
+
+    def test_rmsd_nonnegative_greedy(self, setup):
+        ms, x, y = setup
+        val = mobbrmsd(mols=ms, use_so3=True, greedy=True).rmsd(x, y)
+        assert val >= 0.0
+
+    def test_ao_and_greedy_agree(self, setup):
+        ms, x, y = setup
+        ao = mobbrmsd(mols=ms, use_so3=True, greedy=False).rmsd(x, y)
+        gr = mobbrmsd(mols=ms, use_so3=True, greedy=True).rmsd(x, y)
+        assert abs(ao - gr) < 1e-9
+
+    def test_run_returns_finished(self, setup):
+        ms, x, y = setup
+        ret = mobbrmsd(mols=ms, use_so3=True, greedy=False).run(x, y)
+        assert ret.is_finished()
+
+    def test_run_greedy_returns_finished(self, setup):
+        ms, x, y = setup
+        ret = mobbrmsd(mols=ms, use_so3=True, greedy=True).run(x, y)
+        assert ret.is_finished()
+
+    def test_same_coords_zero_rmsd(self, setup):
+        ms, x, _ = setup
+        val = mobbrmsd(mols=ms, use_so3=True).rmsd(x, x)
+        assert val < 1e-6
+
+    def test_batch_run_shape_ao(self, setup):
+        ms, _, _ = setup
+        rng = numpy.random.default_rng(99)
+        Xs = rng.standard_normal((5, 9, 3))
+        mat = mobbrmsd(mols=ms, use_so3=True, greedy=False).batch_run(Xs)
+        assert mat.shape == (5, 5)
+        assert numpy.all(mat >= 0)
+
+    def test_batch_run_shape_greedy(self, setup):
+        ms, _, _ = setup
+        rng = numpy.random.default_rng(99)
+        Xs = rng.standard_normal((5, 9, 3))
+        mat = mobbrmsd(mols=ms, use_so3=True, greedy=True).batch_run(Xs)
+        assert mat.shape == (5, 5)
+        assert numpy.all(mat >= 0)
+
+    def test_batch_run_xy_shape(self, setup):
+        ms, _, _ = setup
+        rng = numpy.random.default_rng(99)
+        Xs = rng.standard_normal((4, 9, 3))
+        Ys = rng.standard_normal((3, 9, 3))
+        mat = mobbrmsd(mols=ms, use_so3=True).batch_run(Xs, Ys)
+        assert mat.shape == (3, 4)
