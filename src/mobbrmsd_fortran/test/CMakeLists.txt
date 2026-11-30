@@ -142,6 +142,18 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${bb_so3_sources}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list_so3_joint_3ddp.f90
         )
+      ADDTEST(test_bb_list_so3_greedy_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list_so3_greedy_3ddp.f90
+        )
+      add_executable(bench_so3_warmstart_${dims}${prec}
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/bench_so3_warmstart_3ddp.f90
+        )
+      set_target_properties(bench_so3_warmstart_${dims}${prec} PROPERTIES
+        Fortran_MODULE_DIRECTORY ${moddir}
+        )
+      ADDOPTS(bench_so3_warmstart_${dims}${prec} ${dims} ${prec} "" "" "")
     endif()
     list(APPEND sources
       ${CMAKE_CURRENT_SOURCE_DIR}/mod_testutil.f90

@@ -38,6 +38,7 @@ module mod_bb_list_so3
   public :: bb_list_so3_run_iso
   public :: bb_list_so3_run_joint
   public :: bb_list_so3_run
+  public :: bb_list_so3_run_greedy
   public :: iso_debug_last_nodes
   public :: iso_best_rot
   public :: bb_list_so3_upperbound
@@ -529,6 +530,15 @@ contains
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
     call dfs_so3_joint(q, W, S)
   end subroutine bb_list_so3_run
+
+  subroutine bb_list_so3_run_greedy(q, W, S)
+    integer(IK), intent(in)    :: q(*)
+    real(RK),    intent(inout) :: W(*)
+    integer(IK), intent(inout) :: S(*)
+    if (D /= 3) return
+    if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
+    call dfs_so3_joint(q, W, S, greedy_ws=.true.)
+  end subroutine bb_list_so3_run_greedy
 
 !| Core IsometryOpt branch-and-bound over SO(3).
 !
@@ -1292,10 +1302,11 @@ contains
 !  Fa is propagated by row/col deletion during sigma-DFS and rebuilt lazily after
 !  each SO3 split (CS change).  Cross-kind Fa entries are zero; LAP naturally
 !  assigns within-kind.
-  subroutine dfs_so3_joint(q, W, S)
+  subroutine dfs_so3_joint(q, W, S, greedy_ws)
     integer(IK), intent(in)    :: q(*)
     real(RK),    intent(inout) :: W(*)
     integer(IK), intent(inout) :: S(*)
+    logical, intent(in), optional :: greedy_ws
 
     integer(IK), parameter :: D_INIT   = 4_IK  ! 3 axis-aligned + 1 radial = 16 initial cells
     integer(IK), parameter :: D_CONV   = 60_IK
@@ -1343,6 +1354,9 @@ contains
     integer(IK) :: k, off_k, nmol_k, woff_k, cb_k, cl_k
     real(RK)    :: Fa_init(MAX_NMOL, MAX_NMOL)
     real(RK)    :: norm_hem(4, 1)
+    logical     :: use_greedy
+    integer(IK) :: isym, pos_g
+    real(RK)    :: lam_pair, Kij_best(4, 4)
 
     ! --- 1. Setup per-kind lookup tables ---
     nkind = q(QI_NKIND)
@@ -1365,20 +1379,52 @@ contains
       end do
     end do
 
-    ! --- 2. Warmstart AO ---
-    call so3_ao_run(W, nkind, ntot, kind_off_arr, kind_nmol_arr, &
-                    kind_woff_arr, kind_cb_arr, kind_cl_arr, kind_nsym_arr, MAX_AO, &
-                    q_best, perm_best, val_best)
-    W(W_UPPERBOUND) = -val_best
-    S(1:ntot) = perm_best(1:ntot)
-    call iso_quat_rot(q_best, iso_best_rot)
-
-    ! --- 3. Build initial Fa for hemisphere CS ---
+    ! --- 2. Build initial Fa for hemisphere CS (used by both warmstart variants) ---
     norm_hem(:, 1) = [RONE, RZERO, RZERO, RZERO]
     call so3_cs_build_fa(ntot, MAX_NMOL, [(ia, ia = 1, ntot)], [(ia, ia = 1, ntot)], &
                           norm_hem, 1_IK, flat_kind_arr, flat_local_arr, nkind, &
                           kind_woff_arr, kind_cb_arr, kind_cl_arr, kind_nsym_arr, &
                           W, TOL, Fa_init)
+
+    ! --- 3. Warmstart ---
+    use_greedy = .false.
+    if (PRESENT(greedy_ws)) use_greedy = greedy_ws
+
+    if (use_greedy) then
+      ! Greedy warmstart: LAP on Fa_init → σ; best-sym K_tot → q (1-pass, no iteration)
+      Fa_neg(1:ntot, 1:ntot) = -Fa_init(1:ntot, 1:ntot)
+      call xL_root(ntot, Fa_neg, xl_rem, prm_rem)
+      K_tot = RZERO
+      do ia = 1, ntot
+        pos_g  = prm_rem(ia)
+        ka     = flat_kind_arr(ia)
+        if (flat_kind_arr(pos_g) /= ka) cycle
+        ia_loc = flat_local_arr(ia)
+        ib_loc = flat_local_arr(pos_g)
+        lam_pair = -RHUGE; Kij_best = RZERO
+        do isym = 1, kind_nsym_arr(ka)
+          addr = kind_woff_arr(ka) + kind_cl_arr(ka)*(ib_loc - 1) &
+               + kind_cb_arr(ka)*(ia_loc - 1) + DD*(isym - 1) + 1
+          Cij_ws = RESHAPE(W(addr:addr + 8), [3, 3])
+          call build_K(Cij_ws, Kij_ws)
+          call eigh4(Kij_ws, lam4_ws, V4_ws)
+          if (lam4_ws(4) > lam_pair) then; lam_pair = lam4_ws(4); Kij_best = Kij_ws; end if
+        end do
+        K_tot = K_tot + Kij_best
+      end do
+      call eigh4(K_tot, lam4_ws, V4_ws)
+      q_best = V4_ws(:, 4); if (q_best(1) < RZERO) q_best = -q_best
+      val_best = lam4_ws(4)
+      do ia = 1, ntot; perm_best(ia) = flat_local_arr(prm_rem(ia)); end do
+    else
+      ! AO warmstart (default)
+      call so3_ao_run(W, nkind, ntot, kind_off_arr, kind_nmol_arr, &
+                      kind_woff_arr, kind_cb_arr, kind_cl_arr, kind_nsym_arr, MAX_AO, &
+                      q_best, perm_best, val_best)
+    end if
+    W(W_UPPERBOUND) = -val_best
+    S(1:ntot) = perm_best(1:ntot)
+    call iso_quat_rot(q_best, iso_best_rot)
 
     ! --- 4. Push root frame ---
     stkp = 1_IK
