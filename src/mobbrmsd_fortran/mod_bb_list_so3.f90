@@ -18,6 +18,9 @@ module mod_bb_list_so3
   use mod_dimspec_functions, only: D, DD, compute_com
   use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat
   use mod_Hungarian, only: Hungarian, Hungarian_perm
+  use mod_so3_ao,  only: so3_ao_run
+  use mod_so3_cs,  only: so3_cs_build_fa
+  use mod_so3_dfs, only: dfs_select_mol, dfs_delete_row, dfs_delete_col
 
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   implicit none
@@ -33,6 +36,8 @@ module mod_bb_list_so3
   public :: bb_list_so3_statsize
   public :: bb_list_so3_setup
   public :: bb_list_so3_run_iso
+  public :: bb_list_so3_run_joint
+  public :: bb_list_so3_run
   public :: iso_debug_last_nodes
   public :: iso_best_rot
   public :: bb_list_so3_upperbound
@@ -504,8 +509,26 @@ contains
     real(RK),    intent(in)    :: X(*), Y(*)
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    call dfs_so3_joint(q, W, S, X, Y)
+    call dfs_so3_joint(q, W, S)
   end subroutine bb_list_so3_run_iso
+
+  subroutine bb_list_so3_run_joint(q, W, S)
+    integer(IK), intent(in)    :: q(*)
+    real(RK),    intent(inout) :: W(*)
+    integer(IK), intent(inout) :: S(*)
+    if (D /= 3) return
+    if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
+    call dfs_so3_joint(q, W, S)
+  end subroutine bb_list_so3_run_joint
+
+  subroutine bb_list_so3_run(q, W, S)
+    integer(IK), intent(in)    :: q(*)
+    real(RK),    intent(inout) :: W(*)
+    integer(IK), intent(inout) :: S(*)
+    if (D /= 3) return
+    if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
+    call dfs_so3_joint(q, W, S)
+  end subroutine bb_list_so3_run
 
 !| Core IsometryOpt branch-and-bound over SO(3).
 !
@@ -1269,11 +1292,10 @@ contains
 !  Fa is propagated by row/col deletion during sigma-DFS and rebuilt lazily after
 !  each SO3 split (CS change).  Cross-kind Fa entries are zero; LAP naturally
 !  assigns within-kind.
-  subroutine dfs_so3_joint(q, W, S, X, Y)
+  subroutine dfs_so3_joint(q, W, S)
     integer(IK), intent(in)    :: q(*)
     real(RK),    intent(inout) :: W(*)
     integer(IK), intent(inout) :: S(*)
-    real(RK),    intent(in)    :: X(*), Y(*)
 
     integer(IK), parameter :: D_INIT   = 4_IK  ! 3 axis-aligned + 1 radial = 16 initial cells
     integer(IK), parameter :: D_CONV   = 60_IK
@@ -1343,53 +1365,20 @@ contains
       end do
     end do
 
-    ! --- 2. Warmstart AO (identical to iso_bb warmstart) ---
-    q_cur    = [RONE, RZERO, RZERO, RZERO]
-    q_best   = [RONE, RZERO, RZERO, RZERO]
-    val_best = -RHUGE
-    iso_best_rot = reshape([RONE, RZERO, RZERO, RZERO, RONE, RZERO, RZERO, RZERO, RONE], [3, 3])
-    do ia = 1, ntot; perm_best(ia) = ia; end do
-    perm_prev(1:ntot) = -1_IK
-
-    do it = 1, MAX_AO
-      q_cjg = q_cur; q_cjg(2:4) = -q_cjg(2:4)
-      K_tot = RZERO
-      do k = 1, nkind
-        off_k  = kind_off_arr(k)
-        nmol_k = kind_nmol_arr(k)
-        woff_k = kind_woff_arr(k)
-        cb_k   = kind_cb_arr(k)
-        cl_k   = kind_cl_arr(k)
-        do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
-        call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q_cjg, Fa_k)
-        call lap_firstlex(nmol_k, Fa_k, perm_k)
-        do ia = 1, nmol_k
-          ib   = perm_k(ia)
-          addr = woff_k + cl_k * (ib - 1) + cb_k * (ia - 1) + 1
-          Cij_ws = RESHAPE(W(addr:addr + 8), [3, 3])
-          call build_K(Cij_ws, Kij_ws); K_tot = K_tot + Kij_ws
-        end do
-        perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
-      end do
-      call eigh4(K_tot, lam4_ws, V4_ws)
-      q_new   = V4_ws(:, 4); if (q_new(1) < RZERO) q_new = -q_new
-      val_new = lam4_ws(4)
-      if (val_new > val_best) then
-        val_best = val_new
-        perm_best(1:ntot) = perm_tmp(1:ntot)
-        call iso_quat_rot(q_new, iso_best_rot)
-        q_best = q_new
-      end if
-      if (ALL(perm_tmp(1:ntot) == perm_prev(1:ntot))) exit
-      perm_prev(1:ntot) = perm_tmp(1:ntot)
-      q_cur = q_new
-    end do
+    ! --- 2. Warmstart AO ---
+    call so3_ao_run(W, nkind, ntot, kind_off_arr, kind_nmol_arr, &
+                    kind_woff_arr, kind_cb_arr, kind_cl_arr, kind_nsym_arr, MAX_AO, &
+                    q_best, perm_best, val_best)
     W(W_UPPERBOUND) = -val_best
     S(1:ntot) = perm_best(1:ntot)
+    call iso_quat_rot(q_best, iso_best_rot)
 
     ! --- 3. Build initial Fa for hemisphere CS ---
     norm_hem(:, 1) = [RONE, RZERO, RZERO, RZERO]
-    call dfs_build_fa(ntot, [(ia, ia = 1, ntot)], [(ia, ia = 1, ntot)], norm_hem, 1_IK, Fa_init)
+    call so3_cs_build_fa(ntot, MAX_NMOL, [(ia, ia = 1, ntot)], [(ia, ia = 1, ntot)], &
+                          norm_hem, 1_IK, flat_kind_arr, flat_local_arr, nkind, &
+                          kind_woff_arr, kind_cb_arr, kind_cl_arr, kind_nsym_arr, &
+                          W, TOL, Fa_init)
 
     ! --- 4. Push root frame ---
     stkp = 1_IK
@@ -1430,8 +1419,10 @@ contains
 
       ! Lazy Fa rebuild after SO3 split
       if (.not. fr_faok .and. fr_nr > 0) then
-        call dfs_build_fa(fr_nr, fr_rm(1:fr_nr), fr_rp(1:fr_nr), &
-                          fr_norm, fr_ncs, fr_Fa)
+        call so3_cs_build_fa(fr_nr, MAX_NMOL, fr_rm(1:fr_nr), fr_rp(1:fr_nr), &
+                              fr_norm, fr_ncs, flat_kind_arr, flat_local_arr, nkind, &
+                              kind_woff_arr, kind_cb_arr, kind_cl_arr, kind_nsym_arr, &
+                              W, TOL, fr_Fa)
       end if
 
       ! Compute upper bound: UB = cu_prefix + xL_rem
@@ -1531,21 +1522,11 @@ contains
 
       else if (fr_nr > 0) then
         ! Sigma branch: assign the molecule with max spread first
-        mol_idx  = 1_IK
-        max_sprd = -RHUGE
-        do ia = 1, fr_nr
-          sprd = MAXVAL(fr_Fa(ia, 1:fr_nr)) - MINVAL(fr_Fa(ia, 1:fr_nr))
-          if (sprd > max_sprd) then; max_sprd = sprd; mol_idx = ia; end if
-        end do
+        call dfs_select_mol(fr_nr, MAX_NMOL, fr_Fa, mol_idx)
         mol = fr_rm(mol_idx)
 
         ! Fa_no_mol = fr_Fa with row mol_idx deleted
-        ia_l = 0_IK
-        do ia = 1, fr_nr
-          if (ia == mol_idx) cycle
-          ia_l = ia_l + 1_IK
-          Fa_no_mol(ia_l, 1:fr_nr) = fr_Fa(ia, 1:fr_nr)
-        end do
+        call dfs_delete_row(fr_nr, MAX_NMOL, fr_Fa, mol_idx, Fa_no_mol)
 
         ! rem_m_next = fr_rm without entry at mol_idx
         nr_next = fr_nr - 1_IK
@@ -1574,12 +1555,7 @@ contains
           call build_K(Cij, Kadd)
 
           ! Fa_ch = Fa_no_mol with column ib deleted
-          ib_l = 0_IK
-          do jj = 1, fr_nr
-            if (jj == ib) cycle
-            ib_l = ib_l + 1_IK
-            Fa_ch(1:nr_next, ib_l) = Fa_no_mol(1:nr_next, jj)
-          end do
+          call dfs_delete_col(nr_next, fr_nr, MAX_NMOL, Fa_no_mol, ib, Fa_ch)
 
           ! rem_p_next = fr_rp without entry at ib
           ib_l = 0_IK
@@ -1662,45 +1638,6 @@ contains
     end do
 
     iso_debug_last_nodes = n_nodes
-
-  contains
-
-    ! Build Fa_out(ia,ib) = max_s constrained_upper_flat(K_s[rem_m(ia), rem_p(ib)], CS)
-    ! Cross-kind entries are set to zero (never assigned by LAP).
-    subroutine dfs_build_fa(n_rem, rem_m, rem_p, normals, n_cs, Fa_out)
-      integer(IK), intent(in)  :: n_rem, rem_m(n_rem), rem_p(n_rem), n_cs
-      real(RK),    intent(in)  :: normals(4, *)
-      real(RK),    intent(out) :: Fa_out(MAX_NMOL, MAX_NMOL)
-      integer(IK) :: ia2, ib2, ig_m, ig_p, ka2, kb2, ia_loc2, ib_loc2
-      integer(IK) :: woff2, cb2, cl2, nsym2, s, addr2
-      real(RK)    :: Cij2(3, 3), Kij2(4, 4), lam2(4), V2(4, 4), cu2, val_max2
-      Fa_out(1:n_rem, 1:n_rem) = RZERO
-      do ib2 = 1, n_rem
-        ig_p  = rem_p(ib2)
-        kb2   = flat_kind_arr(ig_p)
-        ib_loc2 = flat_local_arr(ig_p)
-        do ia2 = 1, n_rem
-          ig_m = rem_m(ia2)
-          ka2  = flat_kind_arr(ig_m)
-          if (ka2 /= kb2) cycle           ! cross-kind: leave as zero
-          ia_loc2 = flat_local_arr(ig_m)
-          woff2 = kind_woff_arr(ka2)
-          cb2   = kind_cb_arr(ka2)
-          cl2   = kind_cl_arr(ka2)
-          nsym2 = kind_nsym_arr(ka2)
-          val_max2 = -RHUGE
-          do s = 1, nsym2
-            addr2 = woff2 + cl2 * (ib_loc2 - 1) + cb2 * (ia_loc2 - 1) + DD * (s - 1) + 1
-            Cij2 = RESHAPE(W(addr2:addr2 + 8), [3, 3])
-            call build_K(Cij2, Kij2)
-            call eigh4(Kij2, lam2, V2)
-            call constrained_upper_flat(Kij2, lam2, V2, normals(1, 1), n_cs, TOL, cu2)
-            if (cu2 > val_max2) val_max2 = cu2
-          end do
-          Fa_out(ia2, ib2) = val_max2
-        end do
-      end do
-    end subroutine dfs_build_fa
 
   end subroutine dfs_so3_joint
 
