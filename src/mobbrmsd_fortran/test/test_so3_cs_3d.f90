@@ -13,7 +13,7 @@
 program test_so3_cs
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_dimspec_functions, only: DD
-  use mod_so3_cs, only: so3_cs_build_fa
+  use mod_so3_cs, only: so3_cs_build_fa, so3_cs_halfplane_nrm, so3_cs_radial_nrm
   use mod_unittest
   implicit none
 
@@ -30,6 +30,12 @@ program test_so3_cs
 
   call u%init('so3_cs_build_fa: 2-kind cross-kind zero')
   call test_two_kind()
+
+  call u%init('so3_cs_halfplane_nrm: axis-aligned normals')
+  call test_halfplane_nrm()
+
+  call u%init('so3_cs_radial_nrm: normalized, sign-consistent')
+  call test_radial_nrm()
 
   call u%finish_and_terminate()
 
@@ -127,5 +133,50 @@ contains
 
     deallocate(W)
   end subroutine test_two_kind
+
+  subroutine test_halfplane_nrm()
+    real(RK) :: nrm(4)
+
+    ! Positive halfspace: +e_2
+    call so3_cs_halfplane_nrm(2_IK, .true., nrm)
+    call u%assert_almost_equal(nrm(2),  RONE,  'hp_nrm +e2: nrm(2)=1',  place=place)
+    call u%assert_almost_equal(nrm(1),  RZERO, 'hp_nrm +e2: nrm(1)=0',  place=place)
+    call u%assert_almost_equal(SUM(nrm**2), RONE, 'hp_nrm +e2: unit', place=place)
+
+    ! Negative halfspace: -e_3
+    call so3_cs_halfplane_nrm(3_IK, .false., nrm)
+    call u%assert_almost_equal(nrm(3), -RONE,  'hp_nrm -e3: nrm(3)=-1', place=place)
+    call u%assert_almost_equal(nrm(2),  RZERO, 'hp_nrm -e3: nrm(2)=0',  place=place)
+    call u%assert_almost_equal(SUM(nrm**2), RONE, 'hp_nrm -e3: unit', place=place)
+
+    ! Positive halfspace: +e_4
+    call so3_cs_halfplane_nrm(4_IK, .true., nrm)
+    call u%assert_almost_equal(nrm(4),  RONE,  'hp_nrm +e4: nrm(4)=1',  place=place)
+    call u%assert_almost_equal(SUM(nrm**2), RONE, 'hp_nrm +e4: unit', place=place)
+  end subroutine test_halfplane_nrm
+
+  subroutine test_radial_nrm()
+    real(RK) :: nrm_p(4), nrm_m(4), qdir(4), qdir_neg(4)
+
+    qdir = [2.0_RK, 1.0_RK, 0.5_RK, 0.3_RK]  ! non-unit, q0 > 0
+    call so3_cs_radial_nrm(qdir, .true.,  nrm_p)
+    call so3_cs_radial_nrm(qdir, .false., nrm_m)
+
+    ! Unit length
+    call u%assert_almost_equal(SUM(nrm_p**2), RONE,  'rad_nrm unit +', place=place)
+    call u%assert_almost_equal(SUM(nrm_m**2), RONE,  'rad_nrm unit -', place=place)
+    ! Positive first component
+    call u%assert_almost_equal(nrm_p(1), ABS(nrm_p(1)), 'rad_nrm q0>=0 +', place=place)
+    ! Opposite signs
+    call u%assert_almost_equal(nrm_p(1) + nrm_m(1), RZERO, 'rad_nrm sum=0 q0', place=place)
+    call u%assert_almost_equal(nrm_p(2) + nrm_m(2), RZERO, 'rad_nrm sum=0 q1', place=place)
+
+    ! Negating qdir must give same result (since q and -q are antipodal, same rotation)
+    qdir_neg = -qdir
+    call so3_cs_radial_nrm(qdir_neg, .true., nrm_p)
+    call so3_cs_radial_nrm(qdir, .true., nrm_m)
+    call u%assert_almost_equal(nrm_p(1), nrm_m(1), 'rad_nrm flip-invariant q0', place=place)
+    call u%assert_almost_equal(nrm_p(2), nrm_m(2), 'rad_nrm flip-invariant q1', place=place)
+  end subroutine test_radial_nrm
 
 end program test_so3_cs

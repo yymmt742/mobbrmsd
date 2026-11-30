@@ -19,7 +19,7 @@ module mod_bb_list_so3
   use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat
   use mod_Hungarian, only: Hungarian, Hungarian_perm
   use mod_so3_ao,  only: so3_ao_run
-  use mod_so3_cs,  only: so3_cs_build_fa
+  use mod_so3_cs,  only: so3_cs_build_fa, so3_cs_halfplane_nrm, so3_cs_radial_nrm
   use mod_so3_dfs, only: dfs_select_mol, dfs_delete_row, dfs_delete_col
 
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
@@ -1329,7 +1329,7 @@ contains
     real(RK)    :: fr_Fa(MAX_NMOL, MAX_NMOL)
 
     ! Working variables
-    real(RK)    :: cu_pref, xl_rem, ub, val_leaf, cu_leaf, sprd, max_sprd, nrm
+    real(RK)    :: cu_pref, xl_rem, ub, val_leaf, cu_leaf
     integer(IK) :: n_nodes, mol_idx, mol, pos, ia, ib, ia_l, ib_l, it, jj
     integer(IK) :: f_ax, nr_next
     real(RK)    :: nnrm(4), lam4(4), V4(4, 4)
@@ -1452,71 +1452,21 @@ contains
         !   fr_sd=0,1,2: axis-aligned halfplane splits (q_1, q_2, q_3)
         !   fr_sd=3    : radial SB split along q_best (warmstart optimal quaternion)
         if (fr_sd < 3) then
-          ! Halfplane split on q_{fr_sd+1}
+          ! Halfplane split on q_{fr_sd+1}: axis-aligned ±e_{f_ax}
           f_ax = fr_sd + 2_IK   ! fr_sd=0→2=q_1, fr_sd=1→3=q_2, fr_sd=2→4=q_3
           if (stkp <= DFS_MAX_STK - 2) then
-            ! Push R child: negative halfspace
-            stkp = stkp + 1_IK
-            dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
-            dfs_normals(:, fr_ncs + 1, stkp) = RZERO
-            dfs_normals(f_ax, fr_ncs + 1, stkp) = -RONE
-            dfs_n_cs(stkp)   = fr_ncs + 1_IK
-            dfs_so3dep(stkp) = fr_sd + 1_IK
-            dfs_K_pref(:, :, stkp) = fr_Kp
-            dfs_rem_m(1:fr_nr, stkp) = fr_rm(1:fr_nr)
-            dfs_rem_p(1:fr_nr, stkp) = fr_rp(1:fr_nr)
-            dfs_n_rem(stkp)  = fr_nr
-            dfs_perm(:, stkp) = fr_pm
-            dfs_slvl(stkp)   = fr_slvl
-            dfs_fa_ok(stkp)  = .false.
-            ! Push L child: positive halfspace (explored first, LIFO)
-            stkp = stkp + 1_IK
-            dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
-            dfs_normals(:, fr_ncs + 1, stkp) = RZERO
-            dfs_normals(f_ax, fr_ncs + 1, stkp) = RONE
-            dfs_n_cs(stkp)   = fr_ncs + 1_IK
-            dfs_so3dep(stkp) = fr_sd + 1_IK
-            dfs_K_pref(:, :, stkp) = fr_Kp
-            dfs_rem_m(1:fr_nr, stkp) = fr_rm(1:fr_nr)
-            dfs_rem_p(1:fr_nr, stkp) = fr_rp(1:fr_nr)
-            dfs_n_rem(stkp)  = fr_nr
-            dfs_perm(:, stkp) = fr_pm
-            dfs_slvl(stkp)   = fr_slvl
-            dfs_fa_ok(stkp)  = .false.
+            call so3_cs_halfplane_nrm(f_ax, .false., nnrm)
+            call push_cs_child(nnrm, fr_nr, fr_rm, fr_rp)   ! R child: -e_{f_ax}
+            call so3_cs_halfplane_nrm(f_ax, .true.,  nnrm)
+            call push_cs_child(nnrm, fr_nr, fr_rm, fr_rp)   ! L child: +e_{f_ax} (LIFO)
           end if
         else
-          ! Radial SB split along q_best (dynamic, toward warmstart optimal rotation)
-          nnrm = q_best
-          if (nnrm(1) < RZERO) nnrm = -nnrm
-          nrm = SQRT(SUM(nnrm**2))
-          if (nrm > 1.0E-14_RK) nnrm = nnrm / nrm
+          ! Radial SB split along q_best (toward warmstart optimal rotation)
           if (stkp <= DFS_MAX_STK - 2) then
-            ! Push R child: -nnrm halfspace
-            stkp = stkp + 1_IK
-            dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
-            dfs_normals(:, fr_ncs + 1, stkp) = -nnrm
-            dfs_n_cs(stkp)   = fr_ncs + 1_IK
-            dfs_so3dep(stkp) = fr_sd + 1_IK
-            dfs_K_pref(:, :, stkp) = fr_Kp
-            dfs_rem_m(1:fr_nr, stkp) = fr_rm(1:fr_nr)
-            dfs_rem_p(1:fr_nr, stkp) = fr_rp(1:fr_nr)
-            dfs_n_rem(stkp)  = fr_nr
-            dfs_perm(:, stkp) = fr_pm
-            dfs_slvl(stkp)   = fr_slvl
-            dfs_fa_ok(stkp)  = .false.
-            ! Push L child: +nnrm halfspace (explored first, LIFO)
-            stkp = stkp + 1_IK
-            dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
-            dfs_normals(:, fr_ncs + 1, stkp) = nnrm
-            dfs_n_cs(stkp)   = fr_ncs + 1_IK
-            dfs_so3dep(stkp) = fr_sd + 1_IK
-            dfs_K_pref(:, :, stkp) = fr_Kp
-            dfs_rem_m(1:fr_nr, stkp) = fr_rm(1:fr_nr)
-            dfs_rem_p(1:fr_nr, stkp) = fr_rp(1:fr_nr)
-            dfs_n_rem(stkp)  = fr_nr
-            dfs_perm(:, stkp) = fr_pm
-            dfs_slvl(stkp)   = fr_slvl
-            dfs_fa_ok(stkp)  = .false.
+            call so3_cs_radial_nrm(q_best, .false., nnrm)
+            call push_cs_child(nnrm, fr_nr, fr_rm, fr_rp)   ! R child: -nnrm
+            call so3_cs_radial_nrm(q_best, .true.,  nnrm)
+            call push_cs_child(nnrm, fr_nr, fr_rm, fr_rp)   ! L child: +nnrm (LIFO)
           end if
         end if
 
@@ -1605,39 +1555,42 @@ contains
         if (cu_leaf <= val_best + TOL) cycle
 
         ! SB split guided by max eigenvector of K_pref
-        nnrm = V4(:, 4)
-        if (nnrm(1) < RZERO) nnrm = -nnrm
-        nrm = SQRT(SUM(nnrm**2))
-        if (nrm > 1.0E-14_RK) nnrm = nnrm / nrm
-
         if (stkp <= DFS_MAX_STK - 2) then
-          ! Push R child: -nnrm halfspace
-          stkp = stkp + 1_IK
-          dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
-          dfs_normals(:, fr_ncs + 1, stkp) = -nnrm
-          dfs_n_cs(stkp)   = fr_ncs + 1_IK
-          dfs_so3dep(stkp) = fr_sd + 1_IK
-          dfs_K_pref(:, :, stkp) = fr_Kp
-          dfs_n_rem(stkp)  = 0_IK
-          dfs_perm(:, stkp) = fr_pm
-          dfs_slvl(stkp)   = fr_slvl
-          dfs_fa_ok(stkp)  = .false.
-          ! Push L child: +nnrm halfspace (explored first)
-          stkp = stkp + 1_IK
-          dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
-          dfs_normals(:, fr_ncs + 1, stkp) = nnrm
-          dfs_n_cs(stkp)   = fr_ncs + 1_IK
-          dfs_so3dep(stkp) = fr_sd + 1_IK
-          dfs_K_pref(:, :, stkp) = fr_Kp
-          dfs_n_rem(stkp)  = 0_IK
-          dfs_perm(:, stkp) = fr_pm
-          dfs_slvl(stkp)   = fr_slvl
-          dfs_fa_ok(stkp)  = .false.
+          call so3_cs_radial_nrm(V4(:, 4), .false., nnrm)
+          call push_cs_child(nnrm, 0_IK, fr_rm, fr_rp)   ! R child: -nnrm, no rem mols
+          call so3_cs_radial_nrm(V4(:, 4), .true.,  nnrm)
+          call push_cs_child(nnrm, 0_IK, fr_rm, fr_rp)   ! L child: +nnrm (LIFO)
         end if
       end if
     end do
 
     iso_debug_last_nodes = n_nodes
+
+  contains
+
+    !| Push one CS child frame onto the DFS stack.
+    !  Uses host association for: stkp, fr_norm, fr_ncs, fr_sd, fr_Kp, fr_pm, fr_slvl
+    !  and module-level save arrays dfs_normals, dfs_n_cs, dfs_so3dep, dfs_K_pref,
+    !  dfs_rem_m, dfs_rem_p, dfs_n_rem, dfs_perm, dfs_slvl, dfs_fa_ok.
+    subroutine push_cs_child(new_norm, n_rem_in, rm_in, rp_in)
+      real(RK),    intent(in) :: new_norm(4)
+      integer(IK), intent(in) :: n_rem_in
+      integer(IK), intent(in) :: rm_in(*), rp_in(*)
+      stkp = stkp + 1_IK
+      dfs_normals(:, 1:fr_ncs, stkp)  = fr_norm(:, 1:fr_ncs)
+      dfs_normals(:, fr_ncs + 1, stkp) = new_norm
+      dfs_n_cs(stkp)   = fr_ncs + 1_IK
+      dfs_so3dep(stkp) = fr_sd + 1_IK
+      dfs_K_pref(:, :, stkp) = fr_Kp
+      if (n_rem_in > 0) then
+        dfs_rem_m(1:n_rem_in, stkp) = rm_in(1:n_rem_in)
+        dfs_rem_p(1:n_rem_in, stkp) = rp_in(1:n_rem_in)
+      end if
+      dfs_n_rem(stkp)  = n_rem_in
+      dfs_perm(:, stkp) = fr_pm
+      dfs_slvl(stkp)   = fr_slvl
+      dfs_fa_ok(stkp)  = .false.
+    end subroutine push_cs_child
 
   end subroutine dfs_so3_joint
 

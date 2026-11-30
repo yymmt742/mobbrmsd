@@ -11,12 +11,14 @@
 !  All routines are `pure` (no I/O, no SAVE).
 !  3-D specific: uses mod_constrained_rotation.
 module mod_so3_cs
-  use mod_params, only: IK, RK, RZERO, RHUGE
+  use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_dimspec_functions, only: DD
   use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat
   implicit none
   private
   public :: so3_cs_build_fa
+  public :: so3_cs_halfplane_nrm
+  public :: so3_cs_radial_nrm
 
 contains
 
@@ -78,5 +80,30 @@ contains
       end do
     end do
   end subroutine so3_cs_build_fa
+
+  !| Compute halfplane normal for axis-aligned CS split.
+  !  nrm = e_{f_ax} * (+1 if sign_plus, -1 otherwise).
+  pure subroutine so3_cs_halfplane_nrm(f_ax, sign_plus, nrm)
+    integer(IK), intent(in)  :: f_ax
+    logical,     intent(in)  :: sign_plus
+    real(RK),    intent(out) :: nrm(4)
+    nrm = RZERO
+    nrm(f_ax) = merge(RONE, -RONE, sign_plus)
+  end subroutine so3_cs_halfplane_nrm
+
+  !| Compute radial (SB) halfplane normal from a quaternion direction.
+  !  Normalizes qdir, ensures positive first component,
+  !  returns +nnrm (sign_plus=.true.) or -nnrm (sign_plus=.false.).
+  pure subroutine so3_cs_radial_nrm(qdir, sign_plus, nrm)
+    real(RK), intent(in)  :: qdir(4)
+    logical,  intent(in)  :: sign_plus
+    real(RK), intent(out) :: nrm(4)
+    real(RK) :: nnrm(4), r
+    nnrm = qdir
+    if (nnrm(1) < RZERO) nnrm = -nnrm
+    r = SQRT(SUM(nnrm**2))
+    if (r > 1.0E-14_RK) nnrm = nnrm / r
+    nrm = merge(nnrm, -nnrm, sign_plus)
+  end subroutine so3_cs_radial_nrm
 
 end module mod_so3_cs
