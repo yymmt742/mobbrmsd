@@ -1,15 +1,40 @@
 """
-mobbrmsd_so3_v2.py -- IsometryOpt B&B with ConstraintSet (halfplane/radial) subdivision.
+mobbrmsd_so3_v2.py -- IsometryOpt with 16-way halfplane+radial DFS and
+                       constrained-eigenvalue upper bound.
 
-Based on IsometryOpt.py.  The only change is in solve_isometry_opt():
-the Rodrigues-cube 8-way split is replaced with ConstraintSet 2-way splits:
-  - First d_init levels: axis-aligned octant splits on q_1, q_2, q_3
-  - Deeper levels: Stern-Brocot bisection (sb_split) guided by current best q
+Design
+------
+This is a modification of the IsometryOpt C++ reference (see IsometryOpt.py)
+with two key changes:
 
-δ (cell size) for the UB and LB formulas is provided by cs.radius(q0):
-the maximum chord distance from representative q0 to any point in the cell.
-All other logic (LAP UB, K-best Kabsch LB, AO at leaves, best-first heap)
-is UNCHANGED from IsometryOpt.py.
+  1. SO3 space division: 16-way DFS instead of 8-way Rodrigues-cubic best-first.
+       d=0: halfplane split along q_1 (axis-aligned octant)
+       d=1: halfplane split along q_2 (axis-aligned octant)
+       d=2: halfplane split along q_3 (axis-aligned octant)
+       d=3: radial split along q* (SB bisection toward current best quaternion)
+     This gives 2^4 = 16 initial cells of S^3, then sigma-branching, then
+     continued SB refinement at each sigma leaf.
+
+  2. Upper bound (LB on RMSD): constrained_upper_flat eigenvalue bound.
+     For each (mol, pos) pair in a halfplane-defined cell CS, Fa[i,j] is the
+     exact maximum of q^T K[i,j] q over CS, computed via face/edge/vertex
+     enumeration (constrained_upper_flat / ConstraintSet.constrained_ub).
+     This is tighter than the Rodrigues-Lipschitz bound used in IsometryOpt,
+     enabling more pruning per node.
+
+Property
+--------
+For arbitrary nmol and most input structures, solve() visits fewer B&B nodes
+than IsometryOpt.solve_isometry_opt().
+
+Usage
+-----
+    from mobbrmsd_so3_v2 import SO3BB, random_problem
+
+    K = random_problem(nmol=10, seed=42)   # (nmol, nmol, 4, 4)
+    bb = SO3BB(K)                           # d_init=4 by default
+    r  = bb.solve(verbose=True)
+    print(f"val={r.val:.6f}  perm={r.perm}  nodes={r.n_nodes}  t={r.elapsed:.3f}s")
 """
 
 from __future__ import annotations
@@ -298,7 +323,8 @@ class SO3BB:
     ----------
     K : (nmol, nmol, 4, 4) array
     d_init : int
-        SO3 splits before sigma-branching (default 3 -> 8 octants).
+        SO3 splits before sigma-branching (default 4 -> 16 cells:
+        3 axis-aligned halfplane + 1 radial SB split).
     so3_budget : int
         Extra SO3 splits per sigma-level during sigma-DFS (default 0).
     d_conv : int
@@ -309,7 +335,7 @@ class SO3BB:
         Number of AO restarts with different starting q (default 1).
     """
 
-    def __init__(self, K: np.ndarray, *, d_init: int = 3, so3_budget: int = 0,
+    def __init__(self, K: np.ndarray, *, d_init: int = 4, so3_budget: int = 0,
                  d_conv: int = 60, max_iter_ao: int = 10000, n_ao_restarts: int = 1,
                  var_order: str = 'max_spread', use_hybrid_ub: bool = False,
                  A: np.ndarray = None, B: np.ndarray = None):
@@ -487,13 +513,20 @@ class SO3BB:
 
     def _so3_split(self, fr: Frame, q_ref: np.ndarray
                    ) -> tuple[Frame, Frame]:
-        """Split SO3 region.  Children have Fa=None (CS changed, rebuild lazily)."""
+        """Split SO3 region.  Children have Fa=None (CS changed, rebuild lazily).
+
+        Splitting strategy:
+          d < 3  : axis-aligned halfplane splits (q_1, q_2, q_3 in turn)
+          d >= 3 : radial SB split along q_ref (toward current best quaternion)
+        """
         d = fr.so3_depth
-        if d < self.d_init:
-            axis = d % 3 + 1          # cycles q_1, q_2, q_3
+        if d < 3:
+            # halfplane: axis-aligned octant splits on q_1, q_2, q_3
+            axis = d + 1
             CS_L = fr.CS.octant_split(axis, True)
             CS_R = fr.CS.octant_split(axis, False)
         else:
+            # radial: SB bisection guided by q_ref (warmstart best q or leaf eigvec)
             CS_L, CS_R = fr.CS.sb_split(q_ref)
 
         def _child(cs: ConstraintSet) -> Frame:

@@ -1,27 +1,33 @@
 """
-so3bb.py -- Joint sigma-SO3 B&B prototype in Python.
+IsometryOpt.py -- Clone of the IsometryOpt C++ reference implementation.
 
-Port of dfs_so3_joint from mod_bb_list_so3.f90.  Designed for algorithm
-exploration: easy to read, modify, and extend.
+PRIMARY INTERFACE: solve_isometry_opt()
+    This is a faithful Python port of the IsometryOpt C++ algorithm:
+      - Rodrigues parametrisation (3-D ball of radius π) for SO(3)
+      - 8-way cubic subdivision (IsometryOpt C++ divide())
+      - q-coupled Lipschitz upper bound on the LAP relaxation
+      - Best-first search (priority queue, descending by UB)
+      - Optional K-best Kabsch lower bound (lb_mode; requires A, B)
+    DO NOT modify solve_isometry_opt() without updating the C++ source.
+
+SECONDARY INTERFACE: solve()
+    Port of dfs_so3_joint from mod_bb_list_so3.f90.  Interleaves axis-
+    aligned SO3 octant splits (halfplane) with sigma-branching, then
+    refines each sigma leaf via SB bisection.  Useful for comparison and
+    algorithmic study.
 
 Usage
 -----
-    from so3bb import SO3BB, random_problem
+    from IsometryOpt import SO3BB, random_problem
 
     K = random_problem(nmol=10, seed=42)   # (nmol, nmol, 4, 4)
-    bb = SO3BB(K, d_init=3, so3_budget=0, d_conv=60, n_ao_restarts=1)
-    r  = bb.solve(verbose=True)
+    bb = SO3BB(K)
+    r  = bb.solve_isometry_opt(verbose=True)   # primary (C++ clone)
     print(f"val={r.val:.6f}  perm={r.perm}  nodes={r.n_nodes}  t={r.elapsed:.3f}s")
 
     # Brute-force reference (n<=8)
     ref = bb.brute_force()
     assert abs(r.val - ref.val) < 1e-6
-
-Performance notes
------------------
-Key optimization: Fa matrix (constrained UBs for each mol-pos pair) is built
-ONCE per SO3 frame and propagated through the sigma-DFS by row/column deletion.
-Only when the constraint set changes (after an SO3 split) is Fa rebuilt.
 """
 
 from __future__ import annotations

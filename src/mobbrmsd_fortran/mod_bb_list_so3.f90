@@ -16,7 +16,7 @@
 !  - `S(*)` – integer state: best permutation (1-indexed position for each mol)
 module mod_bb_list_so3
   use mod_dimspec_functions, only: D, DD, compute_com
-  use mod_constrained_rotation, only: build_K, eigh4
+  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat
   use mod_Hungarian, only: Hungarian, Hungarian_perm
 
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
@@ -68,6 +68,21 @@ module mod_bb_list_so3
   integer(IK), save      :: iso_hp_cnt(ISO_HP_MAX)  ! push order (FIFO tiebreak)
   integer(IK), save      :: iso_debug_last_nodes = 0_IK
   real(RK),    save      :: iso_best_rot(3, 3)         !! Best rotation matrix from last iso_bb call.
+
+  !--- DFS joint sigma-SO3 stack (used by dfs_so3_joint) ---
+  integer(IK), parameter :: DFS_MAX_STK = 2000_IK
+  integer(IK), parameter :: DFS_MAX_CS  = 68_IK
+  real(RK),    save :: dfs_normals(4, DFS_MAX_CS, DFS_MAX_STK)
+  integer(IK), save :: dfs_n_cs(DFS_MAX_STK)
+  integer(IK), save :: dfs_so3dep(DFS_MAX_STK)
+  real(RK),    save :: dfs_K_pref(4, 4, DFS_MAX_STK)
+  integer(IK), save :: dfs_rem_m(MAX_NMOL, DFS_MAX_STK)
+  integer(IK), save :: dfs_rem_p(MAX_NMOL, DFS_MAX_STK)
+  integer(IK), save :: dfs_n_rem(DFS_MAX_STK)
+  integer(IK), save :: dfs_perm(MAX_NMOL, DFS_MAX_STK)
+  integer(IK), save :: dfs_slvl(DFS_MAX_STK)
+  logical,     save :: dfs_fa_ok(DFS_MAX_STK)
+  real(RK),    save :: dfs_Fa(MAX_NMOL, MAX_NMOL, DFS_MAX_STK)
 
 !| Molecule-type specification.  sym(napm, nsym-1) lists atom permutations for sym ops 2..nsym.
   type bb_list_so3_mol_spec
@@ -489,9 +504,7 @@ contains
     real(RK),    intent(in)    :: X(*), Y(*)
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    iso_hp_sz = 0_IK
-    iso_hp_push_count = 0_IK
-    call iso_bb(q, W, S, X, Y)
+    call dfs_so3_joint(q, W, S, X, Y)
   end subroutine bb_list_so3_run_iso
 
 !| Core IsometryOpt branch-and-bound over SO(3).
@@ -1235,5 +1248,460 @@ contains
     end do
     perm_out(1:nm) = perm_best(1:nm)
   end subroutine lap_firstlex
+
+!| Joint sigma-SO3 DFS B&B (matches mobbrmsd_so3_v2.py solve()).
+!
+!  Finds  max_{sigma, q in S^3}  sum_i q^T K[i,sigma(i)] q
+!  by interleaving SO3 constraint-set splits and sigma (permutation) branching.
+!
+!  **Algorithm**:
+!  1. Warmstart AO: alternating sigma-R optimisation from q=[1,0,0,0].
+!  2. Build initial Fa for the hemisphere CS = {q : q_0 >= 0}.
+!  3. DFS loop (LIFO stack):
+!     - If so3_depth < d_init (=3) and rem_mols non-empty: octant SO3 split.
+!     - Else if rem_mols non-empty: sigma branch on the max-spread molecule.
+!     - Else (sigma leaf): refine SO3 until cu_pref converges or depth >= d_conv.
+!
+!  UB = cu_prefix + xL_rem  where
+!    cu_prefix = constrained_ub(K_pref, CS)  (sigma_level>0)
+!    xL_rem    = max-weight LAP on Fa(rem_mols x rem_pos, CS)
+!
+!  Fa is propagated by row/col deletion during sigma-DFS and rebuilt lazily after
+!  each SO3 split (CS change).  Cross-kind Fa entries are zero; LAP naturally
+!  assigns within-kind.
+  subroutine dfs_so3_joint(q, W, S, X, Y)
+    integer(IK), intent(in)    :: q(*)
+    real(RK),    intent(inout) :: W(*)
+    integer(IK), intent(inout) :: S(*)
+    real(RK),    intent(in)    :: X(*), Y(*)
+
+    integer(IK), parameter :: D_INIT   = 4_IK  ! 3 axis-aligned + 1 radial = 16 initial cells
+    integer(IK), parameter :: D_CONV   = 60_IK
+    integer(IK), parameter :: MAX_ITER = 1000000_IK
+    integer(IK), parameter :: MAX_AO   = 50_IK
+    real(RK),    parameter :: TOL      = 1.0E-10_RK
+    real(RK),    parameter :: TCONV    = 1.0E-6_RK
+
+    ! Multi-kind setup
+    integer(IK) :: nkind, ntot
+    integer(IK) :: kind_off_arr(MAX_NMOL), kind_nmol_arr(MAX_NMOL)
+    integer(IK) :: kind_woff_arr(MAX_NMOL), kind_cb_arr(MAX_NMOL), kind_cl_arr(MAX_NMOL)
+    integer(IK) :: kind_nsym_arr(MAX_NMOL)
+    integer(IK) :: flat_kind_arr(MAX_NMOL), flat_local_arr(MAX_NMOL)
+
+    ! Warmstart AO locals
+    integer(IK) :: mols_k(MAX_NMOL), pos_k(MAX_NMOL), perm_k(MAX_NMOL)
+    real(RK)    :: Fa_k(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: q_cur(4), q_new(4), lam4_ws(4), V4_ws(4, 4)
+    real(RK)    :: K_tot(4, 4), val_new, val_best
+    integer(IK) :: perm_tmp(MAX_NMOL), perm_best(MAX_NMOL), perm_prev(MAX_NMOL)
+    real(RK)    :: q_cjg(4), Cij_ws(3, 3), Kij_ws(4, 4)
+
+    ! DFS stack frame locals
+    integer(IK) :: stkp
+    real(RK)    :: fr_norm(4, DFS_MAX_CS)
+    integer(IK) :: fr_ncs, fr_sd, fr_slvl, fr_nr
+    real(RK)    :: fr_Kp(4, 4)
+    integer(IK) :: fr_rm(MAX_NMOL), fr_rp(MAX_NMOL), fr_pm(MAX_NMOL)
+    logical     :: fr_faok
+    real(RK)    :: fr_Fa(MAX_NMOL, MAX_NMOL)
+
+    ! Working variables
+    real(RK)    :: cu_pref, xl_rem, ub, val_leaf, cu_leaf, sprd, max_sprd, nrm
+    integer(IK) :: n_nodes, mol_idx, mol, pos, ia, ib, ia_l, ib_l, it, jj
+    integer(IK) :: f_ax, nr_next
+    real(RK)    :: nnrm(4), lam4(4), V4(4, 4)
+    real(RK)    :: q_best(4)   ! best quaternion found so far (for radial split at fr_sd=3)
+    integer(IK) :: rm_nx(MAX_NMOL), rp_nx(MAX_NMOL), pm_nx(MAX_NMOL)
+    real(RK)    :: Fa_no_mol(MAX_NMOL, MAX_NMOL), Fa_ch(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: Fa_neg(MAX_NMOL, MAX_NMOL), Wh(2 * MAX_NMOL + 10)
+    integer(IK) :: prm_rem(MAX_NMOL)
+    real(RK)    :: Kadd(4, 4), Cij(3, 3), Kij(4, 4)
+    integer(IK) :: ka, ia_loc, ib_loc, addr
+    integer(IK) :: k, off_k, nmol_k, woff_k, cb_k, cl_k
+    real(RK)    :: Fa_init(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: norm_hem(4, 1)
+
+    ! --- 1. Setup per-kind lookup tables ---
+    nkind = q(QI_NKIND)
+    ntot  = q(QI_TNMOL)
+    kind_off_arr(1) = 0_IK
+    do k = 1, nkind
+      kind_nmol_arr(k) = kind_nmol(q, k)
+      kind_woff_arr(k) = xcov_woff(q, k)
+      kind_cb_arr(k)   = xcov_cb(q, k)
+      kind_cl_arr(k)   = xcov_cl(q, k)
+      kind_nsym_arr(k) = kind_nsym(q, k)
+      if (k < nkind) kind_off_arr(k + 1) = kind_off_arr(k) + kind_nmol_arr(k)
+    end do
+    do k = 1, nkind
+      off_k  = kind_off_arr(k)
+      nmol_k = kind_nmol_arr(k)
+      do ia = 1, nmol_k
+        flat_kind_arr(off_k + ia)  = k
+        flat_local_arr(off_k + ia) = ia
+      end do
+    end do
+
+    ! --- 2. Warmstart AO (identical to iso_bb warmstart) ---
+    q_cur    = [RONE, RZERO, RZERO, RZERO]
+    q_best   = [RONE, RZERO, RZERO, RZERO]
+    val_best = -RHUGE
+    iso_best_rot = reshape([RONE, RZERO, RZERO, RZERO, RONE, RZERO, RZERO, RZERO, RONE], [3, 3])
+    do ia = 1, ntot; perm_best(ia) = ia; end do
+    perm_prev(1:ntot) = -1_IK
+
+    do it = 1, MAX_AO
+      q_cjg = q_cur; q_cjg(2:4) = -q_cjg(2:4)
+      K_tot = RZERO
+      do k = 1, nkind
+        off_k  = kind_off_arr(k)
+        nmol_k = kind_nmol_arr(k)
+        woff_k = kind_woff_arr(k)
+        cb_k   = kind_cb_arr(k)
+        cl_k   = kind_cl_arr(k)
+        do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
+        call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q_cjg, Fa_k)
+        call lap_firstlex(nmol_k, Fa_k, perm_k)
+        do ia = 1, nmol_k
+          ib   = perm_k(ia)
+          addr = woff_k + cl_k * (ib - 1) + cb_k * (ia - 1) + 1
+          Cij_ws = RESHAPE(W(addr:addr + 8), [3, 3])
+          call build_K(Cij_ws, Kij_ws); K_tot = K_tot + Kij_ws
+        end do
+        perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
+      end do
+      call eigh4(K_tot, lam4_ws, V4_ws)
+      q_new   = V4_ws(:, 4); if (q_new(1) < RZERO) q_new = -q_new
+      val_new = lam4_ws(4)
+      if (val_new > val_best) then
+        val_best = val_new
+        perm_best(1:ntot) = perm_tmp(1:ntot)
+        call iso_quat_rot(q_new, iso_best_rot)
+        q_best = q_new
+      end if
+      if (ALL(perm_tmp(1:ntot) == perm_prev(1:ntot))) exit
+      perm_prev(1:ntot) = perm_tmp(1:ntot)
+      q_cur = q_new
+    end do
+    W(W_UPPERBOUND) = -val_best
+    S(1:ntot) = perm_best(1:ntot)
+
+    ! --- 3. Build initial Fa for hemisphere CS ---
+    norm_hem(:, 1) = [RONE, RZERO, RZERO, RZERO]
+    call dfs_build_fa(ntot, [(ia, ia = 1, ntot)], [(ia, ia = 1, ntot)], norm_hem, 1_IK, Fa_init)
+
+    ! --- 4. Push root frame ---
+    stkp = 1_IK
+    dfs_normals(:, 1, stkp) = [RONE, RZERO, RZERO, RZERO]
+    dfs_n_cs(stkp)    = 1_IK
+    dfs_so3dep(stkp)  = 0_IK
+    dfs_K_pref(:, :, stkp) = RZERO
+    do ia = 1, ntot
+      dfs_rem_m(ia, stkp) = ia
+      dfs_rem_p(ia, stkp) = ia
+    end do
+    dfs_n_rem(stkp) = ntot
+    dfs_perm(:, stkp) = 0_IK
+    dfs_slvl(stkp) = 0_IK
+    dfs_fa_ok(stkp) = .true.
+    dfs_Fa(1:ntot, 1:ntot, stkp) = Fa_init(1:ntot, 1:ntot)
+
+    ! --- 5. Main DFS loop ---
+    n_nodes = 0_IK
+    do while (stkp > 0 .and. n_nodes < MAX_ITER)
+
+      ! Pop frame
+      fr_norm(:, 1:dfs_n_cs(stkp)) = dfs_normals(:, 1:dfs_n_cs(stkp), stkp)
+      fr_ncs  = dfs_n_cs(stkp)
+      fr_sd   = dfs_so3dep(stkp)
+      fr_Kp   = dfs_K_pref(:, :, stkp)
+      fr_nr   = dfs_n_rem(stkp)
+      if (fr_nr > 0) then
+        fr_rm(1:fr_nr) = dfs_rem_m(1:fr_nr, stkp)
+        fr_rp(1:fr_nr) = dfs_rem_p(1:fr_nr, stkp)
+      end if
+      fr_pm   = dfs_perm(:, stkp)
+      fr_slvl = dfs_slvl(stkp)
+      fr_faok = dfs_fa_ok(stkp)
+      if (fr_nr > 0) fr_Fa(1:fr_nr, 1:fr_nr) = dfs_Fa(1:fr_nr, 1:fr_nr, stkp)
+      stkp = stkp - 1_IK
+      n_nodes = n_nodes + 1_IK
+
+      ! Lazy Fa rebuild after SO3 split
+      if (.not. fr_faok .and. fr_nr > 0) then
+        call dfs_build_fa(fr_nr, fr_rm(1:fr_nr), fr_rp(1:fr_nr), &
+                          fr_norm, fr_ncs, fr_Fa)
+      end if
+
+      ! Compute upper bound: UB = cu_prefix + xL_rem
+      if (fr_slvl > 0) then
+        call eigh4(fr_Kp, lam4, V4)
+        call constrained_upper_flat(fr_Kp, lam4, V4, fr_norm(1, 1), fr_ncs, TOL, cu_pref)
+      else
+        cu_pref = RZERO
+      end if
+
+      if (fr_nr > 0) then
+        ! Use xL_root (which correctly handles LD=MAX_NMOL) on negated Fa to get max matching.
+        Fa_neg(1:fr_nr, 1:fr_nr) = -fr_Fa(1:fr_nr, 1:fr_nr)
+        call xL_root(fr_nr, Fa_neg, xl_rem, prm_rem)
+        xl_rem = -xl_rem   ! negate back: xL_root gives min(-Fa) = -(max Fa)
+        ub = cu_pref + xl_rem
+      else
+        ub = cu_pref
+      end if
+
+      val_best = -W(W_UPPERBOUND)
+      if (ub <= val_best + TOL) cycle
+
+      ! Branching decision
+      if (fr_sd < D_INIT .and. fr_nr > 0) then
+        ! Phase 1: 16-way halfplane+radial SO3 split
+        !   fr_sd=0,1,2: axis-aligned halfplane splits (q_1, q_2, q_3)
+        !   fr_sd=3    : radial SB split along q_best (warmstart optimal quaternion)
+        if (fr_sd < 3) then
+          ! Halfplane split on q_{fr_sd+1}
+          f_ax = fr_sd + 2_IK   ! fr_sd=0→2=q_1, fr_sd=1→3=q_2, fr_sd=2→4=q_3
+          if (stkp <= DFS_MAX_STK - 2) then
+            ! Push R child: negative halfspace
+            stkp = stkp + 1_IK
+            dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
+            dfs_normals(:, fr_ncs + 1, stkp) = RZERO
+            dfs_normals(f_ax, fr_ncs + 1, stkp) = -RONE
+            dfs_n_cs(stkp)   = fr_ncs + 1_IK
+            dfs_so3dep(stkp) = fr_sd + 1_IK
+            dfs_K_pref(:, :, stkp) = fr_Kp
+            dfs_rem_m(1:fr_nr, stkp) = fr_rm(1:fr_nr)
+            dfs_rem_p(1:fr_nr, stkp) = fr_rp(1:fr_nr)
+            dfs_n_rem(stkp)  = fr_nr
+            dfs_perm(:, stkp) = fr_pm
+            dfs_slvl(stkp)   = fr_slvl
+            dfs_fa_ok(stkp)  = .false.
+            ! Push L child: positive halfspace (explored first, LIFO)
+            stkp = stkp + 1_IK
+            dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
+            dfs_normals(:, fr_ncs + 1, stkp) = RZERO
+            dfs_normals(f_ax, fr_ncs + 1, stkp) = RONE
+            dfs_n_cs(stkp)   = fr_ncs + 1_IK
+            dfs_so3dep(stkp) = fr_sd + 1_IK
+            dfs_K_pref(:, :, stkp) = fr_Kp
+            dfs_rem_m(1:fr_nr, stkp) = fr_rm(1:fr_nr)
+            dfs_rem_p(1:fr_nr, stkp) = fr_rp(1:fr_nr)
+            dfs_n_rem(stkp)  = fr_nr
+            dfs_perm(:, stkp) = fr_pm
+            dfs_slvl(stkp)   = fr_slvl
+            dfs_fa_ok(stkp)  = .false.
+          end if
+        else
+          ! Radial SB split along q_best (dynamic, toward warmstart optimal rotation)
+          nnrm = q_best
+          if (nnrm(1) < RZERO) nnrm = -nnrm
+          nrm = SQRT(SUM(nnrm**2))
+          if (nrm > 1.0E-14_RK) nnrm = nnrm / nrm
+          if (stkp <= DFS_MAX_STK - 2) then
+            ! Push R child: -nnrm halfspace
+            stkp = stkp + 1_IK
+            dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
+            dfs_normals(:, fr_ncs + 1, stkp) = -nnrm
+            dfs_n_cs(stkp)   = fr_ncs + 1_IK
+            dfs_so3dep(stkp) = fr_sd + 1_IK
+            dfs_K_pref(:, :, stkp) = fr_Kp
+            dfs_rem_m(1:fr_nr, stkp) = fr_rm(1:fr_nr)
+            dfs_rem_p(1:fr_nr, stkp) = fr_rp(1:fr_nr)
+            dfs_n_rem(stkp)  = fr_nr
+            dfs_perm(:, stkp) = fr_pm
+            dfs_slvl(stkp)   = fr_slvl
+            dfs_fa_ok(stkp)  = .false.
+            ! Push L child: +nnrm halfspace (explored first, LIFO)
+            stkp = stkp + 1_IK
+            dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
+            dfs_normals(:, fr_ncs + 1, stkp) = nnrm
+            dfs_n_cs(stkp)   = fr_ncs + 1_IK
+            dfs_so3dep(stkp) = fr_sd + 1_IK
+            dfs_K_pref(:, :, stkp) = fr_Kp
+            dfs_rem_m(1:fr_nr, stkp) = fr_rm(1:fr_nr)
+            dfs_rem_p(1:fr_nr, stkp) = fr_rp(1:fr_nr)
+            dfs_n_rem(stkp)  = fr_nr
+            dfs_perm(:, stkp) = fr_pm
+            dfs_slvl(stkp)   = fr_slvl
+            dfs_fa_ok(stkp)  = .false.
+          end if
+        end if
+
+      else if (fr_nr > 0) then
+        ! Sigma branch: assign the molecule with max spread first
+        mol_idx  = 1_IK
+        max_sprd = -RHUGE
+        do ia = 1, fr_nr
+          sprd = MAXVAL(fr_Fa(ia, 1:fr_nr)) - MINVAL(fr_Fa(ia, 1:fr_nr))
+          if (sprd > max_sprd) then; max_sprd = sprd; mol_idx = ia; end if
+        end do
+        mol = fr_rm(mol_idx)
+
+        ! Fa_no_mol = fr_Fa with row mol_idx deleted
+        ia_l = 0_IK
+        do ia = 1, fr_nr
+          if (ia == mol_idx) cycle
+          ia_l = ia_l + 1_IK
+          Fa_no_mol(ia_l, 1:fr_nr) = fr_Fa(ia, 1:fr_nr)
+        end do
+
+        ! rem_m_next = fr_rm without entry at mol_idx
+        nr_next = fr_nr - 1_IK
+        ia_l = 0_IK
+        do ia = 1, fr_nr
+          if (ia == mol_idx) cycle
+          ia_l = ia_l + 1_IK; rm_nx(ia_l) = fr_rm(ia)
+        end do
+
+        ! Kind/local index for mol
+        ka     = flat_kind_arr(mol)
+        ia_loc = flat_local_arr(mol)
+        woff_k = kind_woff_arr(ka)
+        cb_k   = kind_cb_arr(ka)
+        cl_k   = kind_cl_arr(ka)
+
+        ! Push one child per remaining position (within same kind)
+        do ib = 1, fr_nr
+          pos = fr_rp(ib)
+          if (flat_kind_arr(pos) /= ka) cycle   ! skip cross-kind assignments
+          ib_loc = flat_local_arr(pos)
+
+          ! K matrix for (mol_local, pos_local), sym_s=1
+          addr = woff_k + cl_k * (ib_loc - 1) + cb_k * (ia_loc - 1) + 1
+          Cij = RESHAPE(W(addr:addr + 8), [3, 3])
+          call build_K(Cij, Kadd)
+
+          ! Fa_ch = Fa_no_mol with column ib deleted
+          ib_l = 0_IK
+          do jj = 1, fr_nr
+            if (jj == ib) cycle
+            ib_l = ib_l + 1_IK
+            Fa_ch(1:nr_next, ib_l) = Fa_no_mol(1:nr_next, jj)
+          end do
+
+          ! rem_p_next = fr_rp without entry at ib
+          ib_l = 0_IK
+          do jj = 1, fr_nr
+            if (jj == ib) cycle
+            ib_l = ib_l + 1_IK; rp_nx(ib_l) = fr_rp(jj)
+          end do
+
+          ! perm_next: local position assignment for mol at flat index mol
+          pm_nx = fr_pm; pm_nx(mol) = ib_loc
+
+          if (stkp >= DFS_MAX_STK) exit
+          stkp = stkp + 1_IK
+          dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
+          dfs_n_cs(stkp)   = fr_ncs
+          dfs_so3dep(stkp) = fr_sd
+          dfs_K_pref(:, :, stkp) = fr_Kp + Kadd
+          if (nr_next > 0) then
+            dfs_rem_m(1:nr_next, stkp) = rm_nx(1:nr_next)
+            dfs_rem_p(1:nr_next, stkp) = rp_nx(1:nr_next)
+          end if
+          dfs_n_rem(stkp)  = nr_next
+          dfs_perm(:, stkp) = pm_nx
+          dfs_slvl(stkp)   = fr_slvl + 1_IK
+          dfs_fa_ok(stkp)  = .true.
+          if (nr_next > 0) dfs_Fa(1:nr_next, 1:nr_next, stkp) = Fa_ch(1:nr_next, 1:nr_next)
+        end do
+
+      else
+        ! Sigma leaf: all molecules assigned; refine SO3 until convergence.
+        ! lam4/V4 were set by eigh4 in the UB block above (fr_slvl >= 1 here).
+        val_leaf = lam4(4)
+        val_best = -W(W_UPPERBOUND)
+        if (val_leaf > val_best) then
+          W(W_UPPERBOUND) = -val_leaf
+          S(1:ntot) = fr_pm(1:ntot)
+          call iso_quat_rot(V4(:, 4), iso_best_rot)
+          q_best = V4(:, 4); if (q_best(1) < RZERO) q_best = -q_best
+        end if
+
+        ! constrained_ub of K_pref in this CS
+        call constrained_upper_flat(fr_Kp, lam4, V4, fr_norm(1, 1), fr_ncs, TOL, cu_leaf)
+
+        if (fr_sd >= D_CONV) cycle
+        if (ABS(cu_leaf - val_leaf) < TCONV) cycle
+        val_best = -W(W_UPPERBOUND)
+        if (cu_leaf <= val_best + TOL) cycle
+
+        ! SB split guided by max eigenvector of K_pref
+        nnrm = V4(:, 4)
+        if (nnrm(1) < RZERO) nnrm = -nnrm
+        nrm = SQRT(SUM(nnrm**2))
+        if (nrm > 1.0E-14_RK) nnrm = nnrm / nrm
+
+        if (stkp <= DFS_MAX_STK - 2) then
+          ! Push R child: -nnrm halfspace
+          stkp = stkp + 1_IK
+          dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
+          dfs_normals(:, fr_ncs + 1, stkp) = -nnrm
+          dfs_n_cs(stkp)   = fr_ncs + 1_IK
+          dfs_so3dep(stkp) = fr_sd + 1_IK
+          dfs_K_pref(:, :, stkp) = fr_Kp
+          dfs_n_rem(stkp)  = 0_IK
+          dfs_perm(:, stkp) = fr_pm
+          dfs_slvl(stkp)   = fr_slvl
+          dfs_fa_ok(stkp)  = .false.
+          ! Push L child: +nnrm halfspace (explored first)
+          stkp = stkp + 1_IK
+          dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
+          dfs_normals(:, fr_ncs + 1, stkp) = nnrm
+          dfs_n_cs(stkp)   = fr_ncs + 1_IK
+          dfs_so3dep(stkp) = fr_sd + 1_IK
+          dfs_K_pref(:, :, stkp) = fr_Kp
+          dfs_n_rem(stkp)  = 0_IK
+          dfs_perm(:, stkp) = fr_pm
+          dfs_slvl(stkp)   = fr_slvl
+          dfs_fa_ok(stkp)  = .false.
+        end if
+      end if
+    end do
+
+    iso_debug_last_nodes = n_nodes
+
+  contains
+
+    ! Build Fa_out(ia,ib) = max_s constrained_upper_flat(K_s[rem_m(ia), rem_p(ib)], CS)
+    ! Cross-kind entries are set to zero (never assigned by LAP).
+    subroutine dfs_build_fa(n_rem, rem_m, rem_p, normals, n_cs, Fa_out)
+      integer(IK), intent(in)  :: n_rem, rem_m(n_rem), rem_p(n_rem), n_cs
+      real(RK),    intent(in)  :: normals(4, *)
+      real(RK),    intent(out) :: Fa_out(MAX_NMOL, MAX_NMOL)
+      integer(IK) :: ia2, ib2, ig_m, ig_p, ka2, kb2, ia_loc2, ib_loc2
+      integer(IK) :: woff2, cb2, cl2, nsym2, s, addr2
+      real(RK)    :: Cij2(3, 3), Kij2(4, 4), lam2(4), V2(4, 4), cu2, val_max2
+      Fa_out(1:n_rem, 1:n_rem) = RZERO
+      do ib2 = 1, n_rem
+        ig_p  = rem_p(ib2)
+        kb2   = flat_kind_arr(ig_p)
+        ib_loc2 = flat_local_arr(ig_p)
+        do ia2 = 1, n_rem
+          ig_m = rem_m(ia2)
+          ka2  = flat_kind_arr(ig_m)
+          if (ka2 /= kb2) cycle           ! cross-kind: leave as zero
+          ia_loc2 = flat_local_arr(ig_m)
+          woff2 = kind_woff_arr(ka2)
+          cb2   = kind_cb_arr(ka2)
+          cl2   = kind_cl_arr(ka2)
+          nsym2 = kind_nsym_arr(ka2)
+          val_max2 = -RHUGE
+          do s = 1, nsym2
+            addr2 = woff2 + cl2 * (ib_loc2 - 1) + cb2 * (ia_loc2 - 1) + DD * (s - 1) + 1
+            Cij2 = RESHAPE(W(addr2:addr2 + 8), [3, 3])
+            call build_K(Cij2, Kij2)
+            call eigh4(Kij2, lam2, V2)
+            call constrained_upper_flat(Kij2, lam2, V2, normals(1, 1), n_cs, TOL, cu2)
+            if (cu2 > val_max2) val_max2 = cu2
+          end do
+          Fa_out(ia2, ib2) = val_max2
+        end do
+      end do
+    end subroutine dfs_build_fa
+
+  end subroutine dfs_so3_joint
 
 end module mod_bb_list_so3
