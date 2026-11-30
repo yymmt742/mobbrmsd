@@ -49,7 +49,7 @@ contains
       call bb_list_so3_setup(b%q, W, S, X, Y)
       call cpu_time(t0)
       if (use_greedy) then
-        call bb_list_so3_run_greedy(b%q, W, S)
+        call bb_list_so3_run(b%q, W, S, greedy=.true.)
       else
         call bb_list_so3_run_iso(b%q, W, S, X, Y)
       end if

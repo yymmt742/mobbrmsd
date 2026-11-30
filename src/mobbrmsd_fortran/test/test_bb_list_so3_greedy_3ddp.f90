@@ -27,7 +27,7 @@ program test_bb_list_so3_greedy_3ddp
     do itrial = 1, N_TRIAL
       call fill_coords(nmol, itrial, X, Y)
       call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run_greedy(b%q, W, S)
+      call bb_list_so3_run(b%q, W, S, greedy=.true.)
       bb_val = -W(bb_list_so3_INDEX_UPPERBOUND)
       call brute_force_max(nmol, X, Y, bf_val)
       if (ABS(bf_val - bb_val) <= 1.0E-4_RK) then

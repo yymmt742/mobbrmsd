@@ -38,7 +38,6 @@ module mod_bb_list_so3
   public :: bb_list_so3_run_iso
   public :: bb_list_so3_run_joint
   public :: bb_list_so3_run
-  public :: bb_list_so3_run_greedy
   public :: iso_debug_last_nodes
   public :: iso_best_rot
   public :: bb_list_so3_upperbound
@@ -503,42 +502,36 @@ contains
 !
 !  No-op for D≠3 or total_nmol outside [1, MAX_NMOL].
 !  Max iterations: 1 000 000 (IsometryOpt C++ default; do not change without profiling).
-  subroutine bb_list_so3_run_iso(q, W, S, X, Y)
-    integer(IK), intent(in)    :: q(*)
-    real(RK),    intent(inout) :: W(*)
-    integer(IK), intent(inout) :: S(*)
-    real(RK),    intent(in)    :: X(*), Y(*)
+  subroutine bb_list_so3_run_iso(q, W, S, X, Y, greedy)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    real(RK),    intent(in)           :: X(*), Y(*)
+    logical,     intent(in), optional :: greedy
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    call dfs_so3_joint(q, W, S)
+    call dfs_so3_joint(q, W, S, greedy_ws=greedy)
   end subroutine bb_list_so3_run_iso
 
-  subroutine bb_list_so3_run_joint(q, W, S)
-    integer(IK), intent(in)    :: q(*)
-    real(RK),    intent(inout) :: W(*)
-    integer(IK), intent(inout) :: S(*)
+  subroutine bb_list_so3_run_joint(q, W, S, greedy)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    logical,     intent(in), optional :: greedy
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    call dfs_so3_joint(q, W, S)
+    call dfs_so3_joint(q, W, S, greedy_ws=greedy)
   end subroutine bb_list_so3_run_joint
 
-  subroutine bb_list_so3_run(q, W, S)
-    integer(IK), intent(in)    :: q(*)
-    real(RK),    intent(inout) :: W(*)
-    integer(IK), intent(inout) :: S(*)
+  subroutine bb_list_so3_run(q, W, S, greedy)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    logical,     intent(in), optional :: greedy
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    call dfs_so3_joint(q, W, S)
+    call dfs_so3_joint(q, W, S, greedy_ws=greedy)
   end subroutine bb_list_so3_run
-
-  subroutine bb_list_so3_run_greedy(q, W, S)
-    integer(IK), intent(in)    :: q(*)
-    real(RK),    intent(inout) :: W(*)
-    integer(IK), intent(inout) :: S(*)
-    if (D /= 3) return
-    if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    call dfs_so3_joint(q, W, S, greedy_ws=.true.)
-  end subroutine bb_list_so3_run_greedy
 
 !| Core IsometryOpt branch-and-bound over SO(3).
 !
