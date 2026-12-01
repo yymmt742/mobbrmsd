@@ -1,12 +1,41 @@
 # -*- coding: utf-8 -*-
 """mobbrmsd driver routine"""
 
+import json
 import numpy
 import numpy.typing as npt
 import networkx
+from pathlib import Path
 from typing import Union, Optional, List, Any
 from tqdm import trange
-from .dataclass import molecules, molecular_system
+from .dataclass import molecules, molecular_system, _sort_species_structurally
+
+_DISPATCH_FILE = Path(__file__).parent / "_dispatch.json"
+
+
+def _load_dispatch_thresholds():
+    with open(_DISPATCH_FILE) as _f:
+        _data = json.load(_f)
+    return [(e["n_apm_min"], e["n_mol_threshold"]) for e in _data["thresholds"]]
+
+
+_DISPATCH_THRESHOLDS = _load_dispatch_thresholds()
+
+
+def _auto_use_so3(mols_list) -> bool:
+    """Return True when SO3-BB is expected to be faster than vanilla B&B.
+
+    Applies the empirical dispatch table from _dispatch.json.
+    Rule: sort thresholds by decreasing n_apm_min; use SO3 when
+    max(n_mol) across species reaches the threshold for the system's
+    max n_apm.
+    """
+    n_mol_max = max(m.n_mol for m in mols_list)
+    n_apm_max = max(m.n_apm for m in mols_list)
+    for n_apm_min, thr in _DISPATCH_THRESHOLDS:
+        if n_apm_max >= n_apm_min:
+            return n_mol_max >= thr
+    return False
 
 
 class mobbrmsd_result:
@@ -375,7 +404,7 @@ class mobbrmsd:
         self,
         mols: molecular_system,
         d: int = 3,
-        use_so3: bool = False,
+        use_so3: Union[bool, str] = "auto",
         greedy: bool = False,
     ) -> None:
 
@@ -383,11 +412,26 @@ class mobbrmsd:
             mols = molecular_system([mols])
         self.mols = mols
 
-        # Extract atom_order for transparent coordinate reordering
-        if mols.atom_order is not None:
-            self._atom_order = numpy.asarray(mols.atom_order, dtype=numpy.intp)
-        else:
+        if not isinstance(mols, molecular_system):
+            raise ValueError(f"mols must be molecular_system, got {type(mols)}")
+
+        # Sort species ascending n_mol (improves pruning; ordering effect up to 35x on vanilla)
+        mols_list = list(mols.mols)
+        natom_total = sum(m.n_apm * m.n_mol for m in mols_list)
+        ao_in = (
+            numpy.asarray(mols.atom_order, dtype=numpy.intp)
+            if mols.atom_order is not None
+            else numpy.arange(natom_total, dtype=numpy.intp)
+        )
+        sorted_mols, sorted_ao = _sort_species_structurally(mols_list, ao_in)
+        if mols.atom_order is None and numpy.array_equal(sorted_ao, ao_in):
             self._atom_order = None
+        else:
+            self._atom_order = sorted_ao
+
+        # Auto dispatch
+        if use_so3 == "auto":
+            use_so3 = _auto_use_so3(sorted_mols)
 
         def add_molecule(m: molecules):
             ret = [m.n_apm, m.n_mol]
@@ -404,10 +448,8 @@ class mobbrmsd:
                 ret += [sym.shape[0] + 1] + sym.flatten().tolist()
             return ret
 
-        if not isinstance(mols, molecular_system):
-            raise ValueError(f"mols must be molecular_system, got {type(mols)}")
         ms = []
-        for m in mols.mols:
+        for m in sorted_mols:
             ms += add_molecule(m)
 
         self.use_so3 = bool(use_so3)
