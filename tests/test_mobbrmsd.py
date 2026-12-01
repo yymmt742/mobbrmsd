@@ -2,8 +2,36 @@ import numpy
 import pytest
 import networkx
 from mobbrmsd.dataclass import molecules, molecular_system, _sort_species_by_variance
-from mobbrmsd.mobbrmsd import mobbrmsd
+from mobbrmsd.mobbrmsd import mobbrmsd, _auto_use_so3
 from mobbrmsd.demo._coord_generator import coord_generator
+
+# ---------------------------------------------------------------------------
+# Molecule definitions used across symmetry and dispatch tests
+# ---------------------------------------------------------------------------
+
+# Water H2O: atom order O(0), H1(1), H2(2).  H1 and H2 interchangeable (C2 axis).
+# No mirror symmetry included per test design.
+WATER_SYM = [[0, 2, 1]]
+
+# Hydrogen cyanide HCN: H(0), C(1), N(2).  All atoms distinct; no permutation symmetry.
+HCN_SYM = None
+
+# Methane CH4: C(0), H1(1), H2(2), H3(3), H4(4).
+# Rotational symmetry group A4 (12 elements, 11 non-identity proper rotations).
+# Mirror symmetry excluded per test design.
+METHANE_SYM = [
+    [0, 1, 3, 4, 2],  # (H2 H3 H4)
+    [0, 1, 4, 2, 3],  # (H2 H4 H3)
+    [0, 2, 1, 4, 3],  # (H1 H2)(H3 H4)
+    [0, 2, 3, 1, 4],  # (H1 H2 H3)
+    [0, 2, 4, 3, 1],  # (H1 H2 H4)
+    [0, 3, 1, 2, 4],  # (H1 H3 H2)
+    [0, 3, 2, 4, 1],  # (H1 H3 H4)
+    [0, 3, 4, 1, 2],  # (H1 H3)(H2 H4)
+    [0, 4, 1, 3, 2],  # (H1 H4 H2)
+    [0, 4, 2, 1, 3],  # (H1 H4 H3)
+    [0, 4, 3, 2, 1],  # (H1 H4)(H2 H3)
+]
 
 
 def make_cogen(d=3, seed=42):
@@ -691,3 +719,217 @@ class TestRunSO3:
         Ys = rng.standard_normal((3, 9, 3))
         mat = mobbrmsd(mols=ms, use_so3=True).batch_run(Xs, Ys)
         assert mat.shape == (3, 4)
+
+
+# ---------------------------------------------------------------------------
+# TestSymmetry — intramolecular symmetry: water, HCN, methane
+# ---------------------------------------------------------------------------
+
+class TestSymmetry:
+    """Correctness tests for molecular species with intramolecular symmetry.
+
+    Three cases:
+      * Water   H2O  (n_apm=3, C2 rotation only): sym = [[0, 2, 1]]
+      * HCN           (n_apm=3, all atoms distinct): sym = None
+      * Methane CH4   (n_apm=5, A4 proper rotations): 11 non-identity perms
+    """
+
+    # --- Water (H2O, C2 rotation, no mirror) ---
+
+    def test_water_sym_terminates(self):
+        rng = numpy.random.default_rng(10)
+        mols = molecules(n_apm=3, n_mol=4, sym=WATER_SYM)
+        x = rng.standard_normal((12, 3))
+        y = rng.standard_normal((12, 3))
+        ret = mobbrmsd(mols=mols, use_so3=False).run(x, y)
+        assert ret.is_finished()
+
+    def test_water_sym_rmsd_nonneg(self):
+        rng = numpy.random.default_rng(11)
+        mols = molecules(n_apm=3, n_mol=4, sym=WATER_SYM)
+        x = rng.standard_normal((12, 3))
+        y = rng.standard_normal((12, 3))
+        assert mobbrmsd(mols=mols, use_so3=False).run(x, y).rmsd() >= 0.0
+
+    def test_water_sym_self_zero(self):
+        rng = numpy.random.default_rng(12)
+        mols = molecules(n_apm=3, n_mol=4, sym=WATER_SYM)
+        x = rng.standard_normal((12, 3))
+        ret = mobbrmsd(mols=mols, use_so3=False).run(x, x)
+        assert ret.rmsd() == pytest.approx(0.0, abs=1e-6)
+
+    def test_water_sym_le_nosym(self):
+        """With H-swap symmetry, mobbRMSD(x,y) <= mobbRMSD without symmetry."""
+        rng = numpy.random.default_rng(13)
+        x = rng.standard_normal((12, 3))
+        y = rng.standard_normal((12, 3))
+        rmsd_sym   = mobbrmsd(mols=molecules(n_apm=3, n_mol=4, sym=WATER_SYM),  use_so3=False).run(x, y).rmsd()
+        rmsd_nosym = mobbrmsd(mols=molecules(n_apm=3, n_mol=4),                  use_so3=False).run(x, y).rmsd()
+        assert rmsd_sym <= rmsd_nosym + 1e-9
+
+    # --- HCN (no symmetry) ---
+
+    def test_hcn_nosym_terminates(self):
+        rng = numpy.random.default_rng(20)
+        mols = molecules(n_apm=3, n_mol=5, sym=HCN_SYM)
+        x = rng.standard_normal((15, 3))
+        y = rng.standard_normal((15, 3))
+        ret = mobbrmsd(mols=mols, use_so3=False).run(x, y)
+        assert ret.is_finished()
+
+    def test_hcn_nosym_self_zero(self):
+        rng = numpy.random.default_rng(21)
+        mols = molecules(n_apm=3, n_mol=5, sym=HCN_SYM)
+        x = rng.standard_normal((15, 3))
+        ret = mobbrmsd(mols=mols, use_so3=False).run(x, x)
+        assert ret.rmsd() == pytest.approx(0.0, abs=1e-6)
+
+    # --- Methane (CH4, A4 proper rotations, no mirror) ---
+
+    def test_methane_a4sym_terminates(self):
+        rng = numpy.random.default_rng(30)
+        mols = molecules(n_apm=5, n_mol=3, sym=METHANE_SYM)
+        x = rng.standard_normal((15, 3))
+        y = rng.standard_normal((15, 3))
+        ret = mobbrmsd(mols=mols, use_so3=False).run(x, y)
+        assert ret.is_finished()
+
+    def test_methane_a4sym_self_zero(self):
+        rng = numpy.random.default_rng(31)
+        mols = molecules(n_apm=5, n_mol=3, sym=METHANE_SYM)
+        x = rng.standard_normal((15, 3))
+        ret = mobbrmsd(mols=mols, use_so3=False).run(x, x)
+        assert ret.rmsd() == pytest.approx(0.0, abs=1e-6)
+
+    def test_methane_a4sym_le_nosym(self):
+        """A4 symmetry gives RMSD <= no-symmetry result."""
+        rng = numpy.random.default_rng(32)
+        x = rng.standard_normal((15, 3))
+        y = rng.standard_normal((15, 3))
+        rmsd_sym   = mobbrmsd(mols=molecules(n_apm=5, n_mol=3, sym=METHANE_SYM), use_so3=False).run(x, y).rmsd()
+        rmsd_nosym = mobbrmsd(mols=molecules(n_apm=5, n_mol=3),                   use_so3=False).run(x, y).rmsd()
+        assert rmsd_sym <= rmsd_nosym + 1e-9
+
+    def test_methane_a4sym_bounds_valid(self):
+        rng = numpy.random.default_rng(33)
+        mols = molecules(n_apm=5, n_mol=3, sym=METHANE_SYM)
+        x = rng.standard_normal((15, 3))
+        y = rng.standard_normal((15, 3))
+        ret = mobbrmsd(mols=mols, use_so3=False).run(x, y)
+        assert ret.lowerbound_as_rmsd() <= ret.rmsd() + 1e-9
+        assert ret.rmsd() <= ret.upperbound_as_rmsd() + 1e-9
+
+
+# ---------------------------------------------------------------------------
+# TestAutoDispatch — _auto_use_so3 and use_so3="auto" behavior
+# ---------------------------------------------------------------------------
+
+class TestAutoDispatch:
+    """Tests for the empirical auto-dispatch rule.
+
+    _dispatch.json thresholds (n_apm_max -> n_mol crossover):
+      n_apm >= 3 -> thr = 8
+      n_apm >= 2 -> thr = 11
+      n_apm >= 1 -> thr = 13
+
+    Note: thresholds were measured on molecules WITHOUT intramolecular symmetry.
+    With symmetry the crossover shifts (more molecules needed before SO3 wins),
+    so the current rule is conservative (may use SO3 slightly early).
+    """
+
+    # --- _auto_use_so3 unit tests ---
+
+    def _mols(self, n_apm, n_mol, sym=None):
+        return [molecules(n_apm=n_apm, n_mol=n_mol, sym=sym)]
+
+    def test_small_nmol_vanilla(self):
+        assert _auto_use_so3(self._mols(1, 5)) is False
+
+    def test_at_threshold_n_apm1(self):
+        assert _auto_use_so3(self._mols(1, 13)) is True
+
+    def test_below_threshold_n_apm1(self):
+        assert _auto_use_so3(self._mols(1, 12)) is False
+
+    def test_at_threshold_n_apm2(self):
+        assert _auto_use_so3(self._mols(2, 11)) is True
+
+    def test_below_threshold_n_apm2(self):
+        assert _auto_use_so3(self._mols(2, 10)) is False
+
+    def test_at_threshold_n_apm3(self):
+        assert _auto_use_so3(self._mols(3, 8)) is True
+
+    def test_below_threshold_n_apm3(self):
+        assert _auto_use_so3(self._mols(3, 7)) is False
+
+    def test_n_apm_max_governs_multispecies(self):
+        """n_apm_max=3 picks the lower threshold (8) even if one species has n_apm=1."""
+        mols_list = [molecules(n_apm=1, n_mol=2), molecules(n_apm=3, n_mol=8)]
+        assert _auto_use_so3(mols_list) is True
+
+    # --- Water with sym: dispatch by n_mol, sym does not affect threshold ---
+
+    def test_water_small_auto_vanilla(self):
+        mols = molecules(n_apm=3, n_mol=5, sym=WATER_SYM)
+        mm = mobbrmsd(mols=mols)
+        assert mm.use_so3 is False
+
+    def test_water_large_auto_so3(self):
+        mols = molecules(n_apm=3, n_mol=8, sym=WATER_SYM)
+        mm = mobbrmsd(mols=mols)
+        assert mm.use_so3 is True
+
+    def test_water_explicit_override(self):
+        mols = molecules(n_apm=3, n_mol=8, sym=WATER_SYM)
+        assert mobbrmsd(mols=mols, use_so3=False).use_so3 is False
+        assert mobbrmsd(mols=mols, use_so3=True).use_so3 is True
+
+    # --- HCN (no sym): same thresholds as plain n_apm=3 ---
+
+    def test_hcn_small_auto_vanilla(self):
+        mols = molecules(n_apm=3, n_mol=5, sym=HCN_SYM)
+        assert mobbrmsd(mols=mols).use_so3 is False
+
+    def test_hcn_large_auto_so3(self):
+        mols = molecules(n_apm=3, n_mol=8, sym=HCN_SYM)
+        assert mobbrmsd(mols=mols).use_so3 is True
+
+    # --- Methane (A4 sym, n_apm=5): n_apm_max=5 falls into n_apm>=3 -> thr=8 ---
+
+    def test_methane_small_auto_vanilla(self):
+        mols = molecules(n_apm=5, n_mol=5, sym=METHANE_SYM)
+        assert mobbrmsd(mols=mols).use_so3 is False
+
+    def test_methane_large_auto_so3(self):
+        mols = molecules(n_apm=5, n_mol=8, sym=METHANE_SYM)
+        assert mobbrmsd(mols=mols).use_so3 is True
+
+    # --- Correctness: auto-dispatched run still returns valid RMSD ---
+
+    def test_water_auto_run_valid(self):
+        rng = numpy.random.default_rng(40)
+        mols = molecules(n_apm=3, n_mol=4, sym=WATER_SYM)
+        x = rng.standard_normal((12, 3))
+        y = rng.standard_normal((12, 3))
+        ret = mobbrmsd(mols=mols).run(x, y)
+        assert ret.rmsd() >= 0.0
+        assert ret.is_finished()
+
+    def test_hcn_auto_run_valid(self):
+        rng = numpy.random.default_rng(41)
+        mols = molecules(n_apm=3, n_mol=4, sym=HCN_SYM)
+        x = rng.standard_normal((12, 3))
+        y = rng.standard_normal((12, 3))
+        ret = mobbrmsd(mols=mols).run(x, y)
+        assert ret.rmsd() >= 0.0
+        assert ret.is_finished()
+
+    def test_methane_auto_run_valid(self):
+        rng = numpy.random.default_rng(42)
+        mols = molecules(n_apm=5, n_mol=3, sym=METHANE_SYM)
+        x = rng.standard_normal((15, 3))
+        y = rng.standard_normal((15, 3))
+        ret = mobbrmsd(mols=mols).run(x, y)
+        assert ret.rmsd() >= 0.0
+        assert ret.is_finished()

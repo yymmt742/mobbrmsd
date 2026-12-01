@@ -1,9 +1,10 @@
 {
   "note": "Empirical SO3 dispatch thresholds derived from multi-species benchmark (Phase 1+2, 2026-12-01). Entries are tested in order; the first entry whose n_apm_min <= n_apm_max of the system wins.",
+  "symmetry_note": "Thresholds measured on molecules WITHOUT intramolecular symmetry (sym=None). With symmetry (e.g. water sym=[[0,2,1]], methane A4), vanilla B&B is faster per node, so the true crossover shifts to larger n_mol. The current thresholds are therefore conservative: SO3 may be selected slightly early for symmetric molecules. Run a symmetry-aware benchmark to calibrate per-species thresholds.",
   "sort": "ascending_n_mol",
   "thresholds": [
-    {"n_apm_min": 3, "n_mol_threshold": 8,  "comment": "K=2 sym crossover at m=8/sp for n_apm=3"},
-    {"n_apm_min": 2, "n_mol_threshold": 11, "comment": "K=2 asym n_apm=2: heavy>=11 -> SO3 wins"},
-    {"n_apm_min": 1, "n_mol_threshold": 13, "comment": "K=1 crossover at n_mol=13 for n_apm=1"}
+    {"n_apm_min": 3, "n_mol_threshold": 8,  "comment": "K=2 sym crossover at m=8/sp for n_apm=3 (no intramolecular sym)"},
+    {"n_apm_min": 2, "n_mol_threshold": 11, "comment": "K=2 asym n_apm=2: heavy>=11 -> SO3 wins (no intramolecular sym)"},
+    {"n_apm_min": 1, "n_mol_threshold": 13, "comment": "K=1 crossover at n_mol=13 for n_apm=1 (no intramolecular sym)"}
   ]
 }
