@@ -40,7 +40,8 @@ def gen_pair(species):
 
 
 def make_mrmsd(species, use_so3=False):
-    mols = [dataclass.molecules(n_apm=a, n_mol=m) for a, m in species]
+    mols_list = [dataclass.molecules(n_apm=a, n_mol=m) for a, m in species]
+    mols = dataclass.molecular_system(mols=mols_list)
     return mobb.mobbrmsd(mols=mols, use_so3=use_so3)
 
 
@@ -203,7 +204,7 @@ def main():
     if len(winners):
         print(winners[["block", "K", "napm_str", "nmol_str", "vanilla_ms", "so3_ao_ms", "ratio"]].to_string(index=False))
     else:
-        print("  (none — vanilla faster everywhere)")
+        print("  (none - vanilla faster everywhere in this range)")
 
     print("\n--- Crossover summary by block ---", flush=True)
     for blk in ["A", "B", "C", "D", "E"]:
