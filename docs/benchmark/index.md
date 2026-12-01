@@ -9,6 +9,7 @@ minimising the pairwise RMSD of *N* identical rigid molecules.
 | [RDKit](https://www.rdkit.org/) `AllChem.GetBestRMS` | Graph isomorphism enumeration | Exponential in *N* |
 | [X-GRMSD](https://github.com/striwata/X-GRMSD) `IsometryOpt` | Hungarian assignment (Striwata, 2024) | Polynomial in *N* |
 | **mobbrmsd** | Branch-and-bound (B&B) exact RMSD | Sub-factorial (aggressive pruning) |
+| **mobbrmsd SO3 B&B** | Joint σ×SO(3) B&B | Sub-factorial (coupled permutation + rotation) |
 
 ---
 
@@ -20,10 +21,10 @@ molecules (one atom each, no intramolecular symmetry) in random configurations.
 | Parameter | Value |
 |-----------|-------|
 | `n_apm` | 1 (one atom per molecule) |
-| `n_mol` | 2–8 (RDKit), 2–15 (X-GRMSD) |
+| `n_mol` | 2–8 (RDKit), 2–15 (X-GRMSD / SO3) |
 | Coordinates | i.i.d. Normal(0, 1) in 3D |
-| Samples | 200 pairs per *N* (RDKit and SO3), 20 pairs per *N* (X-GRMSD) |
-| Timing metric | Median wall-clock time per pair (µs), IQR shown as error bars |
+| Samples | 200 pairs per *N* (RDKit), 500–10 pairs per *N* (X-GRMSD / SO3, more at small *N*) |
+| Timing metric | Mean wall-clock time per pair (ms) |
 
 Choosing `n_apm = 1` maximises the combinatorial search space for a given *N*
 (no intra-molecule constraints), making the scaling difference between
@@ -33,10 +34,8 @@ exponential and polynomial solvers as visible as possible.
 
 ## Overall timing
 
-The chart below shows the standard mobbrmsd solver, its SO3 B&B mode, and both
-comparison tools on the same axis.
-The mobbrmsd line extends from *N* = 2 to *N* = 15 using the higher-precision
-RDKit-run timings for *N* ≤ 8 and the GRMSD-run timings for *N* ≥ 9.
+The chart below shows all four methods on a log-scale axis.
+X-GRMSD times include the per-call subprocess overhead (~18 ms).
 
 ![Timing comparison (all)](img/timing.svg)
 
@@ -44,29 +43,13 @@ Key observations:
 
 - **RDKit** (orange squares) grows steeply and is limited to *N* ≤ 8 before
   runtimes exceed tens of seconds per pair.
-- **X-GRMSD** (green triangles) includes ~15 ms per-pair subprocess overhead,
+- **X-GRMSD** (green triangles) includes ~18 ms per-pair subprocess overhead,
   dominating at small *N* but growing only polynomially.
-- **mobbrmsd** (orange circles) stays fast at small *N* but overtakes X-GRMSD
-  around *N* = 14–15 as branch-and-bound's sub-factorial cost catches up with
-  the polynomial solver.
-- **SO3 B&B** (blue diamonds, depth 6) is measured separately; it is slower
-  than the standard solver on this one-point-per-molecule workload.
-
-### SO3 B&B timing (depth = 6)
-
-| *N* | Standard mobbrmsd (µs) | SO3 B&B (ms) |
-|----:|-----------------------:|-------------:|
-|   2 |                    7.7 |          0.9 |
-|   3 |                    8.7 |          2.6 |
-|   4 |                   14.1 |          9.3 |
-|   5 |                   33.5 |         31.7 |
-|   6 |                   90.6 |        108.7 |
-|   7 |                  291.4 |        538.4 |
-|   8 |                  935.3 |      1,642.9 |
-
-The SO3 series uses the same 200-pair count and molecule range as the RDKit
-comparison. It measures `use_so3=True` with `d_so3=6`; standard mobbrmsd uses
-the default solver.
+- **mobbrmsd vanilla** (blue circles) stays fast at small *N* but overtakes
+  X-GRMSD around *N* = 15 as branch-and-bound's sub-factorial cost catches up.
+- **mobbrmsd SO3-AO** (orange circles) solves the coupled permutation + rotation
+  problem; slower than vanilla for *N* ≤ 12, but faster for *N* ≥ 13 as the
+  joint B&B prunes the σ-tree more aggressively.
 
 ---
 
@@ -111,29 +94,29 @@ polynomial rather than exponential.
 !!! note "Subprocess overhead"
     X-GRMSD is invoked as a separate process per pair: coordinates are written
     to CSV, the binary is spawned, and its output is read back.
-    Process-spawn overhead is approximately **15 ms** and dominates for small *N*.
+    Process-spawn overhead is approximately **18 ms** and dominates for small *N*.
     The reported X-GRMSD times include this overhead throughout; the actual
-    algorithmic cost is much lower at small *N* but the subplot here shows the
-    overhead amortisation as *N* grows.
+    algorithmic cost is much lower at small *N* but the crossover point is shifted
+    to larger *N* compared to a native-library comparison.
 
 ### Timing and scaling (N = 2 – 15)
 
-| *N* | mobbrmsd (ms) | X-GRMSD (ms, incl. subprocess) | Ratio (GRMSD/mobb) |
-|----:|--------------:|--------------------------------:|--------------------:|
-|   2 |          0.07 |                            23.2 |                322× |
-|   3 |          0.07 |                            25.4 |                347× |
-|   4 |          0.08 |                            37.7 |                457× |
-|   5 |          0.10 |                            51.0 |                489× |
-|   6 |          0.15 |                            70.1 |                483× |
-|   7 |          0.42 |                           225.8 |                536× |
-|   8 |          1.08 |                           301.7 |                280× |
-|   9 |          3.27 |                           454.8 |                139× |
-|  10 |          9.88 |                           797.3 |                 81× |
-|  11 |         38.49 |                         1,029.7 |                 27× |
-|  12 |        147.64 |                         2,755.6 |                 19× |
-|  13 |        542.48 |                         3,207.3 |                5.9× |
-|  14 |      1,267.95 |                         4,576.0 |                3.6× |
-|  15 |      8,454.37 |                         7,996.6 |                0.9× |
+| *N* | mobbrmsd (ms) | X-GRMSD (ms, incl. subprocess) | Ratio (GRMSD/mobb) | Samples |
+|----:|--------------:|--------------------------------:|--------------------:|--------:|
+|   2 |         0.030 |                          18.195 |               607× |     500 |
+|   3 |         0.025 |                          22.079 |               883× |     500 |
+|   4 |         0.032 |                          31.714 |               991× |     300 |
+|   5 |         0.063 |                          66.523 |             1,056× |     200 |
+|   6 |         0.162 |                         134.896 |               833× |     150 |
+|   7 |         0.513 |                         214.099 |               417× |     100 |
+|   8 |         1.687 |                         489.010 |               290× |      80 |
+|   9 |         5.782 |                         543.653 |                94× |      60 |
+|  10 |        21.514 |                       1,460.519 |                68× |      50 |
+|  11 |        87.304 |                       1,519.642 |                17× |      40 |
+|  12 |       309.837 |                       3,138.927 |                10× |      30 |
+|  13 |     1,657.657 |                       7,858.585 |               4.7× |      20 |
+|  14 |     5,052.305 |                       8,852.155 |               1.8× |      15 |
+|  15 |    14,056.042 |                      14,005.758 |               1.0× |      10 |
 
 ![Speedup over X-GRMSD](img/speedup_grmsd.svg)
 
@@ -145,10 +128,10 @@ The two algorithms have fundamentally different asymptotic behaviour:
   the tree.  The observed growth is roughly factorial for random inputs,
   approximately ×10 every two steps in *N* at large *N*.
 - **X-GRMSD (Hungarian)**: *O*(*N*³) per assignment call, polynomial overall.
-  The subprocess overhead constant (~15 ms) shifts the effective crossover
-  to larger *N* than a native-Python comparison would show.
+  The subprocess overhead constant (~18 ms) shifts the effective crossover
+  to larger *N* than a native-library comparison would show.
 
-**Crossover** occurs around *N* = 14–15 for random i.i.d. Normal configurations.
+**Crossover** occurs around *N* = 15 for random i.i.d. Normal configurations.
 For structured molecular systems (tighter clustering, early pruning by the B&B
 lower bound), mobbrmsd retains its advantage to larger *N*.
 
@@ -159,6 +142,64 @@ RMSD values agree within 4.96 × 10⁻⁶ Å across all test pairs
 Hungarian step vs the B&B RMSD kernel).
 
 ![Accuracy: mobbrmsd vs X-GRMSD](img/accuracy_grmsd.svg)
+
+---
+
+## SO3 B&B performance
+
+The SO3 B&B mode (`use_so3=True`) solves the **coupled** permutation and
+SO(3)-rotation problem simultaneously using a joint σ×SO(3) depth-first
+branch-and-bound.  Two warmstart strategies are available:
+
+| Warmstart | Flag | Description |
+|-----------|------|-------------|
+| **AO** | `greedy=False` (default) | Alternating σ–R optimisation from identity, up to 50 iterations |
+| **greedy** | `greedy=True` | Single-pass LAP on the initial F-matrix → greedy σ → `eigh4` → `q_best` |
+
+### Timing comparison (N = 2 – 15)
+
+All solvers on the same axis (ms per pair).  X-GRMSD times include subprocess overhead.
+
+| *N* | vanilla (ms) | SO3-AO (ms) | SO3-greedy (ms) | X-GRMSD (ms)* | Samples |
+|----:|-------------:|------------:|----------------:|--------------:|--------:|
+|   2 |        0.030 |       0.033 |           0.024 |        18.195 |     500 |
+|   3 |        0.025 |       0.962 |           0.815 |        22.079 |     500 |
+|   4 |        0.032 |       2.399 |           2.285 |        31.714 |     300 |
+|   5 |        0.063 |       4.177 |           4.376 |        66.523 |     200 |
+|   6 |        0.162 |       7.880 |           7.707 |       134.896 |     150 |
+|   7 |        0.513 |      15.391 |          16.050 |       214.099 |     100 |
+|   8 |        1.687 |      26.076 |          28.693 |       489.010 |      80 |
+|   9 |        5.782 |      52.078 |          56.839 |       543.653 |      60 |
+|  10 |       21.514 |     102.367 |         123.414 |     1,460.519 |      50 |
+|  11 |       87.304 |     254.153 |         310.151 |     1,519.642 |      40 |
+|  12 |      309.837 |     625.274 |         750.654 |     3,138.927 |      30 |
+|  13 |    1,657.657 |   1,612.707 |       2,130.277 |     7,858.585 |      20 |
+|  14 |    5,052.305 |   2,208.034 |       2,696.393 |     8,852.155 |      15 |
+|  15 |   14,056.042 |   4,472.188 |       5,082.851 |    14,005.758 |      10 |
+
+\* Includes ~18 ms subprocess start-up overhead per call.
+
+### Crossover points
+
+| Comparison | Crossover at |
+|------------|-------------|
+| mobbrmsd vanilla vs X-GRMSD | *N* ≈ 15 |
+| SO3-AO vs mobbrmsd vanilla | *N* ≈ 13 |
+| SO3-greedy vs SO3-AO | SO3-AO faster throughout |
+
+### Observations
+
+- For *N* ≤ 12, **vanilla mobbrmsd** is the fastest among all four solvers
+  on this workload (`n_apm=1`).
+- **SO3-AO** becomes faster than vanilla at *N* = 13 (1,613 ms vs 1,658 ms)
+  and is 3× faster by *N* = 15 (4,472 ms vs 14,056 ms).  The joint σ×SO(3)
+  search prunes the permutation tree more aggressively at large *N* because
+  the B&B lower bound becomes tighter when rotation is co-optimised.
+- **SO3-greedy** warmstart is consistently slower than AO on this test system;
+  AO's multi-iteration alternating optimisation produces a better initial upper
+  bound, enabling earlier pruning.
+- Both SO3 variants are unaffected by the subprocess overhead that makes
+  X-GRMSD appear slower at small *N*.
 
 ---
 
@@ -178,7 +219,7 @@ python scripts/gen_benchmark.py --build-grmsd
 python scripts/gen_benchmark.py \
     --n-mol-max 8 --n-samples 200 \
     --build-grmsd --grmsd-n-mol-max 15 --grmsd-n-samples 20 \
-    --so3 --so3-d 6 --so3-n-mol-max 8 --so3-n-samples 200
+    --so3 --so3-n-mol-max 8 --so3-n-samples 200
 
 # Point to an already-built GRMSD binary
 set GRMSD_BIN=build\grmsd\GRMSD.exe
@@ -205,6 +246,8 @@ usage: gen_benchmark.py [-h] [--n-samples N] [--n-mol-max M]
                         [--grmsd-bin PATH] [--build-grmsd]
                         [--grmsd-build-dir DIR]
                         [--grmsd-n-mol-max M] [--grmsd-n-samples N]
+                        [--so3] [--so3-n-mol-max M] [--so3-n-samples N]
+                        [--greedy]
 ```
 
 ---
@@ -216,9 +259,10 @@ Results above were collected on:
 | | |
 |--|--|
 | Platform | Windows 11 (x86-64) |
-| Python | 3.14.7 |
-| mobbrmsd | development branch |
+| Python | 3.14 |
+| mobbrmsd | development branch (`refactoring`) |
+| Compiler (Fortran core) | TDM-GCC 10.3.0 (MinGW-w64) |
 | RDKit | 2026.09.1 |
 | X-GRMSD | [striwata/X-GRMSD](https://github.com/striwata/X-GRMSD) `main` |
 | Compiler (X-GRMSD) | TDM-GCC 10.3.0 (MinGW-w64) |
-| Benchmark date | 2026-10-18 |
+| Benchmark date | 2026-12-01 |

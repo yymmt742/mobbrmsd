@@ -1,6 +1,5 @@
 #!/bin/env python
 import sys
-import mdtraj as md
 import numpy as np
 import mobbrmsd
 import matplotlib.pyplot as plt
@@ -9,6 +8,17 @@ import itertools
 import random
 import time
 import pandas as pd
+
+try:
+    import mdtraj as md
+except ImportError:
+    print(
+        "mdtraj is not available (requires Python < 3.12 and NumPy < 2.0).\n"
+        "Install it with: pip install mdtraj\n"
+        "Skipping vs_lprmsd benchmark.",
+        file=sys.stderr,
+    )
+    sys.exit(0)
 
 
 def brute(xyz):
