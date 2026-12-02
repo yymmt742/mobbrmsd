@@ -858,14 +858,14 @@ class TestAutoDispatch:
         assert _auto_use_so3(self._mols(2, 10)) is False
 
     def test_at_threshold_n_apm3(self):
-        assert _auto_use_so3(self._mols(3, 8)) is True
+        assert _auto_use_so3(self._mols(3, 10)) is True
 
     def test_below_threshold_n_apm3(self):
-        assert _auto_use_so3(self._mols(3, 7)) is False
+        assert _auto_use_so3(self._mols(3, 9)) is False
 
     def test_n_apm_max_governs_multispecies(self):
-        """n_apm_max=3 picks the lower threshold (8) even if one species has n_apm=1."""
-        mols_list = [molecules(n_apm=1, n_mol=2), molecules(n_apm=3, n_mol=8)]
+        """n_apm_max=3 picks the n_apm>=3 threshold (10) even if one species has n_apm=1."""
+        mols_list = [molecules(n_apm=1, n_mol=2), molecules(n_apm=3, n_mol=10)]
         assert _auto_use_so3(mols_list) is True
 
     # --- Water with sym: dispatch by n_mol, sym does not affect threshold ---
@@ -876,12 +876,12 @@ class TestAutoDispatch:
         assert mm.use_so3 is False
 
     def test_water_large_auto_so3(self):
-        mols = molecules(n_apm=3, n_mol=8, sym=WATER_SYM)
+        mols = molecules(n_apm=3, n_mol=10, sym=WATER_SYM)
         mm = mobbrmsd(mols=mols)
         assert mm.use_so3 is True
 
     def test_water_explicit_override(self):
-        mols = molecules(n_apm=3, n_mol=8, sym=WATER_SYM)
+        mols = molecules(n_apm=3, n_mol=10, sym=WATER_SYM)
         assert mobbrmsd(mols=mols, use_so3=False).use_so3 is False
         assert mobbrmsd(mols=mols, use_so3=True).use_so3 is True
 
@@ -892,10 +892,10 @@ class TestAutoDispatch:
         assert mobbrmsd(mols=mols).use_so3 is False
 
     def test_hcn_large_auto_so3(self):
-        mols = molecules(n_apm=3, n_mol=8, sym=HCN_SYM)
+        mols = molecules(n_apm=3, n_mol=10, sym=HCN_SYM)
         assert mobbrmsd(mols=mols).use_so3 is True
 
-    # --- Methane (A4 sym, n_apm=5): n_apm_max=5 falls into n_apm>=3 -> thr=8 ---
+    # --- Methane (A4 sym, n_apm=5): n_apm_max=5 falls into n_apm>=5 -> thr=6 ---
 
     def test_methane_small_auto_vanilla(self):
         mols = molecules(n_apm=5, n_mol=5, sym=METHANE_SYM)

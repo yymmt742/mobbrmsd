@@ -1,10 +1,11 @@
 {
-  "note": "Empirical SO3 dispatch thresholds derived from multi-species benchmark (Phase 1+2, 2026-12-01). Entries are tested in order; the first entry whose n_apm_min <= n_apm_max of the system wins.",
-  "symmetry_note": "Thresholds measured on molecules WITHOUT intramolecular symmetry (sym=None). With symmetry (e.g. water sym=[[0,2,1]], methane A4), vanilla B&B is faster per node, so the true crossover shifts to larger n_mol. The current thresholds are therefore conservative: SO3 may be selected slightly early for symmetric molecules. Run a symmetry-aware benchmark to calibrate per-species thresholds.",
+  "note": "Empirical SO3 dispatch thresholds. Entries tested in order; first entry with n_apm_min <= n_apm_max of the system wins. Updated 2026-12-02 with single-species symmetry benchmarks (bench_sym).",
+  "symmetry_note": "Intramolecular symmetry enlarges vanilla's search space (sym_perms^n_mol factor), so symmetric molecules cross over to SO3 at SMALLER n_mol than symmetric-free ones. Measured single-species crossovers: HCN (sym=None, n_apm=3) -> 13, H2O (sym=[[0,2,1]], 2 perms, n_apm=3) -> 10, CH4 (A4 sym, 12 perms, n_apm=5) -> 6. Thresholds below are set conservatively (smallest observed crossover per n_apm band) so SO3 is chosen whenever it is known to win for some species in that band.",
   "sort": "ascending_n_mol",
   "thresholds": [
-    {"n_apm_min": 3, "n_mol_threshold": 8,  "comment": "K=2 sym crossover at m=8/sp for n_apm=3 (no intramolecular sym)"},
-    {"n_apm_min": 2, "n_mol_threshold": 11, "comment": "K=2 asym n_apm=2: heavy>=11 -> SO3 wins (no intramolecular sym)"},
-    {"n_apm_min": 1, "n_mol_threshold": 13, "comment": "K=1 crossover at n_mol=13 for n_apm=1 (no intramolecular sym)"}
+    {"n_apm_min": 5, "n_mol_threshold": 6,  "comment": "n_apm>=5 (e.g. CH4 A4-sym 12 perms): crossover at n_mol=6; conservative for no-sym n_apm=5"},
+    {"n_apm_min": 3, "n_mol_threshold": 10, "comment": "n_apm=3-4: H2O-sym crossover at 10, HCN-nosym at 13; threshold=10 favors symmetric molecules"},
+    {"n_apm_min": 2, "n_mol_threshold": 11, "comment": "K=2 asym n_apm=2: heavy>=11 -> SO3 wins (no intramolecular sym, Phase2 benchmark)"},
+    {"n_apm_min": 1, "n_mol_threshold": 13, "comment": "K=1 crossover at n_mol=13 for n_apm=1 (no intramolecular sym, Phase1 benchmark)"}
   ]
 }
