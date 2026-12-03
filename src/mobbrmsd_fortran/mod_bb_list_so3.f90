@@ -21,7 +21,8 @@ module mod_bb_list_so3
   ! procedures via only:, and without only: generates wrong calling conventions.
   ! Private copies bb_get_piv / bb_hungarian_perm are embedded below instead.
   use mod_so3_ao,  only: so3_ao_run, so3_ao_memsize_r, so3_ao_memsize_i
-  use mod_so3_cs,  only: so3_cs_build_fa, so3_cs_halfplane_nrm, so3_cs_radial_nrm
+  use mod_so3_cs,  only: so3_cs_build_fa, so3_cs_halfplane_nrm, so3_cs_radial_nrm, &
+                          so3_cs_normals_size
   use mod_so3_dfs, only: dfs_select_mol, dfs_delete_row, dfs_delete_col, &
                           so3_dfs_memsize_r, so3_dfs_memsize_i, &
                           SO3_DFS_MAX_STK, SO3_DFS_MAX_CS, SO3_DFS_MAX_NM, &
