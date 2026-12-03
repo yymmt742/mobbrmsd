@@ -933,3 +933,126 @@ class TestAutoDispatch:
         ret = mobbrmsd(mols=mols).run(x, y)
         assert ret.rmsd() >= 0.0
         assert ret.is_finished()
+
+
+# ---------------------------------------------------------------------------
+# TestSO3DFSLayout — verify mod_so3_dfs compile-time constants via Fortran
+# ---------------------------------------------------------------------------
+
+class TestSO3DFSLayout:
+    """Unit tests for DFS stack layout constants exported from mod_so3_dfs.
+
+    Expected values are computed from the design formulas:
+      RFRAME = 4*MAX_CS + 16 + MAX_NM**2  = 4*68 + 16 + 400 = 688
+      IFRAME = 5 + 3*MAX_NM               = 5 + 60           = 65
+      r_sz   = MAX_STK * RFRAME            = 512 * 688        = 352256
+      i_sz   = 1 + MAX_STK * IFRAME        = 1 + 512*65       = 33281
+    """
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def params(cls):
+        from mobbrmsd import mobbrmsd_3ddp_so3
+        p = mobbrmsd_3ddp_so3.driver_so3.so3_dfs_params()
+        return dict(zip(("max_stk", "max_cs", "max_nm", "rframe", "iframe", "r_sz", "i_sz"), p))
+
+    def test_max_stk(self, params):
+        assert params["max_stk"] == 512
+
+    def test_max_cs(self, params):
+        assert params["max_cs"] == 68
+
+    def test_max_nm(self, params):
+        assert params["max_nm"] == 20
+
+    def test_rframe_formula(self, params):
+        expected = 4 * params["max_cs"] + 16 + params["max_nm"] ** 2
+        assert params["rframe"] == expected
+
+    def test_rframe_value(self, params):
+        assert params["rframe"] == 688
+
+    def test_iframe_formula(self, params):
+        expected = 5 + 3 * params["max_nm"]
+        assert params["iframe"] == expected
+
+    def test_iframe_value(self, params):
+        assert params["iframe"] == 65
+
+    def test_r_sz_formula(self, params):
+        assert params["r_sz"] == params["max_stk"] * params["rframe"]
+
+    def test_r_sz_value(self, params):
+        assert params["r_sz"] == 352256
+
+    def test_i_sz_formula(self, params):
+        assert params["i_sz"] == 1 + params["max_stk"] * params["iframe"]
+
+    def test_i_sz_value(self, params):
+        assert params["i_sz"] == 33281
+
+
+# ---------------------------------------------------------------------------
+# TestSO3DFSCorrectness — SO3 DFS stack does not corrupt state between calls
+# ---------------------------------------------------------------------------
+
+class TestSO3DFSCorrectness:
+    """Verify SO3 mode gives physically correct results and no cross-call state leaks.
+
+    Tests:
+      - Self-RMSD is zero (working memory zeroed/reset between calls).
+      - SO3 RMSD is non-negative for random pairs.
+      - Multiple consecutive calls on the same mobbrmsd instance are consistent.
+      - SO3 result matches vanilla B&B for small n_mol (2, 3) where both are exact.
+    """
+
+    @pytest.fixture(params=[2, 3])
+    def small_setup(self, request):
+        n_mol = request.param
+        rng = numpy.random.default_rng(100 + n_mol)
+        ms = molecular_system(mols=[molecules(n_apm=2, n_mol=n_mol)])
+        x = rng.standard_normal((2 * n_mol, 3))
+        y = rng.standard_normal((2 * n_mol, 3))
+        return ms, x, y
+
+    def test_self_rmsd_zero_so3(self, small_setup):
+        ms, x, _ = small_setup
+        val = mobbrmsd(mols=ms, use_so3=True).rmsd(x, x)
+        assert val == pytest.approx(0.0, abs=1e-6)
+
+    def test_rmsd_nonneg_so3(self, small_setup):
+        ms, x, y = small_setup
+        val = mobbrmsd(mols=ms, use_so3=True).rmsd(x, y)
+        assert val >= 0.0
+
+    def test_so3_matches_vanilla(self, small_setup):
+        """For small n_mol both solvers are exact; results must agree within tolerance."""
+        ms, x, y = small_setup
+        rmsd_van = mobbrmsd(mols=ms, use_so3=False).rmsd(x, y)
+        rmsd_so3 = mobbrmsd(mols=ms, use_so3=True).rmsd(x, y)
+        assert rmsd_so3 == pytest.approx(rmsd_van, rel=1e-5, abs=1e-6)
+
+    def test_consecutive_calls_consistent(self):
+        """Two calls on the same instance with the same inputs must return identical RMSDs."""
+        rng = numpy.random.default_rng(200)
+        ms = molecular_system(mols=[molecules(n_apm=3, n_mol=3)])
+        x = rng.standard_normal((9, 3))
+        y = rng.standard_normal((9, 3))
+        mobb = mobbrmsd(mols=ms, use_so3=True)
+        r1 = mobb.rmsd(x, y)
+        r2 = mobb.rmsd(x, y)
+        assert r1 == pytest.approx(r2, abs=1e-10)
+
+    def test_no_state_leak_between_pairs(self):
+        """Results for pair (x,y) must not change when another pair is computed first."""
+        rng = numpy.random.default_rng(300)
+        ms = molecular_system(mols=[molecules(n_apm=2, n_mol=3)])
+        x = rng.standard_normal((6, 3))
+        y = rng.standard_normal((6, 3))
+        x2 = rng.standard_normal((6, 3))
+        y2 = rng.standard_normal((6, 3))
+        mobb = mobbrmsd(mols=ms, use_so3=True)
+        r_before = mobb.rmsd(x, y)
+        mobb.rmsd(x2, y2)
+        r_after = mobb.rmsd(x, y)
+        assert r_before == pytest.approx(r_after, abs=1e-10)

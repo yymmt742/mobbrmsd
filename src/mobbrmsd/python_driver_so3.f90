@@ -22,6 +22,7 @@ module driver_so3
   public so3_run_rmsd
   public so3_run
   public so3_get_last_node_counts
+  public so3_dfs_params
 
 contains
 !   return attributes
@@ -585,5 +586,21 @@ contains
     n_iso = iso_debug_last_nodes
     n_dfs = 0_IK
   end subroutine so3_get_last_node_counts
+
+  !| Expose mod_so3_dfs layout constants to Python for unit testing.
+  !  All values are compile-time parameters; this subroutine just unpacks them.
+  subroutine so3_dfs_params(max_stk, max_cs, max_nm, rframe, iframe, r_sz, i_sz)
+    use mod_so3_dfs, only: SO3_DFS_MAX_STK, SO3_DFS_MAX_CS, SO3_DFS_MAX_NM, &
+                            SO3_DFS_RFRAME, SO3_DFS_IFRAME, &
+                            so3_dfs_memsize_r, so3_dfs_memsize_i
+    integer(IK), intent(out) :: max_stk, max_cs, max_nm, rframe, iframe, r_sz, i_sz
+    max_stk = SO3_DFS_MAX_STK
+    max_cs  = SO3_DFS_MAX_CS
+    max_nm  = SO3_DFS_MAX_NM
+    rframe  = SO3_DFS_RFRAME
+    iframe  = SO3_DFS_IFRAME
+    r_sz    = so3_dfs_memsize_r()
+    i_sz    = so3_dfs_memsize_i()
+  end subroutine so3_dfs_params
 
 end module driver_so3
