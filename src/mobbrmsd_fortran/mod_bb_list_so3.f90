@@ -1410,9 +1410,9 @@ contains
       val_best = lam4_ws(4)
       do ia = 1, ntot; perm_best(ia) = flat_local_arr(prm_rem(ia)); end do
     else
-      ! AO warmstart (default)
-      call so3_ao_run(W, nkind, ntot, kind_off_arr, kind_nmol_arr, &
-                      kind_woff_arr, kind_cb_arr, kind_cl_arr, kind_nsym_arr, MAX_AO, &
+      ! AO warmstart (default): pass xcov block starting at W(W_XCOV_BASE)
+      call so3_ao_run(nkind, ntot, kind_off_arr, kind_nmol_arr, kind_nsym_arr, &
+                      kind_cb_arr, kind_cl_arr, W(W_XCOV_BASE), MAX_AO, &
                       q_best, perm_best, val_best)
     end if
     W(W_UPPERBOUND) = -val_best

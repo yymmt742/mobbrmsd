@@ -41,7 +41,7 @@ function( BUILD_LIB dims prec )
       ${CMAKE_CURRENT_SOURCE_DIR}/mod_so3_axis.f90
       ${CMAKE_CURRENT_SOURCE_DIR}/mod_so3_dfs.f90
       ${CMAKE_CURRENT_SOURCE_DIR}/mod_so3_cs.f90
-      ${CMAKE_CURRENT_SOURCE_DIR}/mod_so3_ao.f90
+      ${CMAKE_CURRENT_SOURCE_DIR}/mobbrmsd_3d/mod_so3_ao.f90
       ${CMAKE_CURRENT_SOURCE_DIR}/mod_bb_list_so3.f90
     )
   endif()
