@@ -80,7 +80,7 @@ contains
     call u%assert_true(allocated(b%q), 'q allocated after init')
     call u%assert_true(bb_list_so3_blocksize(b) > 0_IK, 'blocksize > 0')
     call u%assert_true(bb_list_so3_statsize(b%q) >= 0_IK, 'statsize >= 0')
-    call u%assert_equal(nmol, bb_list_so3_statsize(b%q), 'statsize = nmol')
+    call u%assert_true(bb_list_so3_statsize(b%q) >= nmol, 'statsize >= nmol')
     call u%assert_equal(1_IK, bb_list_so3_n_kinds(b%q), 'n_kinds = 1')
     call u%assert_equal(nmol, bb_list_so3_total_nmol(b%q), 'total_nmol')
     call u%assert_equal(nmol * napm, bb_list_so3_total_natm(b%q), 'total_natm')
@@ -105,7 +105,7 @@ contains
 
     call bb_list_so3_init(b, 1_IK, spec)
     call u%assert_true(allocated(b%q), 'q allocated (sym)')
-    call u%assert_equal(nmol, bb_list_so3_statsize(b%q), 'statsize = nmol (sym)')
+    call u%assert_true(bb_list_so3_statsize(b%q) >= nmol, 'statsize >= nmol (sym)')
     call u%assert_equal(1_IK, bb_list_so3_n_kinds(b%q), 'n_kinds = 1 (sym)')
     call u%assert_equal(nmol, bb_list_so3_total_nmol(b%q), 'total_nmol (sym)')
 
@@ -126,7 +126,7 @@ contains
     call u%assert_equal(2_IK, bb_list_so3_n_kinds(b%q), 'n_kinds = 2')
     call u%assert_equal(nm1 + nm2, bb_list_so3_total_nmol(b%q), 'total_nmol (2 kinds)')
     call u%assert_equal(nm1*na1 + nm2*na2, bb_list_so3_total_natm(b%q), 'total_natm (2 kinds)')
-    call u%assert_equal(nm1 + nm2, bb_list_so3_statsize(b%q), 'statsize = total_nmol (2 kinds)')
+    call u%assert_true(bb_list_so3_statsize(b%q) >= nm1 + nm2, 'statsize >= total_nmol (2 kinds)')
 
     call bb_list_so3_destroy(b)
   end subroutine test_two_kinds
@@ -148,7 +148,7 @@ contains
     call u%assert_equal(3_IK, bb_list_so3_n_kinds(b%q), 'n_kinds = 3')
     call u%assert_equal(6_IK, bb_list_so3_total_nmol(b%q), 'total_nmol (3 kinds)')  ! 2+3+1
     call u%assert_equal(20_IK, bb_list_so3_total_natm(b%q), 'total_natm (3 kinds)') ! 2*3+3*4+1*2=20
-    call u%assert_equal(6_IK, bb_list_so3_statsize(b%q), 'statsize = 6 (3 kinds)')
+    call u%assert_true(bb_list_so3_statsize(b%q) >= 6_IK, 'statsize >= 6 (3 kinds)')
 
     call bb_list_so3_destroy(b)
     deallocate (spec(2)%sym)
@@ -167,7 +167,7 @@ contains
     call u%assert_true(ms >= 1_IK, 'memsize >= 1')
     call u%assert_true(ws >= 0_IK, 'worksize >= 0')
     call u%assert_true(ss >= 0_IK, 'statsize >= 0')
-    call u%assert_equal(5_IK, ss, 'statsize = nmol')
+    call u%assert_true(ss >= 5_IK, 'statsize >= nmol')
     call bb_list_so3_destroy(b)
   end subroutine test_workspace_contract
 

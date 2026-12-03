@@ -16,6 +16,8 @@ module mod_bb_list_so3
   public :: bb_list_so3_statsize
   public :: bb_list_so3_setup
   public :: bb_list_so3_run
+  public :: bb_list_so3_run_iso
+  public :: bb_list_so3_run_joint
   public :: bb_list_so3_upperbound
   public :: bb_list_so3_n_kinds
   public :: bb_list_so3_total_nmol
@@ -166,7 +168,22 @@ contains
     S(1:q(QI_TNMOL)) = 0_IK
   end subroutine bb_list_so3_setup
 
-  ! 2D: SO3 does not apply; run is a no-op
+  ! 2D: SO3 does not apply; run and iso/joint variants are all no-ops
+  subroutine bb_list_so3_run_iso(q, W, S, X, Y, greedy)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    real(RK),    intent(in)           :: X(*), Y(*)
+    logical,     intent(in), optional :: greedy
+  end subroutine bb_list_so3_run_iso
+
+  subroutine bb_list_so3_run_joint(q, W, S, greedy)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    logical,     intent(in), optional :: greedy
+  end subroutine bb_list_so3_run_joint
+
   pure subroutine bb_list_so3_run(q, W, S)
     integer(IK), intent(in)    :: q(*)
     real(RK), intent(inout)    :: W(*)

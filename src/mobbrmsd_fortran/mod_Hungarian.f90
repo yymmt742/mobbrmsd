@@ -7,6 +7,10 @@ module mod_Hungarian
   public :: Hungarian_worksize
   public :: Hungarian
   public :: Hungarian_perm
+  !| Upper bound on problem size for local integer work arrays.
+  !  Must be >= any m or n passed to Hungarian / Hungarian_perm.
+  !  Constant-size arrays avoid gfortran 10.x block-in-pure and VLA-in-module bugs.
+  integer(IK), parameter :: HUNGARIAN_MAXN = 1024_IK
 !
 contains
 !
@@ -38,6 +42,8 @@ contains
     real(RK), intent(in)       :: C(*)
     !| work array.
     real(RK), intent(inout)    :: W(*)
+    ! Constant-size avoids gfortran 10.x block-in-pure and VLA-in-module bugs.
+    integer(IK) :: iw(HUNGARIAN_MAXN * 3 + 3)
 !
     if (n == 0 .or. m == 0) then
       W(1) = ZERO
@@ -46,17 +52,11 @@ contains
       ! query work array size
       W(1) = MAX(ABS(n), ABS(m)) * 2 + 5
     elseif (m <= n) then
-      block
-        integer(IK) :: iw(n + n + n + 3)
-        call get_piv(m, n, C, iw(1), iw(n + 2), iw(n + n + 3), &
-       &             W(5), W(n + 5), W(2), W(3), W(4), W(1))
-      end block
+      call get_piv(m, n, C, iw(1), iw(n + 2), iw(n + n + 3), &
+     &             W(5), W(n + 5), W(2), W(3), W(4), W(1))
     elseif (m > n) then
-      block
-        integer(IK) :: iw(m + m + m + 3)
-        call get_piv_T(m, n, C, iw(1), iw(m + 2), iw(m + m + 3), &
-       &               W(5), W(m + 5), W(2), W(3), W(4), W(1))
-      end block
+      call get_piv_T(m, n, C, iw(1), iw(m + 2), iw(m + m + 3), &
+     &               W(5), W(m + 5), W(2), W(3), W(4), W(1))
     end if
 !
   end subroutine Hungarian
@@ -68,31 +68,26 @@ contains
     real(RK),    intent(in)    :: C(*)
     real(RK),    intent(inout) :: W(*)
     integer(IK), intent(out)   :: perm_out(*)
-    integer(IK)                :: j, mn
-    mn = MAX(m, n)
+    ! Constant-size avoids gfortran 10.x block-in-pure and VLA-in-module bugs.
+    integer(IK) :: iw(HUNGARIAN_MAXN * 3 + 3)
+    integer(IK) :: j
     if (n == 0 .or. m == 0) then
       W(1) = ZERO
       return
     elseif (m <= n) then
-      block
-        integer(IK) :: iw(n + n + n + 3)
-        call get_piv(m, n, C, iw(1), iw(n + 2), iw(n + n + 3), &
-       &             W(5), W(n + 5), W(2), W(3), W(4), W(1))
-        perm_out(1:m) = 0
-        do j = 1, n
-          if (iw(j) >= 1 .and. iw(j) <= m) perm_out(iw(j)) = j
-        end do
-      end block
+      call get_piv(m, n, C, iw(1), iw(n + 2), iw(n + n + 3), &
+     &             W(5), W(n + 5), W(2), W(3), W(4), W(1))
+      perm_out(1:m) = 0
+      do j = 1, n
+        if (iw(j) >= 1 .and. iw(j) <= m) perm_out(iw(j)) = j
+      end do
     elseif (m > n) then
-      block
-        integer(IK) :: iw(m + m + m + 3)
-        call get_piv_T(m, n, C, iw(1), iw(m + 2), iw(m + m + 3), &
-       &               W(5), W(m + 5), W(2), W(3), W(4), W(1))
-        perm_out(1:m) = 0
-        do j = 1, n
-          if (iw(j) >= 1 .and. iw(j) <= m) perm_out(iw(j)) = j
-        end do
-      end block
+      call get_piv_T(m, n, C, iw(1), iw(m + 2), iw(m + m + 3), &
+     &               W(5), W(m + 5), W(2), W(3), W(4), W(1))
+      perm_out(1:m) = 0
+      do j = 1, n
+        if (iw(j) >= 1 .and. iw(j) <= m) perm_out(iw(j)) = j
+      end do
     end if
   end subroutine Hungarian_perm
 !

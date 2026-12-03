@@ -17,8 +17,10 @@
 module mod_bb_list_so3
   use mod_dimspec_functions, only: D, DD, compute_com
   use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat
-  use mod_Hungarian, only: Hungarian, Hungarian_perm
-  use mod_so3_ao,  only: so3_ao_run
+  ! mod_Hungarian is NOT imported here: gfortran 10.x cannot access PURE module
+  ! procedures via only:, and without only: generates wrong calling conventions.
+  ! Private copies bb_get_piv / bb_hungarian_perm are embedded below instead.
+  use mod_so3_ao,  only: so3_ao_run, so3_ao_memsize_r, so3_ao_memsize_i
   use mod_so3_cs,  only: so3_cs_build_fa, so3_cs_halfplane_nrm, so3_cs_radial_nrm
   use mod_so3_dfs, only: dfs_select_mol, dfs_delete_row, dfs_delete_col, &
                           so3_dfs_memsize_r, so3_dfs_memsize_i, &
@@ -483,7 +485,7 @@ contains
     do j = 1, nmol
       do i = 1, nmol; Fa_c(i, j) = Fa(i, j); end do
     end do
-    call Hungarian_perm(nmol, nmol, Fa_c(1, 1), Wh(1), perm_out(1))
+    call bb_hungarian_perm(nmol, nmol, Fa_c(1, 1), Wh(1), perm_out(1))
     xL_out = Wh(1)
   end subroutine xL_root
 
@@ -1305,7 +1307,7 @@ contains
     real(RK),    parameter :: TCONV    = 1.0E-6_RK
 
     ! Multi-kind setup
-    integer(IK) :: nkind, ntot
+    integer(IK) :: nkind, ntot, max_nmol_k
     integer(IK) :: kind_off_arr(MAX_NMOL), kind_nmol_arr(MAX_NMOL)
     integer(IK) :: kind_woff_arr(MAX_NMOL), kind_cb_arr(MAX_NMOL), kind_cl_arr(MAX_NMOL)
     integer(IK) :: kind_nsym_arr(MAX_NMOL)
@@ -1379,6 +1381,12 @@ contains
                           kind_woff_arr, kind_cb_arr, kind_cl_arr, kind_nsym_arr, &
                           W, TOL, Fa_init)
 
+    ! --- 1b. Compute DFS stack base offsets and max_nmol_k (needed before AO) ---
+    w_dfs = W_XCOV_BASE - 1_IK
+    do k = 1, nkind; w_dfs = w_dfs + xcov_kind_sz(q, k); end do
+    s_dfs = ntot
+    max_nmol_k = MAXVAL(kind_nmol_arr(1:nkind))
+
     ! --- 3. Warmstart ---
     use_greedy = .false.
     if (PRESENT(greedy_ws)) use_greedy = greedy_ws
@@ -1410,19 +1418,14 @@ contains
       val_best = lam4_ws(4)
       do ia = 1, ntot; perm_best(ia) = flat_local_arr(prm_rem(ia)); end do
     else
-      ! AO warmstart (default): pass xcov block starting at W(W_XCOV_BASE)
+      ! AO warmstart: working memory reuses the uninitialized DFS stack area in W/S.
       call so3_ao_run(nkind, ntot, kind_off_arr, kind_nmol_arr, kind_nsym_arr, &
                       kind_cb_arr, kind_cl_arr, W(W_XCOV_BASE), MAX_AO, &
-                      q_best, perm_best, val_best)
+                      q_best, perm_best, val_best, max_nmol_k, W(w_dfs+1), S(s_dfs+1))
     end if
     W(W_UPPERBOUND) = -val_best
     S(1:ntot) = perm_best(1:ntot)
     call iso_quat_rot(q_best, iso_best_rot)
-
-    ! --- 1b. Compute DFS stack base offsets in W and S ---
-    w_dfs = W_XCOV_BASE - 1_IK
-    do k = 1, nkind; w_dfs = w_dfs + xcov_kind_sz(q, k); end do
-    s_dfs = ntot
 
     ! --- 4. Push root frame into W/S ---
     stkp = 1_IK
@@ -1654,5 +1657,72 @@ contains
     end subroutine push_cs_child
 
   end subroutine dfs_so3_joint
+
+!--- Private Hungarian LAP helpers -------------------------------------------
+!  Embedded copies of get_piv / Hungarian_perm from mod_Hungarian.
+!  Private subroutines avoid the gfortran 10.x bug where PURE module procedures
+!  are inaccessible via "use mod_xxx, only:" and generate wrong call conventions
+!  without "only:".  Private subs are not exported, so the bug never applies.
+
+  pure subroutine bb_hungarian_perm(m, n, C, W, perm_out)
+    integer(IK), intent(in)    :: m, n
+    real(RK),    intent(in)    :: C(*)
+    real(RK),    intent(inout) :: W(*)
+    integer(IK), intent(out)   :: perm_out(*)
+    integer(IK) :: iw(3*(m + 1))
+    integer(IK) :: j
+    if (n == 0 .or. m == 0) then
+      W(1) = RZERO
+      return
+    end if
+    call bb_get_piv(m, n, C, iw(1), iw(n + 2), iw(2*n + 3), &
+                    W(5), W(n + 5), W(2), W(3), W(4), W(1))
+    perm_out(1:m) = 0
+    do j = 1, n
+      if (iw(j) >= 1 .and. iw(j) <= m) perm_out(iw(j)) = j
+    end do
+  end subroutine bb_hungarian_perm
+
+  pure subroutine bb_get_piv(m, n, C, piv, is_visited, prv, y, cij, minc, edge, cedg, res)
+    integer(IK), intent(in)    :: m, n
+    real(RK),    intent(in)    :: C(m, n)
+    integer(IK), intent(inout) :: piv(*), is_visited(*), prv(*)
+    real(RK),    intent(inout) :: y(*), cij(*), minc, edge, cedg, res
+    integer(IK)                :: l, i, j, ic, ix
+    l = n + 1
+    do concurrent(i=1:l); piv(i) = -1; end do
+    do concurrent(i=1:l); y(i) = RZERO; end do
+    res = RZERO
+    j_loop: do j = 1, m
+      do concurrent(i=1:l); is_visited(i) = 0; end do
+      do concurrent(i=1:l); prv(i) = -1; end do
+      do concurrent(i=1:n); cij(i) = RHUGE; end do
+      cij(l) = RZERO
+      ic = l
+      piv(ic) = j
+      do while (piv(ic) /= -1)
+        minc = RHUGE
+        is_visited(ic) = 1
+        ix = -1
+        do i = 1, n
+          if (is_visited(i) == 0) then
+            edge = C(piv(ic), i) - y(i)
+            if (ic < l) edge = edge - C(piv(ic), ic) + y(ic)
+            cedg = cij(ic) + edge
+            if (cij(i) > cedg) then; prv(i) = ic; cij(i) = cedg; end if
+            if (minc > cij(i)) then; ix = i; minc = cij(i); end if
+          end if
+        end do
+        ic = ix
+        if (ic == -1) then; res = RHUGE; exit j_loop; end if
+      end do
+      do concurrent(i=1:n)
+        if (i /= ic) cij(i) = MIN(cij(i), cij(ic))
+      end do
+      do concurrent(i=1:n); y(i) = y(i) + cij(i); end do
+      res = res + y(ic)
+      do while (ic /= l); i = prv(ic); piv(ic) = piv(i); ic = i; end do
+    end do j_loop
+  end subroutine bb_get_piv
 
 end module mod_bb_list_so3

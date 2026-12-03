@@ -27,7 +27,7 @@
 program test_so3_ao
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_dimspec_functions, only: DD
-  use mod_so3_ao, only: so3_ao_run
+  use mod_so3_ao, only: so3_ao_run, so3_ao_memsize_r, so3_ao_memsize_i
   use mod_unittest
   implicit none
 
@@ -78,10 +78,12 @@ contains
   !---------------------------------------------------------------------
 
   subroutine test_one_mol()
-    real(RK), allocatable :: W(:)
+    real(RK), allocatable :: W(:), Wr(:)
+    integer(IK), allocatable :: Wi(:)
     real(RK) :: q_best(4), val_best
     integer(IK) :: perm(1)
     integer(IK) :: kind_off(1), kind_nmol(1), kind_nsym(1), kind_cb(1), kind_cl(1)
+    integer(IK) :: max_nmol_k
     real(RK) :: CI(3, 3)
 
     allocate(W(20)); W = RZERO
@@ -95,9 +97,13 @@ contains
     kind_cb(1)   = 1_IK + DD * 1_IK   ! = 10
     kind_cl(1)   = 1_IK * kind_cb(1)  ! = 10
 
+    max_nmol_k = 1_IK
+    allocate(Wr(so3_ao_memsize_r(max_nmol_k))); Wr = RZERO
+    allocate(Wi(so3_ao_memsize_i(max_nmol_k, 1_IK))); Wi = 0_IK
+
     call so3_ao_run(1_IK, 1_IK, kind_off, kind_nmol, kind_nsym, &
                     kind_cb, kind_cl, W(W_XCOV_BASE), &
-                    50_IK, q_best, perm, val_best)
+                    50_IK, q_best, perm, val_best, max_nmol_k, Wr, Wi)
 
     ! K(I) = diag(3,-1,-1,-1), max eig = 3 at q=[1,0,0,0]
     call u%assert_almost_equal(val_best, 3.0_RK, 'val_best = 3', place=place)
@@ -107,7 +113,7 @@ contains
     call u%assert_almost_equal(q_best(4), RZERO, 'q3 = 0', place=place)
     call u%assert_equal(perm(1), 1_IK, 'perm(1) = 1')
 
-    deallocate(W)
+    deallocate(W, Wr, Wi)
   end subroutine test_one_mol
 
   !---------------------------------------------------------------------
@@ -115,10 +121,12 @@ contains
   subroutine test_two_mol_identity()
     ! C[1,1]=C[2,2]=I, C[1,2]=C[2,1]=diag(0.5,0,0)
     ! Optimal perm=[1,2]: K(I)+K(I)=diag(6,-2,-2,-2), val=6
-    real(RK), allocatable :: W(:)
+    real(RK), allocatable :: W(:), Wr(:)
+    integer(IK), allocatable :: Wi(:)
     real(RK) :: q_best(4), val_best
     integer(IK) :: perm(2)
     integer(IK) :: kind_off(1), kind_nmol(1), kind_nsym(1), kind_cb(1), kind_cl(1)
+    integer(IK) :: max_nmol_k
     real(RK) :: CI(3, 3), CH(3, 3)
 
     allocate(W(60)); W = RZERO
@@ -137,15 +145,19 @@ contains
     kind_cb(1)   = 1_IK + DD * 1_IK   ! = 10
     kind_cl(1)   = 2_IK * kind_cb(1)  ! = 20
 
+    max_nmol_k = 2_IK
+    allocate(Wr(so3_ao_memsize_r(max_nmol_k))); Wr = RZERO
+    allocate(Wi(so3_ao_memsize_i(max_nmol_k, 2_IK))); Wi = 0_IK
+
     call so3_ao_run(1_IK, 2_IK, kind_off, kind_nmol, kind_nsym, &
                     kind_cb, kind_cl, W(W_XCOV_BASE), &
-                    50_IK, q_best, perm, val_best)
+                    50_IK, q_best, perm, val_best, max_nmol_k, Wr, Wi)
 
     call u%assert_almost_equal(val_best, 6.0_RK, 'val_best = 6', place=place)
     call u%assert_equal(perm(1), 1_IK, 'perm(1) = 1')
     call u%assert_equal(perm(2), 2_IK, 'perm(2) = 2')
 
-    deallocate(W)
+    deallocate(W, Wr, Wi)
   end subroutine test_two_mol_identity
 
   !---------------------------------------------------------------------
@@ -153,10 +165,12 @@ contains
   subroutine test_two_mol_swap()
     ! C[1,2]=C[2,1]=I, C[1,1]=C[2,2]=diag(0.5,0,0)
     ! Optimal perm=[2,1]: K(I)+K(I)=diag(6,-2,-2,-2), val=6
-    real(RK), allocatable :: W(:)
+    real(RK), allocatable :: W(:), Wr(:)
+    integer(IK), allocatable :: Wi(:)
     real(RK) :: q_best(4), val_best
     integer(IK) :: perm(2)
     integer(IK) :: kind_off(1), kind_nmol(1), kind_nsym(1), kind_cb(1), kind_cl(1)
+    integer(IK) :: max_nmol_k
     real(RK) :: CI(3, 3), CH(3, 3)
 
     allocate(W(60)); W = RZERO
@@ -175,15 +189,19 @@ contains
     kind_cb(1)   = 1_IK + DD * 1_IK
     kind_cl(1)   = 2_IK * kind_cb(1)
 
+    max_nmol_k = 2_IK
+    allocate(Wr(so3_ao_memsize_r(max_nmol_k))); Wr = RZERO
+    allocate(Wi(so3_ao_memsize_i(max_nmol_k, 2_IK))); Wi = 0_IK
+
     call so3_ao_run(1_IK, 2_IK, kind_off, kind_nmol, kind_nsym, &
                     kind_cb, kind_cl, W(W_XCOV_BASE), &
-                    50_IK, q_best, perm, val_best)
+                    50_IK, q_best, perm, val_best, max_nmol_k, Wr, Wi)
 
     call u%assert_almost_equal(val_best, 6.0_RK, 'val_best = 6', place=place)
     call u%assert_equal(perm(1), 2_IK, 'perm(1) = 2')
     call u%assert_equal(perm(2), 1_IK, 'perm(2) = 1')
 
-    deallocate(W)
+    deallocate(W, Wr, Wi)
   end subroutine test_two_mol_swap
 
   !---------------------------------------------------------------------
@@ -192,10 +210,12 @@ contains
     ! Kind 1: 1 mol, nsym=1, C=I. cb1=10, cl1=10. koff_cxcov=0.
     ! Kind 2: 1 mol, nsym=1, C=I. cb2=10, cl2=10. koff_cxcov=10.
     ! K_tot = K(I)+K(I) = diag(6,-2,-2,-2) → val_best = 6
-    real(RK), allocatable :: W(:)
+    real(RK), allocatable :: W(:), Wr(:)
+    integer(IK), allocatable :: Wi(:)
     real(RK) :: q_best(4), val_best
     integer(IK) :: perm(2)
     integer(IK) :: kind_off(2), kind_nmol(2), kind_nsym(2), kind_cb(2), kind_cl(2)
+    integer(IK) :: max_nmol_k
     real(RK) :: CI(3, 3)
     integer(IK) :: koff2
 
@@ -216,16 +236,20 @@ contains
     kind_cb(1)   = 1_IK + DD * 1_IK;  kind_cb(2) = 1_IK + DD * 1_IK
     kind_cl(1)   = kind_cb(1);        kind_cl(2) = kind_cb(2)   ! nmol=1 → cl=cb
 
+    max_nmol_k = 1_IK
+    allocate(Wr(so3_ao_memsize_r(max_nmol_k))); Wr = RZERO
+    allocate(Wi(so3_ao_memsize_i(max_nmol_k, 2_IK))); Wi = 0_IK
+
     call so3_ao_run(2_IK, 2_IK, kind_off, kind_nmol, kind_nsym, &
                     kind_cb, kind_cl, W(W_XCOV_BASE), &
-                    50_IK, q_best, perm, val_best)
+                    50_IK, q_best, perm, val_best, max_nmol_k, Wr, Wi)
 
     ! K(I)+K(I) = diag(6,-2,-2,-2), val = 6; each kind maps its single mol to pos 1
     call u%assert_almost_equal(val_best, 6.0_RK, 'val_best = 6 (2 kinds)', place=place)
     call u%assert_equal(perm(1), 1_IK, 'kind1: perm(1) = 1')
     call u%assert_equal(perm(2), 1_IK, 'kind2: perm(1) = 1')
 
-    deallocate(W)
+    deallocate(W, Wr, Wi)
   end subroutine test_two_kinds
 
   !---------------------------------------------------------------------
@@ -236,10 +260,12 @@ contains
     !   s=2: C = diag(0.5,0,0)  (K top eig ≈ 1.5, worse)
     ! ao_fa_eval must choose s=1 → Fa(1,1) = -3 → perm=[1]
     ! K accumulation uses s=1 (Cxcov at koff+2) = I → val_best = 3
-    real(RK), allocatable :: W(:)
+    real(RK), allocatable :: W(:), Wr(:)
+    integer(IK), allocatable :: Wi(:)
     real(RK) :: q_best(4), val_best
     integer(IK) :: perm(1)
     integer(IK) :: kind_off(1), kind_nmol(1), kind_nsym(1), kind_cb(1), kind_cl(1)
+    integer(IK) :: max_nmol_k
     real(RK) :: CI(3, 3), CH(3, 3)
 
     allocate(W(40)); W = RZERO
@@ -257,16 +283,20 @@ contains
     kind_cb(1)   = 1_IK + DD * 2_IK   ! = 19
     kind_cl(1)   = 1_IK * kind_cb(1)  ! = 19
 
+    max_nmol_k = 1_IK
+    allocate(Wr(so3_ao_memsize_r(max_nmol_k))); Wr = RZERO
+    allocate(Wi(so3_ao_memsize_i(max_nmol_k, 1_IK))); Wi = 0_IK
+
     call so3_ao_run(1_IK, 1_IK, kind_off, kind_nmol, kind_nsym, &
                     kind_cb, kind_cl, W(W_XCOV_BASE), &
-                    50_IK, q_best, perm, val_best)
+                    50_IK, q_best, perm, val_best, max_nmol_k, Wr, Wi)
 
     ! ao_fa_eval selects s=1 (C=I, val=3 > 1.5); K accumulation uses s=1 → val_best=3
     call u%assert_almost_equal(val_best, 3.0_RK, 'val_best = 3 (best sym=I)', place=place)
     call u%assert_equal(perm(1), 1_IK, 'perm(1) = 1')
     call u%assert_almost_equal(ABS(q_best(1)), RONE, '|q0| = 1', place=place)
 
-    deallocate(W)
+    deallocate(W, Wr, Wi)
   end subroutine test_one_mol_nsym2
 
 end program test_so3_ao
