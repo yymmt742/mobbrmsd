@@ -20,7 +20,14 @@ module mod_bb_list_so3
   use mod_Hungarian, only: Hungarian, Hungarian_perm
   use mod_so3_ao,  only: so3_ao_run
   use mod_so3_cs,  only: so3_cs_build_fa, so3_cs_halfplane_nrm, so3_cs_radial_nrm
-  use mod_so3_dfs, only: dfs_select_mol, dfs_delete_row, dfs_delete_col
+  use mod_so3_dfs, only: dfs_select_mol, dfs_delete_row, dfs_delete_col, &
+                          so3_dfs_memsize_r, so3_dfs_memsize_i, &
+                          SO3_DFS_MAX_STK, SO3_DFS_MAX_CS, SO3_DFS_MAX_NM, &
+                          SO3_DFS_RFRAME, SO3_DFS_IFRAME, &
+                          SO3_DFS_RO_KPREF, SO3_DFS_RO_FA, &
+                          SO3_DFS_IO_NCS, SO3_DFS_IO_SD, SO3_DFS_IO_NREM, &
+                          SO3_DFS_IO_SLVL, SO3_DFS_IO_FAOK, &
+                          SO3_DFS_IO_REMM, SO3_DFS_IO_REMP, SO3_DFS_IO_PERM
 
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   implicit none
@@ -74,20 +81,7 @@ module mod_bb_list_so3
   integer(IK), save      :: iso_debug_last_nodes = 0_IK
   real(RK),    save      :: iso_best_rot(3, 3)         !! Best rotation matrix from last iso_bb call.
 
-  !--- DFS joint sigma-SO3 stack (used by dfs_so3_joint) ---
-  integer(IK), parameter :: DFS_MAX_STK = 2000_IK
-  integer(IK), parameter :: DFS_MAX_CS  = 68_IK
-  real(RK),    save :: dfs_normals(4, DFS_MAX_CS, DFS_MAX_STK)
-  integer(IK), save :: dfs_n_cs(DFS_MAX_STK)
-  integer(IK), save :: dfs_so3dep(DFS_MAX_STK)
-  real(RK),    save :: dfs_K_pref(4, 4, DFS_MAX_STK)
-  integer(IK), save :: dfs_rem_m(MAX_NMOL, DFS_MAX_STK)
-  integer(IK), save :: dfs_rem_p(MAX_NMOL, DFS_MAX_STK)
-  integer(IK), save :: dfs_n_rem(DFS_MAX_STK)
-  integer(IK), save :: dfs_perm(MAX_NMOL, DFS_MAX_STK)
-  integer(IK), save :: dfs_slvl(DFS_MAX_STK)
-  logical,     save :: dfs_fa_ok(DFS_MAX_STK)
-  real(RK),    save :: dfs_Fa(MAX_NMOL, MAX_NMOL, DFS_MAX_STK)
+  !--- DFS joint sigma-SO3 stack stored in W/S arguments (see mod_so3_dfs for layout) ---
 
 !| Molecule-type specification.  sym(napm, nsym-1) lists atom permutations for sym ops 2..nsym.
   type bb_list_so3_mol_spec
@@ -247,7 +241,7 @@ contains
     end if
   end function bb_list_so3_blocksize
 
-!| W size = 1 (UB slot) + sum_k cl_k * nmol_k
+!| W size = 1 (UB slot) + sum_k cl_k * nmol_k + DFS stack real area
   pure function bb_list_so3_memsize(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res, k
@@ -255,6 +249,7 @@ contains
     do k = 1, q(QI_NKIND)
       res = res + xcov_kind_sz(q, k)
     end do
+    res = res + so3_dfs_memsize_r()
   end function bb_list_so3_memsize
 
 !| Additional real work array size (currently 0; reserved for future use).
@@ -264,11 +259,11 @@ contains
     res = 0_IK
   end function bb_list_so3_worksize
 
-!| S size = total number of molecules (one entry per mol: best assigned position)
+!| S size = total nmol (best permutation) + DFS stack integer area (stkp + frames)
   pure function bb_list_so3_statsize(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
-    res = q(QI_TNMOL)
+    res = q(QI_TNMOL) + so3_dfs_memsize_i()
   end function bb_list_so3_statsize
 
 !| Compute xcov for all kinds and initialise W(UB) = 0, S = 0.
@@ -280,6 +275,7 @@ contains
     integer(IK) :: k
     real(RK) :: CX_global(D), CY_global(D)
     S(1:q(QI_TNMOL)) = 0_IK
+    S(q(QI_TNMOL) + 1) = 0_IK  ! DFS stkp = 0 (not running)
     call compute_com(D, q(QI_TNATM), X, CX_global)
     call compute_com(D, q(QI_TNATM), Y, CY_global)
     do k = 1, q(QI_NKIND)
@@ -1325,12 +1321,16 @@ contains
 
     ! DFS stack frame locals
     integer(IK) :: stkp
-    real(RK)    :: fr_norm(4, DFS_MAX_CS)
+    real(RK)    :: fr_norm(4, SO3_DFS_MAX_CS)
     integer(IK) :: fr_ncs, fr_sd, fr_slvl, fr_nr
     real(RK)    :: fr_Kp(4, 4)
     integer(IK) :: fr_rm(MAX_NMOL), fr_rp(MAX_NMOL), fr_pm(MAX_NMOL)
     logical     :: fr_faok
     real(RK)    :: fr_Fa(MAX_NMOL, MAX_NMOL)
+
+    ! W/S base offsets for DFS stack
+    integer(IK) :: w_dfs, s_dfs
+    integer(IK) :: wr, si, wr_c, si_c
 
     ! Working variables
     real(RK)    :: cu_pref, xl_rem, ub, val_leaf, cu_leaf
@@ -1419,41 +1419,54 @@ contains
     S(1:ntot) = perm_best(1:ntot)
     call iso_quat_rot(q_best, iso_best_rot)
 
-    ! --- 4. Push root frame ---
+    ! --- 1b. Compute DFS stack base offsets in W and S ---
+    w_dfs = W_XCOV_BASE - 1_IK
+    do k = 1, nkind; w_dfs = w_dfs + xcov_kind_sz(q, k); end do
+    s_dfs = ntot
+
+    ! --- 4. Push root frame into W/S ---
     stkp = 1_IK
-    dfs_normals(:, 1, stkp) = [RONE, RZERO, RZERO, RZERO]
-    dfs_n_cs(stkp)    = 1_IK
-    dfs_so3dep(stkp)  = 0_IK
-    dfs_K_pref(:, :, stkp) = RZERO
+    S(s_dfs + 1) = stkp
+    wr = w_dfs                            ! frame 1: wr+1..wr+RFRAME
+    si = s_dfs + 2_IK                     ! frame 1: si+IO_NCS..
+    W(wr + 1 : wr + 4) = [RONE, RZERO, RZERO, RZERO]
+    W(wr + SO3_DFS_RO_KPREF + 1 : wr + SO3_DFS_RO_KPREF + 16) = RZERO
+    if (ntot > 0) W(wr + SO3_DFS_RO_FA + 1 : wr + SO3_DFS_RO_FA + ntot * ntot) = &
+        RESHAPE(Fa_init(1:ntot, 1:ntot), [ntot * ntot])
+    S(si + SO3_DFS_IO_NCS)  = 1_IK
+    S(si + SO3_DFS_IO_SD)   = 0_IK
+    S(si + SO3_DFS_IO_NREM) = ntot
+    S(si + SO3_DFS_IO_SLVL) = 0_IK
+    S(si + SO3_DFS_IO_FAOK) = 1_IK
     do ia = 1, ntot
-      dfs_rem_m(ia, stkp) = ia
-      dfs_rem_p(ia, stkp) = ia
+      S(si + SO3_DFS_IO_REMM + ia - 1) = ia
+      S(si + SO3_DFS_IO_REMP + ia - 1) = ia
     end do
-    dfs_n_rem(stkp) = ntot
-    dfs_perm(:, stkp) = 0_IK
-    dfs_slvl(stkp) = 0_IK
-    dfs_fa_ok(stkp) = .true.
-    dfs_Fa(1:ntot, 1:ntot, stkp) = Fa_init(1:ntot, 1:ntot)
+    S(si + SO3_DFS_IO_PERM : si + SO3_DFS_IO_PERM + ntot - 1) = 0_IK
 
     ! --- 5. Main DFS loop ---
     n_nodes = 0_IK
     do while (stkp > 0 .and. n_nodes < MAX_ITER)
 
-      ! Pop frame
-      fr_norm(:, 1:dfs_n_cs(stkp)) = dfs_normals(:, 1:dfs_n_cs(stkp), stkp)
-      fr_ncs  = dfs_n_cs(stkp)
-      fr_sd   = dfs_so3dep(stkp)
-      fr_Kp   = dfs_K_pref(:, :, stkp)
-      fr_nr   = dfs_n_rem(stkp)
+      ! Pop frame from W/S
+      wr = w_dfs + (stkp - 1_IK) * SO3_DFS_RFRAME
+      si = s_dfs + 2_IK + (stkp - 1_IK) * SO3_DFS_IFRAME
+      fr_ncs  = S(si + SO3_DFS_IO_NCS)
+      fr_sd   = S(si + SO3_DFS_IO_SD)
+      fr_nr   = S(si + SO3_DFS_IO_NREM)
+      fr_slvl = S(si + SO3_DFS_IO_SLVL)
+      fr_faok = (S(si + SO3_DFS_IO_FAOK) /= 0_IK)
+      fr_norm(:, 1:fr_ncs) = RESHAPE(W(wr + 1 : wr + 4 * fr_ncs), [4, fr_ncs])
+      fr_Kp = RESHAPE(W(wr + SO3_DFS_RO_KPREF + 1 : wr + SO3_DFS_RO_KPREF + 16), [4, 4])
       if (fr_nr > 0) then
-        fr_rm(1:fr_nr) = dfs_rem_m(1:fr_nr, stkp)
-        fr_rp(1:fr_nr) = dfs_rem_p(1:fr_nr, stkp)
+        fr_rm(1:fr_nr) = S(si + SO3_DFS_IO_REMM : si + SO3_DFS_IO_REMM + fr_nr - 1)
+        fr_rp(1:fr_nr) = S(si + SO3_DFS_IO_REMP : si + SO3_DFS_IO_REMP + fr_nr - 1)
+        if (fr_faok) fr_Fa(1:fr_nr, 1:fr_nr) = &
+            RESHAPE(W(wr + SO3_DFS_RO_FA + 1 : wr + SO3_DFS_RO_FA + fr_nr * fr_nr), [fr_nr, fr_nr])
       end if
-      fr_pm   = dfs_perm(:, stkp)
-      fr_slvl = dfs_slvl(stkp)
-      fr_faok = dfs_fa_ok(stkp)
-      if (fr_nr > 0) fr_Fa(1:fr_nr, 1:fr_nr) = dfs_Fa(1:fr_nr, 1:fr_nr, stkp)
+      fr_pm(1:ntot) = S(si + SO3_DFS_IO_PERM : si + SO3_DFS_IO_PERM + ntot - 1)
       stkp = stkp - 1_IK
+      S(s_dfs + 1) = stkp
       n_nodes = n_nodes + 1_IK
 
       ! Lazy Fa rebuild after SO3 split
@@ -1493,7 +1506,7 @@ contains
         if (fr_sd < 3) then
           ! Halfplane split on q_{fr_sd+1}: axis-aligned ±e_{f_ax}
           f_ax = fr_sd + 2_IK   ! fr_sd=0→2=q_1, fr_sd=1→3=q_2, fr_sd=2→4=q_3
-          if (stkp <= DFS_MAX_STK - 2) then
+          if (stkp <= SO3_DFS_MAX_STK - 2) then
             call so3_cs_halfplane_nrm(f_ax, .false., nnrm)
             call push_cs_child(nnrm, fr_nr, fr_rm, fr_rp)   ! R child: -e_{f_ax}
             call so3_cs_halfplane_nrm(f_ax, .true.,  nnrm)
@@ -1501,7 +1514,7 @@ contains
           end if
         else
           ! Radial SB split along q_best (toward warmstart optimal rotation)
-          if (stkp <= DFS_MAX_STK - 2) then
+          if (stkp <= SO3_DFS_MAX_STK - 2) then
             call so3_cs_radial_nrm(q_best, .false., nnrm)
             call push_cs_child(nnrm, fr_nr, fr_rm, fr_rp)   ! R child: -nnrm
             call so3_cs_radial_nrm(q_best, .true.,  nnrm)
@@ -1556,21 +1569,27 @@ contains
           ! perm_next: local position assignment for mol at flat index mol
           pm_nx = fr_pm; pm_nx(mol) = ib_loc
 
-          if (stkp >= DFS_MAX_STK) exit
+          if (stkp >= SO3_DFS_MAX_STK) exit
           stkp = stkp + 1_IK
-          dfs_normals(:, 1:fr_ncs, stkp) = fr_norm(:, 1:fr_ncs)
-          dfs_n_cs(stkp)   = fr_ncs
-          dfs_so3dep(stkp) = fr_sd
-          dfs_K_pref(:, :, stkp) = fr_Kp + Kadd
+          S(s_dfs + 1) = stkp
+          wr_c = w_dfs + (stkp - 1_IK) * SO3_DFS_RFRAME
+          si_c = s_dfs + 2_IK + (stkp - 1_IK) * SO3_DFS_IFRAME
+          W(wr_c + 1 : wr_c + 4 * fr_ncs) = RESHAPE(fr_norm(:, 1:fr_ncs), [4 * fr_ncs])
+          W(wr_c + SO3_DFS_RO_KPREF + 1 : wr_c + SO3_DFS_RO_KPREF + 16) = RESHAPE(fr_Kp + Kadd, [16])
           if (nr_next > 0) then
-            dfs_rem_m(1:nr_next, stkp) = rm_nx(1:nr_next)
-            dfs_rem_p(1:nr_next, stkp) = rp_nx(1:nr_next)
+            W(wr_c + SO3_DFS_RO_FA + 1 : wr_c + SO3_DFS_RO_FA + nr_next * nr_next) = &
+                RESHAPE(Fa_ch(1:nr_next, 1:nr_next), [nr_next * nr_next])
           end if
-          dfs_n_rem(stkp)  = nr_next
-          dfs_perm(:, stkp) = pm_nx
-          dfs_slvl(stkp)   = fr_slvl + 1_IK
-          dfs_fa_ok(stkp)  = .true.
-          if (nr_next > 0) dfs_Fa(1:nr_next, 1:nr_next, stkp) = Fa_ch(1:nr_next, 1:nr_next)
+          S(si_c + SO3_DFS_IO_NCS)  = fr_ncs
+          S(si_c + SO3_DFS_IO_SD)   = fr_sd
+          S(si_c + SO3_DFS_IO_NREM) = nr_next
+          S(si_c + SO3_DFS_IO_SLVL) = fr_slvl + 1_IK
+          S(si_c + SO3_DFS_IO_FAOK) = 1_IK
+          if (nr_next > 0) then
+            S(si_c + SO3_DFS_IO_REMM : si_c + SO3_DFS_IO_REMM + nr_next - 1) = rm_nx(1:nr_next)
+            S(si_c + SO3_DFS_IO_REMP : si_c + SO3_DFS_IO_REMP + nr_next - 1) = rp_nx(1:nr_next)
+          end if
+          S(si_c + SO3_DFS_IO_PERM : si_c + SO3_DFS_IO_PERM + ntot - 1) = pm_nx(1:ntot)
         end do
 
       else
@@ -1594,7 +1613,7 @@ contains
         if (cu_leaf <= val_best + TOL) cycle
 
         ! SB split guided by max eigenvector of K_pref
-        if (stkp <= DFS_MAX_STK - 2) then
+        if (stkp <= SO3_DFS_MAX_STK - 2) then
           call so3_cs_radial_nrm(V4(:, 4), .false., nnrm)
           call push_cs_child(nnrm, 0_IK, fr_rm, fr_rp)   ! R child: -nnrm, no rem mols
           call so3_cs_radial_nrm(V4(:, 4), .true.,  nnrm)
@@ -1607,28 +1626,31 @@ contains
 
   contains
 
-    !| Push one CS child frame onto the DFS stack.
-    !  Uses host association for: stkp, fr_norm, fr_ncs, fr_sd, fr_Kp, fr_pm, fr_slvl
-    !  and module-level save arrays dfs_normals, dfs_n_cs, dfs_so3dep, dfs_K_pref,
-    !  dfs_rem_m, dfs_rem_p, dfs_n_rem, dfs_perm, dfs_slvl, dfs_fa_ok.
+    !| Push one CS child frame onto the DFS stack (W/S layout).
+    !  Uses host association for: stkp, s_dfs, w_dfs, fr_norm, fr_ncs, fr_sd,
+    !  fr_Kp, fr_pm, fr_slvl, ntot; W and S via host.
     subroutine push_cs_child(new_norm, n_rem_in, rm_in, rp_in)
       real(RK),    intent(in) :: new_norm(4)
       integer(IK), intent(in) :: n_rem_in
       integer(IK), intent(in) :: rm_in(*), rp_in(*)
+      integer(IK) :: wr_p, si_p
       stkp = stkp + 1_IK
-      dfs_normals(:, 1:fr_ncs, stkp)  = fr_norm(:, 1:fr_ncs)
-      dfs_normals(:, fr_ncs + 1, stkp) = new_norm
-      dfs_n_cs(stkp)   = fr_ncs + 1_IK
-      dfs_so3dep(stkp) = fr_sd + 1_IK
-      dfs_K_pref(:, :, stkp) = fr_Kp
+      S(s_dfs + 1) = stkp
+      wr_p = w_dfs + (stkp - 1_IK) * SO3_DFS_RFRAME
+      si_p = s_dfs + 2_IK + (stkp - 1_IK) * SO3_DFS_IFRAME
+      W(wr_p + 1 : wr_p + 4 * fr_ncs)        = RESHAPE(fr_norm(:, 1:fr_ncs), [4 * fr_ncs])
+      W(wr_p + 4 * fr_ncs + 1 : wr_p + 4 * (fr_ncs + 1)) = new_norm
+      W(wr_p + SO3_DFS_RO_KPREF + 1 : wr_p + SO3_DFS_RO_KPREF + 16) = RESHAPE(fr_Kp, [16])
+      S(si_p + SO3_DFS_IO_NCS)  = fr_ncs + 1_IK
+      S(si_p + SO3_DFS_IO_SD)   = fr_sd + 1_IK
+      S(si_p + SO3_DFS_IO_NREM) = n_rem_in
+      S(si_p + SO3_DFS_IO_SLVL) = fr_slvl
+      S(si_p + SO3_DFS_IO_FAOK) = 0_IK
       if (n_rem_in > 0) then
-        dfs_rem_m(1:n_rem_in, stkp) = rm_in(1:n_rem_in)
-        dfs_rem_p(1:n_rem_in, stkp) = rp_in(1:n_rem_in)
+        S(si_p + SO3_DFS_IO_REMM : si_p + SO3_DFS_IO_REMM + n_rem_in - 1) = rm_in(1:n_rem_in)
+        S(si_p + SO3_DFS_IO_REMP : si_p + SO3_DFS_IO_REMP + n_rem_in - 1) = rp_in(1:n_rem_in)
       end if
-      dfs_n_rem(stkp)  = n_rem_in
-      dfs_perm(:, stkp) = fr_pm
-      dfs_slvl(stkp)   = fr_slvl
-      dfs_fa_ok(stkp)  = .false.
+      S(si_p + SO3_DFS_IO_PERM : si_p + SO3_DFS_IO_PERM + ntot - 1) = fr_pm(1:ntot)
     end subroutine push_cs_child
 
   end subroutine dfs_so3_joint
