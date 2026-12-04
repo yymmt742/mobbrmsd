@@ -60,3 +60,13 @@ uv.lock
 .claude
 __cmake_systeminformation/
 
+# Generated output files (benchmark/test runs)
+*_out.txt
+*_stderr.txt
+*_progress.txt
+sigma_*.json
+sigma_data.js
+typescript
+rebuild_so3_pyd.sh
+scratchpad/
+
