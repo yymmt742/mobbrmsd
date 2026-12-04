@@ -18,6 +18,7 @@ module mod_mobbrmsd_mst
   private
   public :: mobbrmsd_min_span_tree
   public :: mobbrmsd_so3_min_span_tree
+  public :: mobbrmsd_so3_kruskal_mst
 !
   integer(IK), parameter :: IS_FINISHED = 0
   integer(IK), parameter :: NOT_FINISHED = 1
@@ -537,6 +538,195 @@ contains
     deallocate (state, W, sptr, hcon)
 !
   end subroutine mobbrmsd_so3_min_span_tree
+!
+  !| exact minimum spanning tree using incremental SO3 B&B (Kruskal variant).
+  !
+  !  Phase A: sequential exact B&B for pairs in greedy-ascending order until
+  !  a spanning tree is found, tightening ub_lambda from the greedy estimate.
+  !  Phase B: OMP-parallel exact B&B for the remaining pairs using the tighter
+  !  ub_lambda.  Final Kruskal on all exact RMSDs gives the correct MST.
+  subroutine mobbrmsd_so3_kruskal_mst(n_target &
+                                   &, so3hdr &
+                                   &, X &
+                                   &, edges &
+                                   &, weights &
+                                   &, log_n_eval &
+                                   &)
+    integer(IK), intent(in)              :: n_target
+    type(so3_bb), intent(in)             :: so3hdr
+    real(RK), intent(in)                 :: X(*)
+    integer(IK), intent(out), optional   :: edges(2, n_target - 1)
+    real(RK), intent(out), optional      :: weights(n_target - 1)
+    real(RK), intent(out), optional      :: log_n_eval
+    integer(IK)                          :: n_tri, n_edge, ldw, lds, nth, natm, ldx
+    integer(IK)                          :: k, j, n_core, n_core_tmp, k_phase_a
+    integer(IK)                          :: par(n_target), par_tmp(n_target)
+    type(heap_container)                 :: core(n_target - 1)
+    type(heap_container)                 :: core_tmp(n_target - 1)
+    type(mobbrmsd_state), allocatable    :: state(:)
+    real(RK), allocatable                :: W(:)
+    integer(IK), allocatable             :: Swrk(:)
+    integer(IK), allocatable             :: sptr(:), sptr2(:)
+    type(heap_container), allocatable    :: hcon(:)
+    real(RK)                             :: ub_lambda, ub_lambda_new
+    logical                              :: same
+    integer(IK)                          :: iv, jv, xpnt, ypnt, wpnt, spnt
+    real(RK)                             :: g_local, ub_local, exact_rmsd
+    integer(IK)                          :: l_next
+!
+    if (n_target < 2) return
+    if (.not. PRESENT(edges) .and. .not. PRESENT(weights) .and. .not. PRESENT(log_n_eval)) return
+!
+    n_edge = n_target - 1
+    n_tri  = n_target * (n_target - 1) / 2
+    ldw    = so3_bb_memsize(so3hdr%q)
+    lds    = so3_bb_statsize(so3hdr%q)
+    natm   = so3_bb_total_natm(so3hdr%q)
+    ldx    = 3_IK * natm
+!
+    nth = 1_IK
+    !$omp parallel
+    if (omp_get_thread_num() == 0) nth = omp_get_num_threads()
+    !$omp end parallel
+!
+    allocate (state(n_tri))
+    allocate (W(ldw * nth))
+    allocate (Swrk(lds * nth))
+    allocate (sptr(n_tri))
+    allocate (sptr2(n_tri))
+    allocate (hcon(n_tri))
+!
+    ! === Pass 1: greedy run for all pairs ===
+    call mobbrmsd_so3_batch_tri_run(n_target, so3hdr, state, X, W, greedy=.true.)
+!
+    do k = 1, n_tri
+      hcon(k)%p  = k
+      hcon(k)%lb = mobbrmsd_state_upperbound_as_rmsd(state(k))
+      hcon(k)%ub = hcon(k)%lb
+      hcon(k)%s  = NOT_FINISHED
+    end do
+!
+    ! Sort ascending by greedy RMSD (make MAX-heap then heap-sort)
+    call init_arange(n_tri, sptr)
+    call make_heap(n_tri, hcon, sptr)
+    do k = n_tri, 2, -1
+      call swap(sptr(1), sptr(k))
+      call down_heap(k - 1, 1, hcon, sptr)
+    end do
+!
+    ! Greedy Kruskal to find initial ub_lambda
+    call init_arange(n_target, par)
+    ub_lambda = ZERO
+    n_core = 0
+    do k = 1, n_tri
+      if (n_core == n_edge) exit
+      same = .false.
+      call unite(n_target, hcon(sptr(k))%p, par, same)
+      if (.not. same) then
+        n_core = n_core + 1
+        ub_lambda = MAX(ub_lambda, hcon(sptr(k))%lb)
+      end if
+    end do
+!
+    ! === Phase A: sequential exact B&B in greedy-ascending order ===
+    ! Process until a spanning tree is found, then update ub_lambda.
+    call init_arange(n_target, par_tmp)
+    n_core_tmp = 0
+    k_phase_a = 0
+    do k = 1, n_tri
+      call cantor_pair_inverse(hcon(sptr(k))%p, iv, jv)
+      xpnt = (jv - 1_IK) * ldx + 1_IK
+      ypnt = (iv - 1_IK) * ldx + 1_IK
+      call so3_bb_setup(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt))
+      g_local = so3_bb_gtotal(so3hdr%q, W(1))
+      call so3_bb_run_iso(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt), cutoff=ub_lambda)
+      ub_local = so3_bb_upperbound(so3hdr%q, W(1))
+      exact_rmsd = SQRT(MAX(ZERO, (g_local + 2.0_RK * ub_local) / real(natm, RK)))
+      hcon(sptr(k))%lb = exact_rmsd
+      hcon(sptr(k))%ub = exact_rmsd
+      hcon(sptr(k))%s  = IS_FINISHED
+      k_phase_a = k
+      if (n_core_tmp < n_edge) then
+        same = .false.
+        call unite(n_target, hcon(sptr(k))%p, par_tmp, same)
+        if (.not. same) then
+          n_core_tmp = n_core_tmp + 1
+          core_tmp(n_core_tmp) = hcon(sptr(k))
+          if (n_core_tmp == n_edge) then
+            ub_lambda_new = ZERO
+            do j = 1, n_core_tmp
+              ub_lambda_new = MAX(ub_lambda_new, core_tmp(j)%lb)
+            end do
+            if (ub_lambda_new < ub_lambda) ub_lambda = ub_lambda_new
+            exit
+          end if
+        end if
+      end if
+    end do
+!
+    ! === Phase B: OMP-parallel exact B&B for remaining pairs ===
+    l_next = k_phase_a
+    !$omp parallel private(k, iv, jv, xpnt, ypnt, wpnt, spnt, g_local, ub_local, exact_rmsd)
+    do
+      !$omp critical
+      l_next = l_next + 1
+      k = l_next
+      !$omp end critical
+      if (k > n_tri) exit
+      call cantor_pair_inverse(hcon(sptr(k))%p, iv, jv)
+      xpnt = (jv - 1_IK) * ldx + 1_IK
+      ypnt = (iv - 1_IK) * ldx + 1_IK
+      wpnt = ldw * omp_get_thread_num() + 1_IK
+      spnt = lds * omp_get_thread_num() + 1_IK
+      call so3_bb_setup(so3hdr%q, W(wpnt), Swrk(spnt), X(xpnt), X(ypnt))
+      g_local = so3_bb_gtotal(so3hdr%q, W(wpnt))
+      call so3_bb_run_iso(so3hdr%q, W(wpnt), Swrk(spnt), X(xpnt), X(ypnt), cutoff=ub_lambda)
+      ub_local = so3_bb_upperbound(so3hdr%q, W(wpnt))
+      exact_rmsd = SQRT(MAX(ZERO, (g_local + 2.0_RK * ub_local) / real(natm, RK)))
+      hcon(sptr(k))%lb = exact_rmsd
+      hcon(sptr(k))%ub = exact_rmsd
+      hcon(sptr(k))%s  = IS_FINISHED
+    end do
+    !$omp end parallel
+!
+    ! === Final Kruskal: sort by exact RMSD and find optimal MST ===
+    call init_arange(n_tri, sptr2)
+    call make_heap(n_tri, hcon, sptr2)
+    do k = n_tri, 2, -1
+      call swap(sptr2(1), sptr2(k))
+      call down_heap(k - 1, 1, hcon, sptr2)
+    end do
+    call init_arange(n_target, par)
+    n_core = 0
+    do k = 1, n_tri
+      if (n_core == n_edge) exit
+      same = .false.
+      call unite(n_target, hcon(sptr2(k))%p, par, same)
+      if (.not. same) then
+        n_core = n_core + 1
+        core(n_core) = hcon(sptr2(k))
+      end if
+    end do
+!
+    if (PRESENT(edges)) then
+      do concurrent(k=1:n_edge)
+        call cantor_pair_inverse(core(k)%p, iv, jv)
+        edges(1, k) = iv
+        edges(2, k) = jv
+      end do
+    end if
+    if (PRESENT(weights)) then
+      do concurrent(k=1:n_edge)
+        weights(k) = core(k)%lb
+      end do
+    end if
+    if (PRESENT(log_n_eval)) then
+      log_n_eval = LOG(real(n_tri, RK))
+    end if
+!
+    deallocate (state, W, Swrk, sptr, sptr2, hcon)
+!
+  end subroutine mobbrmsd_so3_kruskal_mst
 !
   pure elemental subroutine swap(a, b)
     integer(IK), intent(inout) :: a, b

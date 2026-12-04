@@ -922,6 +922,49 @@ class mobbrmsd:
 
         return g
 
+    def so3_kruskal_mst(
+        self,
+        x: numpy.ndarray,
+        *args,
+        **kwargs,
+    ) -> networkx.Graph:
+        r"""
+           Exact MST via incremental SO3 B&B (Kruskal variant).
+
+           Processes pairs in greedy-ascending order. After a spanning tree is
+           found (phase A), the cutoff is tightened; remaining pairs are then
+           computed in OMP-parallel (phase B). A final Kruskal on all exact
+           RMSDs gives the globally optimal MST.
+
+           Only available when ``use_so3=True`` and ``d==3``; falls back to
+           :py:meth:`min_span_tree` otherwise.
+
+        Args:
+            x (npt.NDArray): Reference coordinates, shape [m, n, d].
+
+        Returns:
+            ret (networkx.Graph): A minimum spanning tree.
+        """
+        dt = x.dtype
+        n_target, x_ = self._coerce_coords(x, dtype=dt)
+
+        if self.use_so3 and self.d == 3:
+            driver_so3 = _select_driver_so3(self.d, dtype=dt)
+            edges, weights, log_n_eval = driver_so3.so3_kruskal_mst(
+                self.ms_seq, n_target, x_
+            )
+            del driver_so3
+        else:
+            return self.min_span_tree(x, *args, **kwargs)
+
+        g = networkx.Graph()
+        for e, w in zip(edges.T, weights):
+            g.add_edge(e[0] - 1, e[1] - 1, weight=w)
+
+        self.n_eval = int(numpy.exp(log_n_eval))
+
+        return g
+
     def __del__(self):
         if hasattr(self, "mols"):
             del self.mols
