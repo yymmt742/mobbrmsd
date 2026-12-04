@@ -1,0 +1,5 @@
+- Do not modify `solve_isometry_opt()` without also updating the C++ source.
+- Build in a separate directory, never inside the source tree, e.g. `cmake -S . -B build`.
+- Run tests with `python -m pytest src/mobbrmsd/test/ -v`, after installing the test extra.
+- Performance tests are skipped unless `--run-perf` is passed to pytest.
+- Configure with `-DCMAKE_BUILD_TYPE=Debug` to enable CTest tests.
