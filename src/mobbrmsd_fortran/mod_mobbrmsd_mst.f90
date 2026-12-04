@@ -13,9 +13,11 @@ module mod_mobbrmsd_mst
   use mod_mobbrmsd_state
   use mod_mobbrmsd
   use mod_mobbrmsd_batch_run
+  use mod_so3_bb
   implicit none
   private
   public :: mobbrmsd_min_span_tree
+  public :: mobbrmsd_so3_min_span_tree
 !
   integer(IK), parameter :: IS_FINISHED = 0
   integer(IK), parameter :: NOT_FINISHED = 1
@@ -414,6 +416,127 @@ contains
       j = j - 1
     end do
   end subroutine update_heap
+!
+  !| exact minimum spanning tree using 2-pass SO3 B&B
+  subroutine mobbrmsd_so3_min_span_tree(n_target &
+                                     &, so3hdr &
+                                     &, X &
+                                     &, edges &
+                                     &, weights &
+                                     &, log_n_eval &
+                                     &)
+    integer(IK), intent(in)              :: n_target
+    type(so3_bb), intent(in)             :: so3hdr
+    real(RK), intent(in)                 :: X(*)
+    integer(IK), intent(out), optional   :: edges(2, n_target - 1)
+    real(RK), intent(out), optional      :: weights(n_target - 1)
+    real(RK), intent(out), optional      :: log_n_eval
+    integer(IK)                          :: n_tri, n_edge, ldw, nth, k, n_core
+    integer(IK)                          :: par(n_target)
+    type(heap_container)                 :: core(n_target - 1)
+    type(mobbrmsd_state), allocatable    :: state(:)
+    real(RK), allocatable                :: W(:)
+    integer(IK), allocatable             :: sptr(:)
+    type(heap_container), allocatable    :: hcon(:)
+    real(RK)                             :: ub_lambda
+    logical                              :: same
+    integer(IK)                          :: i, j
+!
+    if (n_target < 2) return
+    if (.not. PRESENT(edges) .and. .not. PRESENT(weights) .and. .not. PRESENT(log_n_eval)) return
+!
+    n_edge = n_target - 1
+    n_tri  = n_target * (n_target - 1) / 2
+    ldw    = so3_bb_memsize(so3hdr%q)
+!
+    nth = 1_IK
+    !$omp parallel
+    if (omp_get_thread_num() == 0) nth = omp_get_num_threads()
+    !$omp end parallel
+!
+    allocate (state(n_tri))
+    allocate (W(ldw * nth))
+    allocate (sptr(n_tri))
+    allocate (hcon(n_tri))
+!
+    ! Greedy pass: get approximate UB for all pairs
+    call mobbrmsd_so3_batch_tri_run(n_target, so3hdr, state, X, W, greedy=.true.)
+!
+    ! Build hcon with greedy RMSD as lb
+    do k = 1, n_tri
+      hcon(k)%p  = k
+      hcon(k)%lb = mobbrmsd_state_upperbound_as_rmsd(state(k))
+      hcon(k)%ub = hcon(k)%lb
+      hcon(k)%s  = IS_FINISHED
+    end do
+!
+    ! Sort ascending by lb (make MAX-heap then heap-sort)
+    call init_arange(n_tri, sptr)
+    call make_heap(n_tri, hcon, sptr)
+    do k = n_tri, 2, -1
+      call swap(sptr(1), sptr(k))
+      call down_heap(k - 1, 1, hcon, sptr)
+    end do
+!
+    ! Greedy Kruskal: find ub_lambda (max greedy RMSD in greedy MST)
+    call init_arange(n_target, par)
+    ub_lambda = ZERO
+    do k = 1, n_tri
+      same = .false.
+      call unite(n_target, hcon(sptr(k))%p, par, same)
+      if (.not. same) ub_lambda = MAX(ub_lambda, hcon(sptr(k))%lb)
+    end do
+!
+    ! Exact pass: pairs with proven RMSD > ub_lambda are pruned
+    call mobbrmsd_so3_batch_tri_run(n_target, so3hdr, state, X, W, cutoff=ub_lambda)
+!
+    ! Rebuild hcon with exact RMSD as lb
+    do k = 1, n_tri
+      hcon(k)%lb = mobbrmsd_state_upperbound_as_rmsd(state(k))
+      hcon(k)%ub = hcon(k)%lb
+    end do
+!
+    ! Re-sort ascending by lb (exact RMSD)
+    call init_arange(n_tri, sptr)
+    call make_heap(n_tri, hcon, sptr)
+    do k = n_tri, 2, -1
+      call swap(sptr(1), sptr(k))
+      call down_heap(k - 1, 1, hcon, sptr)
+    end do
+!
+    ! Final Kruskal: build exact MST
+    call init_arange(n_target, par)
+    n_core = 0
+    do k = 1, n_tri
+      if (n_core == n_edge) exit
+      same = .false.
+      call unite(n_target, hcon(sptr(k))%p, par, same)
+      if (.not. same) then
+        n_core = n_core + 1
+        core(n_core)%p  = hcon(sptr(k))%p
+        core(n_core)%lb = hcon(sptr(k))%lb
+      end if
+    end do
+!
+    if (PRESENT(edges)) then
+      do concurrent(k=1:n_edge)
+        call cantor_pair_inverse(core(k)%p, i, j)
+        edges(1, k) = i
+        edges(2, k) = j
+      end do
+    end if
+    if (PRESENT(weights)) then
+      do concurrent(k=1:n_edge)
+        weights(k) = core(k)%lb
+      end do
+    end if
+    if (PRESENT(log_n_eval)) then
+      log_n_eval = LOG(real(n_tri, RK))
+    end if
+!
+    deallocate (state, W, sptr, hcon)
+!
+  end subroutine mobbrmsd_so3_min_span_tree
 !
   pure elemental subroutine swap(a, b)
     integer(IK), intent(inout) :: a, b

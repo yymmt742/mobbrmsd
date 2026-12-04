@@ -59,6 +59,7 @@ compile "$FORT/mod_bb_list.f90"           "$FFLAGS2D"
 compile "$FORT/mod_mobbrmsd_state.f90"    "$FFLAGS2D"
 compile "$FORT/mod_mobbrmsd_header.f90"   "$FFLAGS2D"
 compile "$FORT/mod_mobbrmsd.f90"          "$FFLAGS2D"
+compile "$FORT2D/mod_so3_bb.f90"          "$FFLAGS2D"
 compile "$FORT/mod_mobbrmsd_batch_run.f90" "$FFLAGS2D"
 compile "$FORT/mod_mobbrmsd_mst.f90"      "$FFLAGS2D"
 
@@ -97,9 +98,9 @@ compile "$FORT/mod_bb_list.f90"           "$FFLAGS3D"
 compile "$FORT/mod_mobbrmsd_state.f90"    "$FFLAGS3D"
 compile "$FORT/mod_mobbrmsd_header.f90"   "$FFLAGS3D"
 compile "$FORT/mod_mobbrmsd.f90"          "$FFLAGS3D"
+compile "$FORT/mod_so3_bb.f90"            "$FFLAGS3D"
 compile "$FORT/mod_mobbrmsd_batch_run.f90" "$FFLAGS3D"
 compile "$FORT/mod_mobbrmsd_mst.f90"      "$FFLAGS3D"
-compile "$FORT/mod_bb_list_so3.f90"       "$FFLAGS3D"
 
 echo "  ar: libmobbrmsd_3ddp"
 ar rcs "$TMPDIR/libmobbrmsd_3ddp.a" "$TMPDIR"/*.o

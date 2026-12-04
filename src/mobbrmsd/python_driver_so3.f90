@@ -23,6 +23,9 @@ module driver_so3
   public so3_run
   public so3_get_last_node_counts
   public so3_dfs_params
+  public so3_batch_run
+  public so3_batch_run_tri
+  public so3_min_span_tree
 
 contains
 !   return attributes
@@ -576,6 +579,164 @@ contains
     call so3_bb_destroy(solver)
 
   end subroutine so3_run
+
+!| Batch SO3 B&B run over n_reference x n_target pairs.
+!  Returns rmsd(n_chunk) and log_n_eval (= log(n_chunk)).
+  subroutine so3_batch_run(l, seq, n_reference, n_target, n_chunk, n_lower, X, Y, greedy, rmsd, log_n_eval)
+    integer(IK), intent(in)  :: l
+    integer(IK), intent(in)  :: seq(l)
+    integer(IK), intent(in)  :: n_reference
+    integer(IK), intent(in)  :: n_target
+    integer(IK), intent(in)  :: n_chunk
+    integer(IK), intent(in)  :: n_lower
+    real(RK), intent(in)     :: X(*)
+    real(RK), intent(in)     :: Y(*)
+    logical, intent(in)      :: greedy
+    real(RK), intent(out)    :: rmsd(n_chunk)
+    real(RK), intent(out)    :: log_n_eval
+
+    type(so3_bb)                        :: solver
+    type(so3_bb_mol_spec), allocatable  :: spec(:)
+    type(mobbrmsd_state), allocatable   :: state(:)
+    real(RK), allocatable               :: W(:)
+    integer(IK)                         :: n_kinds, k, i, n, m, s_, ns, ldw, nth
+
+    n_kinds = 0_IK; i = 1_IK
+    do while (i < l)
+      n = max(seq(i), 1_IK); s_ = max(seq(i + 2_IK), 1_IK); ns = n * (s_ - 1_IK)
+      n_kinds = n_kinds + 1_IK; i = i + 3_IK + ns
+    end do
+    allocate (spec(n_kinds))
+    k = 0_IK; i = 1_IK
+    do while (i < l)
+      k = k + 1_IK; n = max(seq(i), 1_IK); m = max(seq(i + 1_IK), 1_IK)
+      s_ = max(seq(i + 2_IK), 1_IK); ns = n * (s_ - 1_IK)
+      spec(k)%napm = n; spec(k)%nmol = m; spec(k)%nsym = s_
+      if (s_ > 1_IK .and. ns > 0_IK) then
+        allocate (spec(k)%sym(n, s_ - 1_IK))
+        spec(k)%sym = RESHAPE(seq(i + 3_IK:i + 2_IK + ns), [n, s_ - 1_IK])
+      end if
+      i = i + 3_IK + ns
+    end do
+    call so3_bb_init(solver, n_kinds, spec)
+    deallocate (spec)
+
+    ldw = so3_bb_memsize(solver%q)
+    nth = 1_IK
+    !$omp parallel
+    if (omp_get_thread_num() == 0) nth = omp_get_num_threads()
+    !$omp end parallel
+    allocate (state(n_chunk))
+    allocate (W(ldw * nth))
+
+    call mobbrmsd_so3_batch_run(n_reference, n_target, solver, state, X, Y, W, &
+   &                            greedy=greedy, n_lower=n_lower, n_upper=n_lower + n_chunk - 1_IK)
+    do k = 1, n_chunk
+      rmsd(k) = mobbrmsd_state_rmsd(state(k))
+    end do
+    log_n_eval = LOG(real(n_chunk, RK))
+
+    deallocate (state, W)
+    call so3_bb_destroy(solver)
+  end subroutine so3_batch_run
+
+!| Triangular batch SO3 B&B run over all pairs of n_target structures.
+!  Returns rmsd(n_chunk) and log_n_eval (= log(n_chunk)).
+  subroutine so3_batch_run_tri(l, seq, n_target, n_chunk, n_lower, X, greedy, rmsd, log_n_eval)
+    integer(IK), intent(in)  :: l
+    integer(IK), intent(in)  :: seq(l)
+    integer(IK), intent(in)  :: n_target
+    integer(IK), intent(in)  :: n_chunk
+    integer(IK), intent(in)  :: n_lower
+    real(RK), intent(in)     :: X(*)
+    logical, intent(in)      :: greedy
+    real(RK), intent(out)    :: rmsd(n_chunk)
+    real(RK), intent(out)    :: log_n_eval
+
+    type(so3_bb)                        :: solver
+    type(so3_bb_mol_spec), allocatable  :: spec(:)
+    type(mobbrmsd_state), allocatable   :: state(:)
+    real(RK), allocatable               :: W(:)
+    integer(IK)                         :: n_kinds, k, i, n, m, s_, ns, ldw, nth
+
+    n_kinds = 0_IK; i = 1_IK
+    do while (i < l)
+      n = max(seq(i), 1_IK); s_ = max(seq(i + 2_IK), 1_IK); ns = n * (s_ - 1_IK)
+      n_kinds = n_kinds + 1_IK; i = i + 3_IK + ns
+    end do
+    allocate (spec(n_kinds))
+    k = 0_IK; i = 1_IK
+    do while (i < l)
+      k = k + 1_IK; n = max(seq(i), 1_IK); m = max(seq(i + 1_IK), 1_IK)
+      s_ = max(seq(i + 2_IK), 1_IK); ns = n * (s_ - 1_IK)
+      spec(k)%napm = n; spec(k)%nmol = m; spec(k)%nsym = s_
+      if (s_ > 1_IK .and. ns > 0_IK) then
+        allocate (spec(k)%sym(n, s_ - 1_IK))
+        spec(k)%sym = RESHAPE(seq(i + 3_IK:i + 2_IK + ns), [n, s_ - 1_IK])
+      end if
+      i = i + 3_IK + ns
+    end do
+    call so3_bb_init(solver, n_kinds, spec)
+    deallocate (spec)
+
+    ldw = so3_bb_memsize(solver%q)
+    nth = 1_IK
+    !$omp parallel
+    if (omp_get_thread_num() == 0) nth = omp_get_num_threads()
+    !$omp end parallel
+    allocate (state(n_chunk))
+    allocate (W(ldw * nth))
+
+    call mobbrmsd_so3_batch_tri_run(n_target, solver, state, X, W, &
+   &                                greedy=greedy, n_lower=n_lower, n_upper=n_lower + n_chunk - 1_IK)
+    do k = 1, n_chunk
+      rmsd(k) = mobbrmsd_state_rmsd(state(k))
+    end do
+    log_n_eval = LOG(real(n_chunk, RK))
+
+    deallocate (state, W)
+    call so3_bb_destroy(solver)
+  end subroutine so3_batch_run_tri
+
+!| Exact minimum spanning tree via 2-pass SO3 B&B.
+  subroutine so3_min_span_tree(l, seq, n_target, X, edges, weights, log_n_eval)
+    integer(IK), intent(in)  :: l
+    integer(IK), intent(in)  :: seq(l)
+    integer(IK), intent(in)  :: n_target
+    real(RK), intent(in)     :: X(*)
+    integer(IK), intent(out) :: edges(2, n_target - 1)
+    real(RK), intent(out)    :: weights(n_target - 1)
+    real(RK), intent(out)    :: log_n_eval
+
+    type(so3_bb)                        :: solver
+    type(so3_bb_mol_spec), allocatable  :: spec(:)
+    integer(IK)                         :: n_kinds, k, i, n, m, s_, ns
+
+    n_kinds = 0_IK; i = 1_IK
+    do while (i < l)
+      n = max(seq(i), 1_IK); s_ = max(seq(i + 2_IK), 1_IK); ns = n * (s_ - 1_IK)
+      n_kinds = n_kinds + 1_IK; i = i + 3_IK + ns
+    end do
+    allocate (spec(n_kinds))
+    k = 0_IK; i = 1_IK
+    do while (i < l)
+      k = k + 1_IK; n = max(seq(i), 1_IK); m = max(seq(i + 1_IK), 1_IK)
+      s_ = max(seq(i + 2_IK), 1_IK); ns = n * (s_ - 1_IK)
+      spec(k)%napm = n; spec(k)%nmol = m; spec(k)%nsym = s_
+      if (s_ > 1_IK .and. ns > 0_IK) then
+        allocate (spec(k)%sym(n, s_ - 1_IK))
+        spec(k)%sym = RESHAPE(seq(i + 3_IK:i + 2_IK + ns), [n, s_ - 1_IK])
+      end if
+      i = i + 3_IK + ns
+    end do
+    call so3_bb_init(solver, n_kinds, spec)
+    deallocate (spec)
+
+    call mobbrmsd_so3_min_span_tree(n_target, solver, X, &
+   &                                edges=edges, weights=weights, log_n_eval=log_n_eval)
+
+    call so3_bb_destroy(solver)
+  end subroutine so3_min_span_tree
 
   !| Return node counts from the last bb_list_so3_run_iso call.
   !  n_iso: nodes visited by IsometryOpt B&B (iso_debug_last_nodes)

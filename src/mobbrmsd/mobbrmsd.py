@@ -689,22 +689,37 @@ class mobbrmsd:
         if y is None:
             dt = x.dtype
             if self.use_so3 and self.d == 3:
-                x_arr = numpy.asarray(x, dtype=dt)
-                if x_arr.ndim == 2:
-                    x_arr = x_arr[numpy.newaxis]
-                n_x = x_arr.shape[0]
+                n_target, x_ = self._coerce_coords(x, dtype=dt)
                 driver_so3 = _select_driver_so3(self.d, dtype=dt)
-                ret = numpy.zeros([n_x, n_x], dtype=dt)
-                js = trange(n_x, **run_kwargs) if verbose else range(n_x)
-                for j in js:
-                    _, xj = self._coerce_coords(x_arr[j], dtype=dt)
+                n_tri = (n_target * (n_target - 1)) // 2
+                n_chunk_ = n_tri if n_chunk < 1 else self.njob * n_chunk
+                if n_tri == n_chunk_ or not verbose:
+                    r_tri, log_n_eval = driver_so3.so3_batch_run_tri(
+                        self.ms_seq, n_target, n_tri, 1, x_, self.greedy
+                    )
+                    n_eval += int(numpy.exp(log_n_eval))
+                else:
+                    n_lower = 1
+                    nrep = (n_tri + n_chunk_ - 1) // n_chunk_
+                    r_tri = numpy.empty(n_tri, dtype=dt)
+                    for _i in trange(nrep, **run_kwargs):
+                        _l = n_lower - 1
+                        _u = min(_l + n_chunk_, n_tri)
+                        r_tri[_l:_u], log_n_eval = driver_so3.so3_batch_run_tri(
+                            self.ms_seq, n_target, min(n_chunk_, n_tri - n_lower + 1),
+                            n_lower, x_, self.greedy
+                        )
+                        n_lower += n_chunk_
+                        n_eval += int(numpy.exp(log_n_eval))
+                ret = numpy.zeros([n_target, n_target], dtype=dt)
+                k = 0
+                for j in range(n_target):
                     for i in range(j):
-                        _, xi = self._coerce_coords(x_arr[i], dtype=dt)
-                        val = float(driver_so3.so3_run_rmsd(self.ms_seq, xj, xi, self.greedy))
-                        ret[i, j] = val
-                        ret[j, i] = val
+                        ret[i, j] = r_tri[k]
+                        k += 1
+                ret += ret.T
                 del driver_so3
-                self.n_eval = 0
+                self.n_eval = n_eval
                 return ret
             n_target, x_ = self._coerce_coords(x, dtype=dt)
             driver = _select_driver(self.d, dtype=dt)
@@ -762,24 +777,32 @@ class mobbrmsd:
         else:
             dt = _select_dtype(x, y)
             if self.use_so3 and self.d == 3:
-                x_arr = numpy.asarray(x, dtype=dt)
-                y_arr = numpy.asarray(y, dtype=dt)
-                if x_arr.ndim == 2:
-                    x_arr = x_arr[numpy.newaxis]
-                if y_arr.ndim == 2:
-                    y_arr = y_arr[numpy.newaxis]
-                n_x = x_arr.shape[0]
-                n_y = y_arr.shape[0]
+                n_reference, x_ = self._coerce_coords(x, dtype=dt)
+                n_target, y_ = self._coerce_coords(y, dtype=dt)
                 driver_so3 = _select_driver_so3(self.d, dtype=dt)
-                ret = numpy.zeros([n_y, n_x], dtype=dt)
-                js = trange(n_x, **run_kwargs) if verbose else range(n_x)
-                for j in js:
-                    _, xj = self._coerce_coords(x_arr[j], dtype=dt)
-                    for i in range(n_y):
-                        _, yi = self._coerce_coords(y_arr[i], dtype=dt)
-                        ret[i, j] = float(driver_so3.so3_run_rmsd(self.ms_seq, xj, yi, self.greedy))
+                n_total = n_reference * n_target
+                n_chunk_ = n_total if n_chunk < 1 else self.njob * n_chunk
+                if n_total == n_chunk_ or not verbose:
+                    r_flat, log_n_eval = driver_so3.so3_batch_run(
+                        self.ms_seq, n_reference, n_target, n_total, 1, x_, y_, self.greedy
+                    )
+                    n_eval += int(numpy.exp(log_n_eval))
+                else:
+                    n_lower = 1
+                    nrep = (n_total + n_chunk_ - 1) // n_chunk_
+                    r_flat = numpy.empty(n_total, dtype=dt)
+                    for _i in trange(nrep, **run_kwargs):
+                        _l = n_lower - 1
+                        _u = min(_l + n_chunk_, n_total)
+                        r_flat[_l:_u], log_n_eval = driver_so3.so3_batch_run(
+                            self.ms_seq, n_reference, n_target,
+                            min(n_chunk_, n_total - n_lower + 1), n_lower, x_, y_, self.greedy
+                        )
+                        n_lower += n_chunk_
+                        n_eval += int(numpy.exp(log_n_eval))
+                ret = r_flat.reshape([n_target, n_reference])
                 del driver_so3
-                self.n_eval = 0
+                self.n_eval = n_eval
                 return ret
             n_reference, x_ = self._coerce_coords(x, dtype=dt)
             n_target, y_ = self._coerce_coords(y, dtype=dt)
@@ -869,21 +892,27 @@ class mobbrmsd:
         dt = x.dtype
         n_target, x_ = self._coerce_coords(x, dtype=dt)
 
-        driver = _select_driver(self.d, dtype=dt)
-        ropts = numpy.array([0.0, 0.0, 0.0], dtype=dt)
-        iopts = numpy.array([n_work], dtype=numpy.int32)
-
-        edges, weights, log_n_eval = driver.min_span_tree(
-            n_target,
-            self.header,
-            x_,
-            ropts,
-            iopts,
-            remove_com,
-            sort_by_g,
-            verbose,
-        )
-        del driver
+        if self.use_so3 and self.d == 3:
+            driver_so3 = _select_driver_so3(self.d, dtype=dt)
+            edges, weights, log_n_eval = driver_so3.so3_min_span_tree(
+                self.ms_seq, n_target, x_
+            )
+            del driver_so3
+        else:
+            driver = _select_driver(self.d, dtype=dt)
+            ropts = numpy.array([0.0, 0.0, 0.0], dtype=dt)
+            iopts = numpy.array([n_work], dtype=numpy.int32)
+            edges, weights, log_n_eval = driver.min_span_tree(
+                n_target,
+                self.header,
+                x_,
+                ropts,
+                iopts,
+                remove_com,
+                sort_by_g,
+                verbose,
+            )
+            del driver
 
         g = networkx.Graph()
         for e, w in zip(edges.T, weights):
