@@ -969,13 +969,59 @@ class mobbrmsd:
 
         return g
 
+    def so3_prim_mst(
+        self,
+        x: numpy.ndarray,
+        *args,
+        **kwargs,
+    ) -> networkx.Graph:
+        r"""
+           Exact MST via sequential Prim B&B.
+
+           Grows the tree vertex by vertex.  When vertex u is added, B&B is
+           called for each remaining vertex v with ``cutoff=key[v]`` (the current
+           best RMSD from v to any tree vertex).  The cutoff tightens as the tree
+           grows, exploiting per-vertex structure more than the global Kruskal
+           cutoff.
+
+           Only available when ``use_so3=True`` and ``d==3``; falls back to
+           :py:meth:`min_span_tree` otherwise.
+
+        Args:
+            x (npt.NDArray): Reference coordinates, shape [m, n, d].
+
+        Returns:
+            ret (networkx.Graph): A minimum spanning tree.
+        """
+        dt = x.dtype
+        n_target, x_ = self._coerce_coords(x, dtype=dt)
+
+        if self.use_so3 and self.d == 3:
+            driver_so3 = _select_driver_so3(self.d, dtype=dt)
+            n_tri = n_target * (n_target - 1) // 2
+            edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_prim_mst(
+                self.ms_seq, n_target, n_tri, x_
+            )
+            self.mst_n_eval_per_pair = n_eval_per_pair
+            del driver_so3
+        else:
+            return self.min_span_tree(x, *args, **kwargs)
+
+        g = networkx.Graph()
+        for e, w in zip(edges.T, weights):
+            g.add_edge(e[0] - 1, e[1] - 1, weight=w)
+
+        self.n_eval = int(numpy.exp(log_n_eval))
+
+        return g
+
     @property
     def mst_n_eval_stats(self) -> dict:
         r"""
         Statistics of per-pair B&B node evaluation counts from the last MST call.
 
-        Available after :py:meth:`min_span_tree` (SO3 mode) or
-        :py:meth:`so3_kruskal_mst`.
+        Available after :py:meth:`min_span_tree` (SO3 mode),
+        :py:meth:`so3_kruskal_mst`, or :py:meth:`so3_prim_mst`.
 
         Returns:
             dict with keys ``sum``, ``mean``, ``min``, ``max``, ``median``,

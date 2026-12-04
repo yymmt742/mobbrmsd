@@ -27,6 +27,7 @@ module driver_so3
   public so3_batch_run_tri
   public so3_min_span_tree
   public so3_kruskal_mst
+  public so3_prim_mst
 
 contains
 !   return attributes
@@ -784,6 +785,49 @@ contains
 
     call so3_bb_destroy(solver)
   end subroutine so3_kruskal_mst
+
+!| Exact minimum spanning tree via sequential Prim B&B.
+  subroutine so3_prim_mst(l, seq, n_target, n_tri, X, edges, weights, log_n_eval, n_eval_per_pair)
+    integer(IK), intent(in)  :: l
+    integer(IK), intent(in)  :: seq(l)
+    integer(IK), intent(in)  :: n_target
+    integer(IK), intent(in)  :: n_tri
+    real(RK), intent(in)     :: X(*)
+    integer(IK), intent(out) :: edges(2, n_target - 1)
+    real(RK), intent(out)    :: weights(n_target - 1)
+    real(RK), intent(out)    :: log_n_eval
+    integer(IK), intent(out) :: n_eval_per_pair(n_tri)
+
+    type(so3_bb)                        :: solver
+    type(so3_bb_mol_spec), allocatable  :: spec(:)
+    integer(IK)                         :: n_kinds, k, i, n, m, s_, ns
+
+    n_kinds = 0_IK; i = 1_IK
+    do while (i < l)
+      n = max(seq(i), 1_IK); s_ = max(seq(i + 2_IK), 1_IK); ns = n * (s_ - 1_IK)
+      n_kinds = n_kinds + 1_IK; i = i + 3_IK + ns
+    end do
+    allocate (spec(n_kinds))
+    k = 0_IK; i = 1_IK
+    do while (i < l)
+      k = k + 1_IK; n = max(seq(i), 1_IK); m = max(seq(i + 1_IK), 1_IK)
+      s_ = max(seq(i + 2_IK), 1_IK); ns = n * (s_ - 1_IK)
+      spec(k)%napm = n; spec(k)%nmol = m; spec(k)%nsym = s_
+      if (s_ > 1_IK .and. ns > 0_IK) then
+        allocate (spec(k)%sym(n, s_ - 1_IK))
+        spec(k)%sym = RESHAPE(seq(i + 3_IK:i + 2_IK + ns), [n, s_ - 1_IK])
+      end if
+      i = i + 3_IK + ns
+    end do
+    call so3_bb_init(solver, n_kinds, spec)
+    deallocate (spec)
+
+    call mobbrmsd_so3_prim_mst(n_target, solver, X, &
+   &                           edges=edges, weights=weights, log_n_eval=log_n_eval, &
+   &                           n_eval_per_pair=n_eval_per_pair)
+
+    call so3_bb_destroy(solver)
+  end subroutine so3_prim_mst
 
   !| Return node counts from the last bb_list_so3_run_iso call.
   !  n_iso: nodes visited by IsometryOpt B&B (iso_debug_last_nodes)

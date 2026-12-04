@@ -19,6 +19,7 @@ module mod_mobbrmsd_mst
   public :: mobbrmsd_min_span_tree
   public :: mobbrmsd_so3_min_span_tree
   public :: mobbrmsd_so3_kruskal_mst
+  public :: mobbrmsd_so3_prim_mst
 !
   integer(IK), parameter :: IS_FINISHED = 0
   integer(IK), parameter :: NOT_FINISHED = 1
@@ -738,6 +739,122 @@ contains
     deallocate (state, W, Swrk, sptr, sptr2, hcon)
 !
   end subroutine mobbrmsd_so3_kruskal_mst
+!
+  !| exact minimum spanning tree using sequential Prim B&B.
+  !
+  !  Incrementally grows the tree vertex by vertex.  At each step k, the
+  !  non-tree vertex with minimum key[v] (best RMSD from v to any tree vertex)
+  !  is added.  B&B for each new pair (u,v) uses key[v] as cutoff; the cutoff
+  !  tightens as more vertices join and their distances are refined.
+  !
+  !  Total B&B calls: n*(n-1)/2 (same as Kruskal), but cutoffs evolve
+  !  differently: Prim uses per-vertex cutoffs; Kruskal uses a global cutoff.
+  subroutine mobbrmsd_so3_prim_mst(n_target &
+                                 &, so3hdr &
+                                 &, X &
+                                 &, edges &
+                                 &, weights &
+                                 &, log_n_eval &
+                                 &, n_eval_per_pair &
+                                 &)
+    integer(IK), intent(in)              :: n_target
+    type(so3_bb), intent(in)             :: so3hdr
+    real(RK), intent(in)                 :: X(*)
+    integer(IK), intent(out), optional   :: edges(2, n_target - 1)
+    real(RK), intent(out), optional      :: weights(n_target - 1)
+    real(RK), intent(out), optional      :: log_n_eval
+    integer(IK), intent(out), optional   :: n_eval_per_pair(n_target * (n_target - 1) / 2)
+    integer(IK)                          :: n_tri, n_edge, ldw, lds, natm, ldx
+    integer(IK)                          :: step, u, v, n_mst
+    integer(IK)                          :: par_vtx(n_target)
+    real(RK)                             :: key(n_target)
+    logical                              :: in_tree(n_target)
+    type(heap_container)                 :: core(n_target - 1)
+    real(RK), allocatable                :: W(:)
+    integer(IK), allocatable             :: Swrk(:)
+    integer(IK)                          :: iv, jv, xpnt, ypnt, pij
+    real(RK)                             :: g_local, ub_local, rmsd_uv
+!
+    if (n_target < 2) return
+    if (.not. PRESENT(edges) .and. .not. PRESENT(weights) .and. &
+       & .not. PRESENT(log_n_eval) .and. .not. PRESENT(n_eval_per_pair)) return
+!
+    n_edge = n_target - 1
+    n_tri  = n_target * (n_target - 1) / 2
+    ldw    = so3_bb_memsize(so3hdr%q)
+    lds    = so3_bb_statsize(so3hdr%q)
+    natm   = so3_bb_total_natm(so3hdr%q)
+    ldx    = 3_IK * natm
+!
+    allocate (W(ldw))
+    allocate (Swrk(lds))
+!
+    if (PRESENT(n_eval_per_pair)) n_eval_per_pair = 0_IK
+!
+    key     = RHUGE
+    key(1)  = ZERO
+    par_vtx = 0_IK
+    in_tree = .false.
+    n_mst   = 0
+!
+    do step = 1, n_target
+      ! Find non-tree vertex with minimum key
+      u = -1_IK
+      do v = 1, n_target
+        if (in_tree(v)) cycle
+        if (u == -1_IK .or. key(v) < key(u)) u = v
+      end do
+      in_tree(u) = .true.
+!
+      ! Record MST edge
+      if (par_vtx(u) /= 0_IK) then
+        n_mst = n_mst + 1
+        iv = MIN(par_vtx(u), u); jv = MAX(par_vtx(u), u)
+        core(n_mst)%p  = (jv - 2_IK) * (jv - 1_IK) / 2_IK + iv
+        core(n_mst)%lb = key(u)
+      end if
+!
+      ! Update key[v] for all non-tree vertices
+      do v = 1, n_target
+        if (in_tree(v)) cycle
+        iv   = MIN(u, v); jv = MAX(u, v)
+        xpnt = (jv - 1_IK) * ldx + 1_IK
+        ypnt = (iv - 1_IK) * ldx + 1_IK
+        call so3_bb_setup(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt))
+        g_local  = so3_bb_gtotal(so3hdr%q, W(1))
+        call so3_bb_run_iso(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt), cutoff=key(v))
+        ub_local = so3_bb_upperbound(so3hdr%q, W(1))
+        rmsd_uv  = SQRT(MAX(ZERO, (g_local + 2.0_RK * ub_local) / real(natm, RK)))
+        if (PRESENT(n_eval_per_pair)) then
+          pij = (jv - 2_IK) * (jv - 1_IK) / 2_IK + iv
+          n_eval_per_pair(pij) = n_eval_per_pair(pij) + so3_bb_n_nodes(so3hdr%q, Swrk(1))
+        end if
+        if (rmsd_uv < key(v)) then
+          key(v)     = rmsd_uv
+          par_vtx(v) = u
+        end if
+      end do
+    end do
+!
+    if (PRESENT(edges)) then
+      do concurrent(step=1:n_edge)
+        call cantor_pair_inverse(core(step)%p, iv, jv)
+        edges(1, step) = iv
+        edges(2, step) = jv
+      end do
+    end if
+    if (PRESENT(weights)) then
+      do concurrent(step=1:n_edge)
+        weights(step) = core(step)%lb
+      end do
+    end if
+    if (PRESENT(log_n_eval)) then
+      log_n_eval = LOG(real(n_tri, RK))
+    end if
+!
+    deallocate (W, Swrk)
+!
+  end subroutine mobbrmsd_so3_prim_mst
 !
 !
   pure elemental subroutine swap(a, b)
