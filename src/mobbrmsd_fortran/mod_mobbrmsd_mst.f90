@@ -425,6 +425,7 @@ contains
                                      &, edges &
                                      &, weights &
                                      &, log_n_eval &
+                                     &, n_eval_per_pair &
                                      &)
     integer(IK), intent(in)              :: n_target
     type(so3_bb), intent(in)             :: so3hdr
@@ -432,6 +433,7 @@ contains
     integer(IK), intent(out), optional   :: edges(2, n_target - 1)
     real(RK), intent(out), optional      :: weights(n_target - 1)
     real(RK), intent(out), optional      :: log_n_eval
+    integer(IK), intent(out), optional   :: n_eval_per_pair(n_target * (n_target - 1) / 2)
     integer(IK)                          :: n_tri, n_edge, ldw, nth, k, n_core
     integer(IK)                          :: par(n_target)
     type(heap_container)                 :: core(n_target - 1)
@@ -534,6 +536,11 @@ contains
     if (PRESENT(log_n_eval)) then
       log_n_eval = LOG(real(n_tri, RK))
     end if
+    if (PRESENT(n_eval_per_pair)) then
+      do concurrent(k=1:n_tri)
+        n_eval_per_pair(k) = mobbrmsd_state_n_eval(state(k))
+      end do
+    end if
 !
     deallocate (state, W, sptr, hcon)
 !
@@ -551,6 +558,7 @@ contains
                                    &, edges &
                                    &, weights &
                                    &, log_n_eval &
+                                   &, n_eval_per_pair &
                                    &)
     integer(IK), intent(in)              :: n_target
     type(so3_bb), intent(in)             :: so3hdr
@@ -558,6 +566,7 @@ contains
     integer(IK), intent(out), optional   :: edges(2, n_target - 1)
     real(RK), intent(out), optional      :: weights(n_target - 1)
     real(RK), intent(out), optional      :: log_n_eval
+    integer(IK), intent(out), optional   :: n_eval_per_pair(n_target * (n_target - 1) / 2)
     integer(IK)                          :: n_tri, n_edge, ldw, lds, nth, natm, ldx
     integer(IK)                          :: k, j, n_core, n_core_tmp, k_phase_a
     integer(IK)                          :: par(n_target), par_tmp(n_target)
@@ -645,6 +654,7 @@ contains
       hcon(sptr(k))%lb = exact_rmsd
       hcon(sptr(k))%ub = exact_rmsd
       hcon(sptr(k))%s  = IS_FINISHED
+      if (PRESENT(n_eval_per_pair)) n_eval_per_pair(hcon(sptr(k))%p) = so3_bb_n_nodes(so3hdr%q, Swrk(1))
       k_phase_a = k
       if (n_core_tmp < n_edge) then
         same = .false.
@@ -686,6 +696,7 @@ contains
       hcon(sptr(k))%lb = exact_rmsd
       hcon(sptr(k))%ub = exact_rmsd
       hcon(sptr(k))%s  = IS_FINISHED
+      if (PRESENT(n_eval_per_pair)) n_eval_per_pair(hcon(sptr(k))%p) = so3_bb_n_nodes(so3hdr%q, Swrk(spnt))
     end do
     !$omp end parallel
 !
@@ -727,6 +738,7 @@ contains
     deallocate (state, W, Swrk, sptr, sptr2, hcon)
 !
   end subroutine mobbrmsd_so3_kruskal_mst
+!
 !
   pure elemental subroutine swap(a, b)
     integer(IK), intent(inout) :: a, b

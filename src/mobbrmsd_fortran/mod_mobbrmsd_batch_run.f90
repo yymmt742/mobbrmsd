@@ -261,7 +261,7 @@ contains
       state(spnt)%z(mobbrmsd_state_INDEX_TO_AUTOCORR)     = g_local
       state(spnt)%z(mobbrmsd_state_INDEX_TO_UPPERBOUND)   = ub_local
       state(spnt)%z(mobbrmsd_state_INDEX_TO_LOWERBOUND)   = ub_local
-      state(spnt)%z(mobbrmsd_state_INDEX_TO_N_EVAL)       = ONE
+      state(spnt)%z(mobbrmsd_state_INDEX_TO_N_EVAL)       = real(so3_bb_n_nodes(so3hdr%q, S_work(spnt_s)), RK)
       state(spnt)%z(mobbrmsd_state_INDEX_TO_LOG_RATIO)    = ZERO
     end do
     !$omp end parallel
@@ -338,7 +338,7 @@ contains
       state(spnt)%z(mobbrmsd_state_INDEX_TO_AUTOCORR)     = g_local
       state(spnt)%z(mobbrmsd_state_INDEX_TO_UPPERBOUND)   = ub_local
       state(spnt)%z(mobbrmsd_state_INDEX_TO_LOWERBOUND)   = ub_local
-      state(spnt)%z(mobbrmsd_state_INDEX_TO_N_EVAL)       = ONE
+      state(spnt)%z(mobbrmsd_state_INDEX_TO_N_EVAL)       = real(so3_bb_n_nodes(so3hdr%q, S_work(spnt_s)), RK)
       state(spnt)%z(mobbrmsd_state_INDEX_TO_LOG_RATIO)    = ZERO
     end do
     !$omp end parallel

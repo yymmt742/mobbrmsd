@@ -57,6 +57,7 @@ module mod_so3_bb
   public :: so3_bb_total_nmol
   public :: so3_bb_total_natm
   public :: so3_bb_gtotal
+  public :: so3_bb_n_nodes
   public :: so3_bb_INDEX_UPPERBOUND
 
   ! W layout: slot 1 = best upper bound, slot 2.. = per-kind xcov data
@@ -270,6 +271,15 @@ contains
     integer(IK) :: res
     res = q(QI_TNMOL) + so3_dfs_memsize_i() + 1_IK
   end function so3_bb_statsize
+
+!| B&B node count from last so3_bb_run_iso call stored in S(so3_bb_statsize).
+!  Thread-safe: each call's workspace S is independent.
+  pure function so3_bb_n_nodes(q, S) result(res)
+    integer(IK), intent(in) :: q(*)
+    integer(IK), intent(in) :: S(*)
+    integer(IK)             :: res
+    res = S(so3_bb_statsize(q))
+  end function so3_bb_n_nodes
 
 !| Compute xcov for all kinds and initialise W(UB) = 0, S = 0.
   subroutine so3_bb_setup(q, W, S, X, Y)

@@ -700,14 +700,16 @@ contains
   end subroutine so3_batch_run_tri
 
 !| Exact minimum spanning tree via 2-pass SO3 B&B.
-  subroutine so3_min_span_tree(l, seq, n_target, X, edges, weights, log_n_eval)
+  subroutine so3_min_span_tree(l, seq, n_target, n_tri, X, edges, weights, log_n_eval, n_eval_per_pair)
     integer(IK), intent(in)  :: l
     integer(IK), intent(in)  :: seq(l)
     integer(IK), intent(in)  :: n_target
+    integer(IK), intent(in)  :: n_tri
     real(RK), intent(in)     :: X(*)
     integer(IK), intent(out) :: edges(2, n_target - 1)
     real(RK), intent(out)    :: weights(n_target - 1)
     real(RK), intent(out)    :: log_n_eval
+    integer(IK), intent(out) :: n_eval_per_pair(n_tri)
 
     type(so3_bb)                        :: solver
     type(so3_bb_mol_spec), allocatable  :: spec(:)
@@ -734,20 +736,23 @@ contains
     deallocate (spec)
 
     call mobbrmsd_so3_min_span_tree(n_target, solver, X, &
-   &                                edges=edges, weights=weights, log_n_eval=log_n_eval)
+   &                                edges=edges, weights=weights, log_n_eval=log_n_eval, &
+   &                                n_eval_per_pair=n_eval_per_pair)
 
     call so3_bb_destroy(solver)
   end subroutine so3_min_span_tree
 
 !| Exact minimum spanning tree via incremental SO3 B&B (Kruskal variant).
-  subroutine so3_kruskal_mst(l, seq, n_target, X, edges, weights, log_n_eval)
+  subroutine so3_kruskal_mst(l, seq, n_target, n_tri, X, edges, weights, log_n_eval, n_eval_per_pair)
     integer(IK), intent(in)  :: l
     integer(IK), intent(in)  :: seq(l)
     integer(IK), intent(in)  :: n_target
+    integer(IK), intent(in)  :: n_tri
     real(RK), intent(in)     :: X(*)
     integer(IK), intent(out) :: edges(2, n_target - 1)
     real(RK), intent(out)    :: weights(n_target - 1)
     real(RK), intent(out)    :: log_n_eval
+    integer(IK), intent(out) :: n_eval_per_pair(n_tri)
 
     type(so3_bb)                        :: solver
     type(so3_bb_mol_spec), allocatable  :: spec(:)
@@ -774,7 +779,8 @@ contains
     deallocate (spec)
 
     call mobbrmsd_so3_kruskal_mst(n_target, solver, X, &
-   &                              edges=edges, weights=weights, log_n_eval=log_n_eval)
+   &                              edges=edges, weights=weights, log_n_eval=log_n_eval, &
+   &                              n_eval_per_pair=n_eval_per_pair)
 
     call so3_bb_destroy(solver)
   end subroutine so3_kruskal_mst

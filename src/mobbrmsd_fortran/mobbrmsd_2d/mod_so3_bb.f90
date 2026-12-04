@@ -25,6 +25,7 @@ module mod_so3_bb
   public :: so3_bb_total_nmol
   public :: so3_bb_total_natm
   public :: so3_bb_gtotal
+  public :: so3_bb_n_nodes
   public :: so3_bb_INDEX_UPPERBOUND
 
   integer(IK), parameter :: W_UPPERBOUND = 1_IK
@@ -160,6 +161,13 @@ contains
     integer(IK) :: res
     res = q(QI_TNMOL) + 1_IK
   end function so3_bb_statsize
+
+  pure function so3_bb_n_nodes(q, S) result(res)
+    integer(IK), intent(in) :: q(*)
+    integer(IK), intent(in) :: S(*)
+    integer(IK)             :: res
+    res = S(so3_bb_statsize(q))
+  end function so3_bb_n_nodes
 
   pure subroutine so3_bb_setup(q, W, S, X, Y)
     integer(IK), intent(in)    :: q(*)

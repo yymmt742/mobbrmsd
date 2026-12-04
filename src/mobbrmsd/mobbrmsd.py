@@ -894,9 +894,11 @@ class mobbrmsd:
 
         if self.use_so3 and self.d == 3:
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
-            edges, weights, log_n_eval = driver_so3.so3_min_span_tree(
-                self.ms_seq, n_target, x_
+            n_tri = n_target * (n_target - 1) // 2
+            edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_min_span_tree(
+                self.ms_seq, n_target, n_tri, x_
             )
+            self.mst_n_eval_per_pair = n_eval_per_pair
             del driver_so3
         else:
             driver = _select_driver(self.d, dtype=dt)
@@ -950,9 +952,11 @@ class mobbrmsd:
 
         if self.use_so3 and self.d == 3:
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
-            edges, weights, log_n_eval = driver_so3.so3_kruskal_mst(
-                self.ms_seq, n_target, x_
+            n_tri = n_target * (n_target - 1) // 2
+            edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_kruskal_mst(
+                self.ms_seq, n_target, n_tri, x_
             )
+            self.mst_n_eval_per_pair = n_eval_per_pair
             del driver_so3
         else:
             return self.min_span_tree(x, *args, **kwargs)
@@ -964,6 +968,32 @@ class mobbrmsd:
         self.n_eval = int(numpy.exp(log_n_eval))
 
         return g
+
+    @property
+    def mst_n_eval_stats(self) -> dict:
+        r"""
+        Statistics of per-pair B&B node evaluation counts from the last MST call.
+
+        Available after :py:meth:`min_span_tree` (SO3 mode) or
+        :py:meth:`so3_kruskal_mst`.
+
+        Returns:
+            dict with keys ``sum``, ``mean``, ``min``, ``max``, ``median``,
+            ``std``, ``n_pairs``, and ``n_eval_per_pair`` (the raw array).
+        """
+        arr = getattr(self, "mst_n_eval_per_pair", None)
+        if arr is None:
+            raise AttributeError("No MST node-eval data: call min_span_tree or so3_kruskal_mst first.")
+        return {
+            "n_pairs": int(arr.size),
+            "sum": int(arr.sum()),
+            "mean": float(arr.mean()),
+            "min": int(arr.min()),
+            "max": int(arr.max()),
+            "median": float(numpy.median(arr)),
+            "std": float(arr.std()),
+            "n_eval_per_pair": arr,
+        }
 
     def __del__(self):
         if hasattr(self, "mols"):
