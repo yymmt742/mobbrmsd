@@ -171,36 +171,44 @@ contains
   end subroutine so3_bb_setup
 
   ! 2D: SO3 does not apply; run and iso/joint variants are all no-ops
-  subroutine so3_bb_run_iso(q, W, S, X, Y, greedy, max_iter)
+  subroutine so3_bb_run_iso(q, W, S, X, Y, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
     integer(IK), intent(in)           :: q(*)
     real(RK),    intent(inout)        :: W(*)
     integer(IK), intent(inout)        :: S(*)
     real(RK),    intent(in)           :: X(*), Y(*)
     logical,     intent(in), optional :: greedy
     integer(IK), intent(in), optional :: max_iter
+    real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
+    logical,     intent(in), optional :: difflim_absolute
   end subroutine so3_bb_run_iso
 
-  subroutine so3_bb_run_joint(q, W, S, greedy, max_iter)
+  subroutine so3_bb_run_joint(q, W, S, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
     integer(IK), intent(in)           :: q(*)
     real(RK),    intent(inout)        :: W(*)
     integer(IK), intent(inout)        :: S(*)
     logical,     intent(in), optional :: greedy
     integer(IK), intent(in), optional :: max_iter
+    real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
+    logical,     intent(in), optional :: difflim_absolute
   end subroutine so3_bb_run_joint
 
-  pure subroutine so3_bb_run(q, W, S, greedy, max_iter)
+  pure subroutine so3_bb_run(q, W, S, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
     integer(IK), intent(in)    :: q(*)
     real(RK), intent(inout)    :: W(*)
     integer(IK), intent(inout) :: S(*)
     logical,     intent(in), optional :: greedy
     integer(IK), intent(in), optional :: max_iter
+    real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
+    logical,     intent(in), optional :: difflim_absolute
   end subroutine so3_bb_run
 
-  subroutine so3_bb_step(q, W, S, max_iter)
-    integer(IK), intent(in)    :: q(*)
-    real(RK),    intent(inout) :: W(*)
-    integer(IK), intent(inout) :: S(*)
-    integer(IK), intent(in)    :: max_iter
+  subroutine so3_bb_step(q, W, S, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    integer(IK), intent(in)           :: max_iter
+    real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
+    logical,     intent(in), optional :: difflim_absolute
   end subroutine so3_bb_step
 
   pure function so3_bb_is_done(q, S) result(res)

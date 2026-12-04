@@ -32,7 +32,7 @@ module mod_so3_bb
                           SO3_DFS_IO_SLVL, SO3_DFS_IO_FAOK, &
                           SO3_DFS_IO_REMM, SO3_DFS_IO_REMP, SO3_DFS_IO_PERM
 
-  use mod_params, only: IK, RK, RZERO, RONE, RHUGE
+  use mod_params, only: IK, RK, RZERO, RONE, RHALF, RHUGE
   implicit none
   private
 
@@ -502,38 +502,53 @@ contains
 !
 !  No-op for D竕3 or total_nmol outside [1, MAX_NMOL].
 !  Max iterations: 1 000 000 (IsometryOpt C++ default; do not change without profiling).
-  subroutine so3_bb_run_iso(q, W, S, X, Y, greedy, max_iter)
+  subroutine so3_bb_run_iso(q, W, S, X, Y, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
     integer(IK), intent(in)           :: q(*)
     real(RK),    intent(inout)        :: W(*)
     integer(IK), intent(inout)        :: S(*)
     real(RK),    intent(in)           :: X(*), Y(*)
     logical,     intent(in), optional :: greedy
     integer(IK), intent(in), optional :: max_iter
+    real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
+    logical,     intent(in), optional :: difflim_absolute
+    real(RK) :: ac, natm_r, vc, vuc, vd
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    call dfs_so3_joint(q, W, S, greedy_ws=greedy, max_iter=max_iter)
+    call bb_cutoff_vals(q, W, cutoff, ub_cutoff, difflim, difflim_absolute, ac, natm_r, vc, vuc, vd)
+    call dfs_so3_joint(q, W, S, greedy_ws=greedy, max_iter=max_iter, &
+                       val_cutoff=vc, val_ub_cutoff=vuc, val_diff=vd)
   end subroutine so3_bb_run_iso
 
-  subroutine so3_bb_run_joint(q, W, S, greedy, max_iter)
+  subroutine so3_bb_run_joint(q, W, S, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
     integer(IK), intent(in)           :: q(*)
     real(RK),    intent(inout)        :: W(*)
     integer(IK), intent(inout)        :: S(*)
     logical,     intent(in), optional :: greedy
     integer(IK), intent(in), optional :: max_iter
+    real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
+    logical,     intent(in), optional :: difflim_absolute
+    real(RK) :: ac, natm_r, vc, vuc, vd
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    call dfs_so3_joint(q, W, S, greedy_ws=greedy, max_iter=max_iter)
+    call bb_cutoff_vals(q, W, cutoff, ub_cutoff, difflim, difflim_absolute, ac, natm_r, vc, vuc, vd)
+    call dfs_so3_joint(q, W, S, greedy_ws=greedy, max_iter=max_iter, &
+                       val_cutoff=vc, val_ub_cutoff=vuc, val_diff=vd)
   end subroutine so3_bb_run_joint
 
-  subroutine so3_bb_run(q, W, S, greedy, max_iter)
+  subroutine so3_bb_run(q, W, S, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
     integer(IK), intent(in)           :: q(*)
     real(RK),    intent(inout)        :: W(*)
     integer(IK), intent(inout)        :: S(*)
     logical,     intent(in), optional :: greedy
     integer(IK), intent(in), optional :: max_iter
+    real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
+    logical,     intent(in), optional :: difflim_absolute
+    real(RK) :: ac, natm_r, vc, vuc, vd
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    call dfs_so3_joint(q, W, S, greedy_ws=greedy, max_iter=max_iter)
+    call bb_cutoff_vals(q, W, cutoff, ub_cutoff, difflim, difflim_absolute, ac, natm_r, vc, vuc, vd)
+    call dfs_so3_joint(q, W, S, greedy_ws=greedy, max_iter=max_iter, &
+                       val_cutoff=vc, val_ub_cutoff=vuc, val_diff=vd)
   end subroutine so3_bb_run
 
 !| Run up to `max_iter` more DFS nodes from the saved W/S state (early-termination resume).
@@ -542,14 +557,18 @@ contains
 !  limit before calling this routine.  Call `so3_bb_is_done` to check for completion.
 !
 !  @param max_iter  Maximum number of DFS nodes to process in this call.
-  subroutine so3_bb_step(q, W, S, max_iter)
-    integer(IK), intent(in)    :: q(*)
-    real(RK),    intent(inout) :: W(*)
-    integer(IK), intent(inout) :: S(*)
-    integer(IK), intent(in)    :: max_iter
+  subroutine so3_bb_step(q, W, S, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    integer(IK), intent(in)           :: max_iter
+    real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
+    logical,     intent(in), optional :: difflim_absolute
+    real(RK) :: ac, natm_r, vc, vuc, vd
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    call dfs_so3_resume(q, W, S, max_iter)
+    call bb_cutoff_vals(q, W, cutoff, ub_cutoff, difflim, difflim_absolute, ac, natm_r, vc, vuc, vd)
+    call dfs_so3_resume(q, W, S, max_iter, val_cutoff=vc, val_ub_cutoff=vuc, val_diff=vd)
   end subroutine so3_bb_step
 
 !| Return `.true.` when the DFS is complete (stack pointer == 0).
@@ -563,6 +582,33 @@ contains
     logical :: res
     res = (S(q(QI_TNMOL) + 1) == 0_IK)
   end function so3_bb_is_done
+
+!| Convert RMSD-domain cutoff arguments to val-domain thresholds.
+!
+!  val = (ac - RMSD^2 * N) / 2  (negated SSD / 2, maximised in DFS).
+!  Absent arguments yield safe no-op defaults: val_cutoff=-RHUGE, val_ub_cutoff=-RHUGE, val_diff=0.
+  pure subroutine bb_cutoff_vals(q, W, cutoff, ub_cutoff, difflim, difflim_absolute, &
+                                  ac, natm_r, val_cutoff, val_ub_cutoff, val_diff)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(in)           :: W(*)
+    real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
+    logical,     intent(in), optional :: difflim_absolute
+    real(RK),    intent(out)          :: ac, natm_r, val_cutoff, val_ub_cutoff, val_diff
+    ac             = so3_bb_gtotal(q, W)
+    natm_r         = real(q(QI_TNATM), RK)
+    val_cutoff    = -RHUGE
+    val_ub_cutoff = -RHUGE
+    val_diff      = RZERO
+    if (PRESENT(cutoff))    val_cutoff    = RHALF * (ac - cutoff**2    * natm_r)
+    if (PRESENT(ub_cutoff)) val_ub_cutoff = RHALF * (ac - ub_cutoff**2 * natm_r)
+    if (PRESENT(difflim)) then
+      if (PRESENT(difflim_absolute) .and. difflim_absolute) then
+        val_diff = RHALF * difflim**2 * natm_r
+      else
+        val_diff = RHALF * ac * difflim
+      end if
+    end if
+  end subroutine bb_cutoff_vals
 
 !| Core IsometryOpt branch-and-bound over SO(3).
 !
@@ -1326,12 +1372,13 @@ contains
 !  Fa is propagated by row/col deletion during sigma-DFS and rebuilt lazily after
 !  each SO3 split (CS change).  Cross-kind Fa entries are zero; LAP naturally
 !  assigns within-kind.
-  subroutine dfs_so3_joint(q, W, S, greedy_ws, max_iter)
+  subroutine dfs_so3_joint(q, W, S, greedy_ws, max_iter, val_cutoff, val_ub_cutoff, val_diff)
     integer(IK), intent(in)    :: q(*)
     real(RK),    intent(inout) :: W(*)
     integer(IK), intent(inout) :: S(*)
     logical,     intent(in), optional :: greedy_ws
     integer(IK), intent(in), optional :: max_iter
+    real(RK),    intent(in), optional :: val_cutoff, val_ub_cutoff, val_diff
 
     integer(IK), parameter :: D_INIT       = 4_IK  ! 3 axis-aligned + 1 radial = 16 initial cells
     integer(IK), parameter :: D_CONV       = 60_IK
@@ -1387,6 +1434,7 @@ contains
     logical     :: use_greedy
     integer(IK) :: isym, pos_g
     real(RK)    :: lam_pair, Kij_best(4, 4)
+    real(RK)    :: vc_arg, vuc_arg, vd_arg   ! cutoff/ub_cutoff/difflim in val domain
 
     ! --- 1. Setup per-kind lookup tables ---
     nkind = q(QI_NKIND)
@@ -1425,6 +1473,13 @@ contains
     max_nmol_k = MAXVAL(kind_nmol_arr(1:nkind))
     iter_limit = MAX_ITER_DEF
     if (PRESENT(max_iter)) iter_limit = max_iter
+
+    vc_arg  = -RHUGE
+    vuc_arg = -RHUGE
+    vd_arg  = RZERO
+    if (PRESENT(val_cutoff))    vc_arg  = val_cutoff
+    if (PRESENT(val_ub_cutoff)) vuc_arg = val_ub_cutoff
+    if (PRESENT(val_diff))      vd_arg  = val_diff
 
     ! --- 3. Warmstart ---
     use_greedy = .false.
@@ -1540,7 +1595,7 @@ contains
       end if
 
       val_best = -W(W_UPPERBOUND)
-      if (ub <= val_best + TOL) cycle
+      if (ub <= MAX(val_best, vc_arg) + vd_arg + TOL) cycle
 
       ! Branching decision
       if (fr_sd < D_INIT .and. fr_nr > 0) then
@@ -1648,6 +1703,9 @@ contains
           q_best = V4(:, 4); if (q_best(1) < RZERO) q_best = -q_best
           W(w_qbest + 1 : w_qbest + 4) = q_best   ! update persisted q_best
         end if
+        if (-W(W_UPPERBOUND) < vuc_arg) then
+          S(s_dfs + 1) = 0_IK; exit
+        end if
 
         ! constrained_ub of K_pref in this CS
         call constrained_upper_flat(fr_Kp, lam4, V4, fr_norm(1, 1), fr_ncs, TOL, cu_leaf)
@@ -1708,11 +1766,12 @@ contains
 !
 !  Requires that `dfs_so3_joint` was already called at least once (xcov + root frame
 !  are already in W/S).
-  subroutine dfs_so3_resume(q, W, S, max_iter)
+  subroutine dfs_so3_resume(q, W, S, max_iter, val_cutoff, val_ub_cutoff, val_diff)
     integer(IK), intent(in)    :: q(*)
     real(RK),    intent(inout) :: W(*)
     integer(IK), intent(inout) :: S(*)
     integer(IK), intent(in)    :: max_iter
+    real(RK),    intent(in), optional :: val_cutoff, val_ub_cutoff, val_diff
 
     integer(IK), parameter :: D_INIT = 4_IK
     integer(IK), parameter :: D_CONV = 60_IK
@@ -1750,6 +1809,14 @@ contains
     integer(IK) :: ka, ia_loc, ib_loc, addr
     integer(IK) :: k, off_k, nmol_k, woff_k, cb_k, cl_k
     real(RK)    :: val_best
+    real(RK)    :: vc_arg, vuc_arg, vd_arg   ! cutoff/ub_cutoff/difflim in val domain
+
+    vc_arg  = -RHUGE
+    vuc_arg = -RHUGE
+    vd_arg  = RZERO
+    if (PRESENT(val_cutoff))    vc_arg  = val_cutoff
+    if (PRESENT(val_ub_cutoff)) vuc_arg = val_ub_cutoff
+    if (PRESENT(val_diff))      vd_arg  = val_diff
 
     ! Recompute per-kind lookup tables from q
     nkind = q(QI_NKIND)
@@ -1832,7 +1899,7 @@ contains
       end if
 
       val_best = -W(W_UPPERBOUND)
-      if (ub <= val_best + TOL) cycle
+      if (ub <= MAX(val_best, vc_arg) + vd_arg + TOL) cycle
 
       if (fr_sd < D_INIT .and. fr_nr > 0) then
         if (fr_sd < 3) then
@@ -1913,6 +1980,9 @@ contains
           call iso_quat_rot(V4(:, 4), iso_best_rot)
           q_best = V4(:, 4); if (q_best(1) < RZERO) q_best = -q_best
           W(w_qbest + 1 : w_qbest + 4) = q_best   ! update persisted q_best
+        end if
+        if (-W(W_UPPERBOUND) < vuc_arg) then
+          S(s_dfs + 1) = 0_IK; exit
         end if
 
         call constrained_upper_flat(fr_Kp, lam4, V4, fr_norm(1, 1), fr_ncs, TOL, cu_leaf)

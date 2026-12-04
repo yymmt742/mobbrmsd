@@ -150,6 +150,10 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${bb_so3_sources}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb_step_3ddp.f90
         )
+      ADDTEST(test_so3_bb_cutoff_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb_cutoff_3ddp.f90
+        )
       add_executable(bench_so3_warmstart_${dims}${prec}
         ${bb_so3_sources}
         ${CMAKE_CURRENT_SOURCE_DIR}/bench_so3_warmstart_3ddp.f90
