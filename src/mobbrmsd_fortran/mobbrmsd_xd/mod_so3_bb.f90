@@ -1,27 +1,29 @@
-!| SO3 Branch-and-Bound stub for xD (D/=3).
+﻿!| SO3 Branch-and-Bound stub for xD (D/=3).
 !  SO3 does not apply; run() is a no-op.  Same public API as the 3D version.
-module mod_bb_list_so3
+module mod_so3_bb
   use mod_dimspec_functions, only: D, DD, compute_com
   use mod_params, only: IK, RK, RZERO
   implicit none
   private
 
-  public :: bb_list_so3_mol_spec
-  public :: bb_list_so3
-  public :: bb_list_so3_init
-  public :: bb_list_so3_destroy
-  public :: bb_list_so3_blocksize
-  public :: bb_list_so3_memsize
-  public :: bb_list_so3_worksize
-  public :: bb_list_so3_statsize
-  public :: bb_list_so3_setup
-  public :: bb_list_so3_run
-  public :: bb_list_so3_upperbound
-  public :: bb_list_so3_n_kinds
-  public :: bb_list_so3_total_nmol
-  public :: bb_list_so3_total_natm
-  public :: bb_list_so3_gtotal
-  public :: bb_list_so3_INDEX_UPPERBOUND
+  public :: so3_bb_mol_spec
+  public :: so3_bb
+  public :: so3_bb_init
+  public :: so3_bb_destroy
+  public :: so3_bb_blocksize
+  public :: so3_bb_memsize
+  public :: so3_bb_worksize
+  public :: so3_bb_statsize
+  public :: so3_bb_setup
+  public :: so3_bb_run
+  public :: so3_bb_step
+  public :: so3_bb_is_done
+  public :: so3_bb_upperbound
+  public :: so3_bb_n_kinds
+  public :: so3_bb_total_nmol
+  public :: so3_bb_total_natm
+  public :: so3_bb_gtotal
+  public :: so3_bb_INDEX_UPPERBOUND
 
   integer(IK), parameter :: W_UPPERBOUND = 1_IK
   integer(IK), parameter :: W_XCOV_BASE  = 2_IK
@@ -31,25 +33,25 @@ module mod_bb_list_so3
   integer(IK), parameter :: QI_TNATM  = 3_IK
   integer(IK), parameter :: QI_HEADER = 3_IK
 
-  integer(IK), parameter :: bb_list_so3_INDEX_UPPERBOUND = W_UPPERBOUND
+  integer(IK), parameter :: so3_bb_INDEX_UPPERBOUND = W_UPPERBOUND
 
-  type bb_list_so3_mol_spec
+  type so3_bb_mol_spec
     integer(IK) :: nmol = 0
     integer(IK) :: napm = 0
     integer(IK) :: nsym = 1
     integer(IK), allocatable :: sym(:, :)
-  end type bb_list_so3_mol_spec
+  end type so3_bb_mol_spec
 
-  type bb_list_so3
+  type so3_bb
     sequence
     integer(IK), allocatable :: q(:)
-  end type bb_list_so3
+  end type so3_bb
 
 contains
 
   pure function q_size(n_kinds, spec) result(res)
     integer(IK), intent(in) :: n_kinds
-    type(bb_list_so3_mol_spec), intent(in) :: spec(n_kinds)
+    type(so3_bb_mol_spec), intent(in) :: spec(n_kinds)
     integer(IK) :: res, k
     res = QI_HEADER + 3 * n_kinds
     do k = 1, n_kinds
@@ -83,10 +85,10 @@ contains
     res = xcov_cl(q, k) * kind_nmol(q, k)
   end function xcov_kind_sz
 
-  pure subroutine bb_list_so3_init(this, n_kinds, spec)
-    type(bb_list_so3), intent(inout) :: this
+  pure subroutine so3_bb_init(this, n_kinds, spec)
+    type(so3_bb), intent(inout) :: this
     integer(IK), intent(in) :: n_kinds
-    type(bb_list_so3_mol_spec), intent(in) :: spec(n_kinds)
+    type(so3_bb_mol_spec), intent(in) :: spec(n_kinds)
     integer(IK) :: k, j, qsz, total_nmol, total_natm, sym_size
     total_nmol = 0; total_natm = 0
     do k = 1, n_kinds
@@ -114,89 +116,104 @@ contains
       end if
       j = j + sym_size
     end do
-  end subroutine bb_list_so3_init
+  end subroutine so3_bb_init
 
-  pure function bb_list_so3_blocksize(this) result(res)
-    type(bb_list_so3), intent(in) :: this
+  pure function so3_bb_blocksize(this) result(res)
+    type(so3_bb), intent(in) :: this
     integer(IK) :: res
     if (allocated(this%q)) then
       res = size(this%q, kind=IK)
     else
       res = 0_IK
     end if
-  end function bb_list_so3_blocksize
+  end function so3_bb_blocksize
 
-  pure function bb_list_so3_memsize(q) result(res)
+  pure function so3_bb_memsize(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res, k
     res = W_XCOV_BASE - 1_IK
     do k = 1, q(QI_NKIND)
       res = res + xcov_kind_sz(q, k)
     end do
-  end function bb_list_so3_memsize
+  end function so3_bb_memsize
 
-  pure function bb_list_so3_worksize(q) result(res)
+  pure function so3_bb_worksize(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
     res = 0_IK
-  end function bb_list_so3_worksize
+  end function so3_bb_worksize
 
-  pure function bb_list_so3_statsize(q) result(res)
+  pure function so3_bb_statsize(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
-    res = q(QI_TNMOL)
-  end function bb_list_so3_statsize
+    res = q(QI_TNMOL) + 1_IK
+  end function so3_bb_statsize
 
-  pure subroutine bb_list_so3_setup(q, W, S, X, Y)
+  pure subroutine so3_bb_setup(q, W, S, X, Y)
     integer(IK), intent(in)    :: q(*)
     real(RK), intent(inout)    :: W(*)
     integer(IK), intent(inout) :: S(*)
     real(RK), intent(in)       :: X(*), Y(*)
     W(W_UPPERBOUND) = RZERO
-    S(1:q(QI_TNMOL)) = 0_IK
-  end subroutine bb_list_so3_setup
+    S(1 : q(QI_TNMOL) + 1) = 0_IK
+  end subroutine so3_bb_setup
 
-  pure subroutine bb_list_so3_run(q, W, S)
+  pure subroutine so3_bb_run(q, W, S, greedy, max_iter)
     integer(IK), intent(in)    :: q(*)
     real(RK), intent(inout)    :: W(*)
     integer(IK), intent(inout) :: S(*)
-  end subroutine bb_list_so3_run
+    logical,     intent(in), optional :: greedy
+    integer(IK), intent(in), optional :: max_iter
+  end subroutine so3_bb_run
 
-  pure function bb_list_so3_upperbound(q, W) result(res)
+  subroutine so3_bb_step(q, W, S, max_iter)
+    integer(IK), intent(in)    :: q(*)
+    real(RK),    intent(inout) :: W(*)
+    integer(IK), intent(inout) :: S(*)
+    integer(IK), intent(in)    :: max_iter
+  end subroutine so3_bb_step
+
+  pure function so3_bb_is_done(q, S) result(res)
+    integer(IK), intent(in) :: q(*), S(*)
+    logical :: res
+    res = .true.
+  end function so3_bb_is_done
+
+  pure function so3_bb_upperbound(q, W) result(res)
     integer(IK), intent(in) :: q(*)
     real(RK), intent(in)    :: W(*)
     real(RK) :: res
     res = W(W_UPPERBOUND)
-  end function bb_list_so3_upperbound
+  end function so3_bb_upperbound
 
-  pure function bb_list_so3_n_kinds(q) result(res)
+  pure function so3_bb_n_kinds(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
     res = q(QI_NKIND)
-  end function bb_list_so3_n_kinds
+  end function so3_bb_n_kinds
 
-  pure function bb_list_so3_total_nmol(q) result(res)
+  pure function so3_bb_total_nmol(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
     res = q(QI_TNMOL)
-  end function bb_list_so3_total_nmol
+  end function so3_bb_total_nmol
 
-  pure function bb_list_so3_total_natm(q) result(res)
+  pure function so3_bb_total_natm(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
     res = q(QI_TNATM)
-  end function bb_list_so3_total_natm
+  end function so3_bb_total_natm
 
-  pure function bb_list_so3_gtotal(q, W) result(res)
+  pure function so3_bb_gtotal(q, W) result(res)
     integer(IK), intent(in) :: q(*)
     real(RK), intent(in)    :: W(*)
     real(RK) :: res
     res = RZERO
-  end function bb_list_so3_gtotal
+  end function so3_bb_gtotal
 
-  pure elemental subroutine bb_list_so3_destroy(this)
-    type(bb_list_so3), intent(inout) :: this
+  pure elemental subroutine so3_bb_destroy(this)
+    type(so3_bb), intent(inout) :: this
     if (allocated(this%q)) deallocate (this%q)
-  end subroutine bb_list_so3_destroy
+  end subroutine so3_bb_destroy
 
-end module mod_bb_list_so3
+end module mod_so3_bb

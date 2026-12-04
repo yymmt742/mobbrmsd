@@ -1,4 +1,4 @@
-foreach(prec IN ITEMS ${mobbrmsd_PRECISIONS})
+﻿foreach(prec IN ITEMS ${mobbrmsd_PRECISIONS})
   set(moddir ${CMAKE_CURRENT_BINARY_DIR}/${prec})
   set(sources "")
   list(APPEND sources
@@ -45,7 +45,7 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
       ${sources}
       ${CMAKE_CURRENT_SOURCE_DIR}/test_gemm.f90
       )
-    # test_bb_list_so3: 2D uses stub (no SO3); XD uses full SO3 DFS
+    # test_so3_bb: 2D uses stub (no SO3); XD uses full SO3 DFS
     if(dims STREQUAL "2d")
       set(bb_so3_sources
         ${CMAKE_CURRENT_SOURCE_DIR}/../lapack/mod_mobbrmsd_lapack_routines_${prec}.f90
@@ -53,7 +53,7 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_${dims}/mod_dimspec_functions.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_bb_list_so3.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_so3_bb.f90
         )
     else()
       set(bb_so3_sources
@@ -76,12 +76,12 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so3_dfs.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so3_cs.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_ao.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_bb_list_so3.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so3_bb.f90
         )
     endif()
-    ADDTEST(test_bb_list_so3_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+    ADDTEST(test_so3_bb_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
       ${bb_so3_sources}
-      ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list_so3.f90
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb.f90
       )
     if(dims STREQUAL "3d")
       ADDTEST(test_constrained_rotation_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
@@ -138,13 +138,17 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_ao.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_ao_3d.f90
         )
-      ADDTEST(test_bb_list_so3_joint_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+      ADDTEST(test_so3_bb_joint_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
         ${bb_so3_sources}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list_so3_joint_3ddp.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb_joint_3ddp.f90
         )
-      ADDTEST(test_bb_list_so3_greedy_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+      ADDTEST(test_so3_bb_greedy_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
         ${bb_so3_sources}
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list_so3_greedy_3ddp.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb_greedy_3ddp.f90
+        )
+      ADDTEST(test_so3_bb_step_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb_step_3ddp.f90
         )
       add_executable(bench_so3_warmstart_${dims}${prec}
         ${bb_so3_sources}

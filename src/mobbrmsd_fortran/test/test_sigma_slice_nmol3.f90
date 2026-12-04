@@ -1,4 +1,4 @@
-!| Termination rate + sigma-boundary 2-D slice for nmol=3 (napm=1, nsym=1).
+﻿!| Termination rate + sigma-boundary 2-D slice for nmol=3 (napm=1, nsym=1).
 !
 !  stdout (parseable by JavaScript):
 !    TERM_RATE <natural_count> <total_count>
@@ -9,16 +9,16 @@
 !    GRID   <N> <delta>         (NxN grid, range [-delta,delta] in tangent plane)
 !    SIGMA  i1 i2 ...           (N*N integers, 1-indexed perm label, row-major)
 !    VDIFF  v1 v2 ...           (N*N floats, margin between best and 2nd-best perm)
-!    NNAT   n1 n2 ...           (N*N ints, 0 or 1 — natural-leaf region at this grid cell)
-!    NFOR   n1 n2 ...           (N*N ints, 0 or 1 — forced-leaf region at this grid cell)
+!    NNAT   n1 n2 ...           (N*N ints, 0 or 1 窶・natural-leaf region at this grid cell)
+!    NFOR   n1 n2 ...           (N*N ints, 0 or 1 窶・forced-leaf region at this grid cell)
 !    END
 !
 !  Cell (ig,jg) gets nnat=1 if the DFS leaf whose CS contains q_pt(ig,jg) was a natural leaf,
 !  nfor=1 if forced (d_cur >= D_CONV_E).  Classification is done IN the DFS via streaming
-!  mode (so3_debug_grid_pts / so3_debug_grid_result) — no large CS storage array needed.
+!  mode (so3_debug_grid_pts / so3_debug_grid_result) 窶・no large CS storage array needed.
 !
 program test_sigma_slice_nmol3
-  use mod_bb_list_so3
+  use mod_so3_bb
   use mod_constrained_rotation, only: build_K, eigh4
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_dimspec_functions, only: D, DD
@@ -44,8 +44,8 @@ program test_sigma_slice_nmol3
   integer, parameter :: CB   = 10  ! 1 + DD*nsym = 1+9
   integer, parameter :: CL   = 30  ! CB * nmol   = 10*3
 
-  type(bb_list_so3)          :: b
-  type(bb_list_so3_mol_spec) :: spec(1)
+  type(so3_bb)          :: b
+  type(so3_bb_mol_spec) :: spec(1)
   real(RK), allocatable :: W(:), X(:), Y(:)
   integer(IK), allocatable :: S(:)
   integer(IK) :: natm_xyz
@@ -57,9 +57,9 @@ program test_sigma_slice_nmol3
   spec(1)%nmol = int(NMOL, IK)
   spec(1)%napm = 1_IK
   spec(1)%nsym = 1_IK
-  call bb_list_so3_init(b, 1_IK, spec)
-  natm_xyz = D * bb_list_so3_total_natm(b%q)
-  allocate (W(bb_list_so3_memsize(b%q)), S(bb_list_so3_statsize(b%q)))
+  call so3_bb_init(b, 1_IK, spec)
+  natm_xyz = D * so3_bb_total_natm(b%q)
+  allocate (W(so3_bb_memsize(b%q)), S(so3_bb_statsize(b%q)))
   allocate (X(natm_xyz), Y(natm_xyz))
 
   so3_debug_max_nodes = int(MAX_NODES, IK)
@@ -68,8 +68,8 @@ program test_sigma_slice_nmol3
   do itrial = 1, N_TRIALS
     call random_number(X);  call random_number(Y)
     X = X * 4.0_RK - 2.0_RK;  Y = Y * 4.0_RK - 2.0_RK
-    call bb_list_so3_setup(b%q, W, S, X, Y)
-    call bb_list_so3_run(b%q, W, S)
+    call so3_bb_setup(b%q, W, S, X, Y)
+    call so3_bb_run(b%q, W, S)
     if (so3_debug_forced_leaves == 0_IK) n_natural = n_natural + 1
     if (n_hard_found < N_HARD .and. so3_debug_last_nodes > int(NODE_THRESH, IK)) then
       n_hard_found = n_hard_found + 1
@@ -89,12 +89,12 @@ program test_sigma_slice_nmol3
   so3_debug_grid_ngrid = 0_IK
 
   do ih = 1, n_hard_found
-    call bb_list_so3_setup(b%q, W, S, hard_X(:, ih), hard_Y(:, ih))
+    call so3_bb_setup(b%q, W, S, hard_X(:, ih), hard_Y(:, ih))
     call output_sigma_slice(ih, hard_nodes(ih), b, W, S)
   end do
 
   deallocate (W, S, X, Y)
-  call bb_list_so3_destroy(b)
+  call so3_bb_destroy(b)
 
 contains
 
@@ -142,10 +142,10 @@ contains
   end subroutine build_tangent_frame
 
   !| Compute slice and write output.
-  !  b, W, S must already be set up for this instance via bb_list_so3_setup.
+  !  b, W, S must already be set up for this instance via so3_bb_setup.
   subroutine output_sigma_slice(inst_id, n_nodes, b_in, W_in, S_in)
     integer,              intent(in)    :: inst_id, n_nodes
-    type(bb_list_so3),    intent(inout) :: b_in
+    type(so3_bb),    intent(inout) :: b_in
     real(RK),             intent(inout) :: W_in(:)
     integer(IK),          intent(inout) :: S_in(:)
 
@@ -172,7 +172,7 @@ contains
         q_star    = Vmat(:, 4)
       end if
     end do
-    ! Ensure q_star is in the DFS hemisphere (q(1) >= 0); q ≡ -q in SO(3)
+    ! Ensure q_star is in the DFS hemisphere (q(1) >= 0); q 竕｡ -q in SO(3)
     if (q_star(1) < RZERO) q_star = -q_star
 
     ! Tangent frame at q*
@@ -219,7 +219,7 @@ contains
     so3_debug_leaf_count = 0_IK
     write (0, '(a,i0,a)') 'instance ', inst_id, ': uncapped DFS with streaming classification...'
     flush (0)
-    call bb_list_so3_run(b_in%q, W_in, S_in)
+    call so3_bb_run(b_in%q, W_in, S_in)
     write (0, '(a,i0,a,i0,a,i0)') 'done: ', so3_debug_last_nodes, &
       ' nodes, forced=', so3_debug_forced_leaves, ', leaf_q_traced=', so3_debug_leaf_count
     flush (0)

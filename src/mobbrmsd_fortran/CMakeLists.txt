@@ -1,4 +1,4 @@
-function( BUILD_LIB dims prec )
+﻿function( BUILD_LIB dims prec )
   set( LIB_MOD_DIR ${CMAKE_CURRENT_BINARY_DIR}/${dims}${prec}/mod_files )
   set( target ${PROJECT_NAME}_${dims}${prec} )
   if( NOT EXISTS "${LIB_MOD_DIR}" )
@@ -42,7 +42,7 @@ function( BUILD_LIB dims prec )
       ${CMAKE_CURRENT_SOURCE_DIR}/mod_so3_dfs.f90
       ${CMAKE_CURRENT_SOURCE_DIR}/mod_so3_cs.f90
       ${CMAKE_CURRENT_SOURCE_DIR}/mobbrmsd_3d/mod_so3_ao.f90
-      ${CMAKE_CURRENT_SOURCE_DIR}/mod_bb_list_so3.f90
+      ${CMAKE_CURRENT_SOURCE_DIR}/mod_so3_bb.f90
     )
   endif()
 

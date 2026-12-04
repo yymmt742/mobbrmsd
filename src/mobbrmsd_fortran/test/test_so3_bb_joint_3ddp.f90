@@ -1,13 +1,13 @@
-!| Unit tests for joint σ-SO3 B&B (dfs_so3_joint / bb_list_so3_run_joint).
+﻿!| Unit tests for joint ﾏ・SO3 B&B (dfs_so3_joint / so3_bb_run_joint).
 !  Checks:
 !    1. Stack layout sanity: nmol=1 gives exact answer in 1 node
 !    2. Joint matches existing B&B for nmol=2
 !    3. Correctness vs brute force for nmol=3,4,5 (multiple random trials)
 !    4. Best perm max_eig matches brute-force best max_eig
-program test_bb_list_so3_joint_3ddp
+program test_so3_bb_joint_3ddp
   use mod_params, only: IK, RK, RZERO, RHUGE
   use mod_dimspec_functions, only: D
-  use mod_bb_list_so3
+  use mod_so3_bb
   use mod_unittest
   implicit none
   type(unittest) :: u
@@ -18,24 +18,24 @@ program test_bb_list_so3_joint_3ddp
 #endif
 
 #ifndef USE_DIM3
-  call u%init('bb_list_so3_joint: skip (not D=3)')
+  call u%init('so3_bb_joint: skip (not D=3)')
   call u%finish_and_terminate()
 #else
 
-  call u%init('bb_list_so3_joint: nmol=1 exact in root')
+  call u%init('so3_bb_joint: nmol=1 exact in root')
   call test_nmol1_exact()
 
-  call u%init('bb_list_so3_joint: nmol=2 matches standard B&B')
+  call u%init('so3_bb_joint: nmol=2 matches standard B&B')
   call test_nmol2_matches()
 
-  call u%init('bb_list_so3_joint: correctness vs brute-force (nmol=3,4,5)')
+  call u%init('so3_bb_joint: correctness vs brute-force (nmol=3,4,5)')
   call test_correctness_vs_brute_force()
 
   call u%finish_and_terminate()
 
 contains
 
-  ! ── helpers ─────────────────────────────────────────────────────────────────
+  ! 笏笏 helpers 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
 
   subroutine random_coords(nmol, X, Y)
     integer(IK), intent(in)  :: nmol
@@ -88,13 +88,13 @@ contains
     end do
   end subroutine brute_force_max
 
-  ! ── test cases ───────────────────────────────────────────────────────────────
+  ! 笏笏 test cases 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
 
-  !| nmol=1: only one permutation; joint should find it without any σ-branching choices.
+  !| nmol=1: only one permutation; joint should find it without any ﾏ・branching choices.
   subroutine test_nmol1_exact()
     use mod_constrained_rotation, only: build_K, eigh4
-    type(bb_list_so3)        :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb)        :: b
+    type(so3_bb_mol_spec) :: spec(1)
     real(RK), allocatable    :: W(:), X(:), Y(:)
     integer(IK), allocatable :: S(:)
     integer(IK) :: natm_total, i_trial
@@ -102,16 +102,16 @@ contains
     character(len=64) :: msg
 
     spec(1)%nmol = 1_IK; spec(1)%napm = 1_IK; spec(1)%nsym = 1_IK
-    call bb_list_so3_init(b, 1_IK, spec)
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate(W(bb_list_so3_memsize(b%q)), S(bb_list_so3_statsize(b%q)))
+    call so3_bb_init(b, 1_IK, spec)
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate(W(so3_bb_memsize(b%q)), S(so3_bb_statsize(b%q)))
     allocate(X(natm_total), Y(natm_total))
 
     do i_trial = 1, 5
       call random_coords(1_IK, X, Y)
-      call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run_joint(b%q, W, S)
-      joint_ub = -W(bb_list_so3_INDEX_UPPERBOUND)
+      call so3_bb_setup(b%q, W, S, X, Y)
+      call so3_bb_run_joint(b%q, W, S)
+      joint_ub = -W(so3_bb_INDEX_UPPERBOUND)
       call brute_force_max(1_IK, X, Y, bf_ub)
       write(msg, '(a,i0)') 'joint nmol=1 trial=', i_trial
       call u%assert_almost_equal(bf_ub, joint_ub, trim(msg), place=place)
@@ -119,13 +119,13 @@ contains
     end do
 
     deallocate(W, S, X, Y)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine test_nmol1_exact
 
   !| nmol=2: joint and standard B&B should give identical best value.
   subroutine test_nmol2_matches()
-    type(bb_list_so3)        :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb)        :: b
+    type(so3_bb_mol_spec) :: spec(1)
     real(RK), allocatable    :: W(:), W2(:), X(:), Y(:)
     integer(IK), allocatable :: S(:), S2(:)
     integer(IK) :: natm_total, i_trial
@@ -133,22 +133,22 @@ contains
     character(len=64) :: msg
 
     spec(1)%nmol = 2_IK; spec(1)%napm = 1_IK; spec(1)%nsym = 1_IK
-    call bb_list_so3_init(b, 1_IK, spec)
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate(W(bb_list_so3_memsize(b%q)), W2(bb_list_so3_memsize(b%q)))
-    allocate(S(bb_list_so3_statsize(b%q)), S2(bb_list_so3_statsize(b%q)))
+    call so3_bb_init(b, 1_IK, spec)
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate(W(so3_bb_memsize(b%q)), W2(so3_bb_memsize(b%q)))
+    allocate(S(so3_bb_statsize(b%q)), S2(so3_bb_statsize(b%q)))
     allocate(X(natm_total), Y(natm_total))
 
     do i_trial = 1, 10
       call random_coords(2_IK, X, Y)
 
-      call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run(b%q, W, S)
-      ub_std = -W(bb_list_so3_INDEX_UPPERBOUND)
+      call so3_bb_setup(b%q, W, S, X, Y)
+      call so3_bb_run(b%q, W, S)
+      ub_std = -W(so3_bb_INDEX_UPPERBOUND)
 
-      call bb_list_so3_setup(b%q, W2, S2, X, Y)
-      call bb_list_so3_run_joint(b%q, W2, S2)
-      ub_joint = -W2(bb_list_so3_INDEX_UPPERBOUND)
+      call so3_bb_setup(b%q, W2, S2, X, Y)
+      call so3_bb_run_joint(b%q, W2, S2)
+      ub_joint = -W2(so3_bb_INDEX_UPPERBOUND)
 
       call brute_force_max(2_IK, X, Y, bf_ub)
 
@@ -159,7 +159,7 @@ contains
     end do
 
     deallocate(W, W2, S, S2, X, Y)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine test_nmol2_matches
 
   subroutine test_correctness_vs_brute_force()
@@ -171,8 +171,8 @@ contains
 
   subroutine test_one_size(nmol)
     integer(IK), intent(in) :: nmol
-    type(bb_list_so3)        :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb)        :: b
+    type(so3_bb_mol_spec) :: spec(1)
     real(RK), allocatable    :: W(:), X(:), Y(:)
     integer(IK), allocatable :: S(:)
     integer(IK) :: natm_total, i_trial, n_trials
@@ -180,25 +180,25 @@ contains
     character(len=64) :: msg
 
     spec(1)%nmol = nmol; spec(1)%napm = 1_IK; spec(1)%nsym = 1_IK
-    call bb_list_so3_init(b, 1_IK, spec)
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate(W(bb_list_so3_memsize(b%q)), S(bb_list_so3_statsize(b%q)))
+    call so3_bb_init(b, 1_IK, spec)
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate(W(so3_bb_memsize(b%q)), S(so3_bb_statsize(b%q)))
     allocate(X(natm_total), Y(natm_total))
 
     n_trials = 15
     do i_trial = 1, n_trials
       call random_coords(nmol, X, Y)
-      call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run_joint(b%q, W, S)
-      joint_ub = -W(bb_list_so3_INDEX_UPPERBOUND)
+      call so3_bb_setup(b%q, W, S, X, Y)
+      call so3_bb_run_joint(b%q, W, S)
+      joint_ub = -W(so3_bb_INDEX_UPPERBOUND)
       call brute_force_max(nmol, X, Y, bf_ub)
       write(msg, '(a,i0,a,i0)') 'joint==bf nmol=', nmol, ' trial=', i_trial
       call u%assert_almost_equal(bf_ub, joint_ub, trim(msg), place=place)
     end do
 
     deallocate(W, S, X, Y)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine test_one_size
 
 #endif
-end program test_bb_list_so3_joint_3ddp
+end program test_so3_bb_joint_3ddp

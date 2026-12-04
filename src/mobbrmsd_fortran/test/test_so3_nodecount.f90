@@ -1,18 +1,18 @@
-!| Count total DFS nodes for seed=18 hard instance (no per-node trace output).
+﻿!| Count total DFS nodes for seed=18 hard instance (no per-node trace output).
 !  Optionally override initial W_UPPERBOUND to simulate oracle UB.
 !  Usage: test_so3_nodecount_3ddp.exe [oracle_ub_negated]
 !    oracle_ub_negated: if provided, sets W(W_UPPERBOUND) = oracle_ub_negated
 !                       e.g. -10.5 means oracle knows best Sigma_tr = 10.5
 program test_so3_nodecount
-  use mod_bb_list_so3
+  use mod_so3_bb
   use mod_params, only: IK, RK
   use mod_dimspec_functions, only: D
   implicit none
 
   integer, parameter :: NMOL = 3
 
-  type(bb_list_so3) :: b
-  type(bb_list_so3_mol_spec) :: spec(1)
+  type(so3_bb) :: b
+  type(so3_bb_mol_spec) :: spec(1)
   real(RK), allocatable :: W(:), X(:), Y(:)
   integer(IK), allocatable :: S(:)
   integer(IK) :: natm_total
@@ -41,11 +41,11 @@ program test_so3_nodecount
   spec(1)%nmol = int(NMOL, IK)
   spec(1)%napm = 1_IK
   spec(1)%nsym = 1_IK
-  call bb_list_so3_init(b, 1_IK, spec)
+  call so3_bb_init(b, 1_IK, spec)
 
-  natm_total = D * bb_list_so3_total_natm(b%q)
-  allocate(W(bb_list_so3_memsize(b%q)))
-  allocate(S(bb_list_so3_statsize(b%q)))
+  natm_total = D * so3_bb_total_natm(b%q)
+  allocate(W(so3_bb_memsize(b%q)))
+  allocate(S(so3_bb_statsize(b%q)))
   allocate(X(natm_total), Y(natm_total))
 
   X = X_seed18
@@ -54,22 +54,22 @@ program test_so3_nodecount
   so3_debug_max_nodes = 0_IK  ! unlimited
   so3_debug_trace     = 0_IK  ! no per-node output
 
-  call bb_list_so3_setup(b%q, W, S, X, Y)
+  call so3_bb_setup(b%q, W, S, X, Y)
 
   if (use_oracle) then
     ! Override W_UPPERBOUND (index 1) to simulate starting with oracle knowledge
-    W(bb_list_so3_INDEX_UPPERBOUND) = oracle_w
+    W(so3_bb_INDEX_UPPERBOUND) = oracle_w
     write(*, '(a,es20.10)') 'oracle W_UPPERBOUND = ', oracle_w
   else
-    write(*, '(a,es20.10)') 'initial W_UPPERBOUND = ', W(bb_list_so3_INDEX_UPPERBOUND)
+    write(*, '(a,es20.10)') 'initial W_UPPERBOUND = ', W(so3_bb_INDEX_UPPERBOUND)
   end if
 
-  call bb_list_so3_run(b%q, W, S)
+  call so3_bb_run(b%q, W, S)
 
   write(*, '(a,i0)')    'total_nodes = ', so3_debug_last_nodes
-  write(*, '(a,es20.10)') 'final UB    = ', -W(bb_list_so3_INDEX_UPPERBOUND)
+  write(*, '(a,es20.10)') 'final UB    = ', -W(so3_bb_INDEX_UPPERBOUND)
 
   deallocate(W, S, X, Y)
-  call bb_list_so3_destroy(b)
+  call so3_bb_destroy(b)
 
 end program test_so3_nodecount

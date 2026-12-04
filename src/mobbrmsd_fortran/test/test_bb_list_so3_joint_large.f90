@@ -1,13 +1,13 @@
-!| Real-system test for dfs_so3_joint: larger nmol + timing.
+﻿!| Real-system test for dfs_so3_joint: larger nmol + timing.
 !
 !  Protocol:
 !    nmol=6,7,8   : assert joint == brute-force (3-5 random trials each)
 !    nmol=10,15   : assert joint result is self-consistent (run twice, same W)
 !    Reports wall-clock time per trial for each nmol.
-program test_bb_list_so3_joint_large
+program test_so3_bb_joint_large
   use mod_params, only: IK, RK, RZERO, RHUGE
   use mod_dimspec_functions, only: D
-  use mod_bb_list_so3
+  use mod_so3_bb
   use mod_unittest
   implicit none
   type(unittest) :: u
@@ -18,16 +18,16 @@ program test_bb_list_so3_joint_large
 #endif
 
 #ifndef USE_DIM3
-  call u%init('bb_list_so3_joint_large: skip (not D=3)')
+  call u%init('so3_bb_joint_large: skip (not D=3)')
   call u%finish_and_terminate()
 #else
 
-  call u%init('bb_list_so3_joint_large: nmol=6,7,8 vs brute-force')
+  call u%init('so3_bb_joint_large: nmol=6,7,8 vs brute-force')
   call test_bf_range(6_IK, 5_IK)
   call test_bf_range(7_IK, 4_IK)
   call test_bf_range(8_IK, 3_IK)
 
-  call u%init('bb_list_so3_joint_large: nmol=10,15 self-consistency + timing')
+  call u%init('so3_bb_joint_large: nmol=10,15 self-consistency + timing')
   call test_self_consistent(10_IK, 3_IK)
   call test_self_consistent(15_IK, 3_IK)
 
@@ -91,8 +91,8 @@ contains
 
   subroutine test_bf_range(nmol, n_trials)
     integer(IK), intent(in) :: nmol, n_trials
-    type(bb_list_so3)         :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb)         :: b
+    type(so3_bb_mol_spec) :: spec(1)
     real(RK),    allocatable  :: W(:), X(:), Y(:)
     integer(IK), allocatable  :: S(:)
     integer(IK) :: natm_total, i_trial
@@ -102,9 +102,9 @@ contains
     character(len=80) :: msg
 
     spec(1)%nmol = nmol; spec(1)%napm = 1_IK; spec(1)%nsym = 1_IK
-    call bb_list_so3_init(b, 1_IK, spec)
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate(W(bb_list_so3_memsize(b%q)), S(bb_list_so3_statsize(b%q)))
+    call so3_bb_init(b, 1_IK, spec)
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate(W(so3_bb_memsize(b%q)), S(so3_bb_statsize(b%q)))
     allocate(X(natm_total), Y(natm_total))
 
     write(*, '(a,i0,a,i0,a)') '--- nmol=', nmol, '  (brute-force, ', n_trials, ' trials) ---'
@@ -112,11 +112,11 @@ contains
       call random_coords(nmol, X, Y)
 
       call cpu_time(t0)
-      call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run_joint(b%q, W, S)
+      call so3_bb_setup(b%q, W, S, X, Y)
+      call so3_bb_run_joint(b%q, W, S)
       call cpu_time(t1)
       t_joint = t1 - t0
-      joint_ub = -W(bb_list_so3_INDEX_UPPERBOUND)
+      joint_ub = -W(so3_bb_INDEX_UPPERBOUND)
 
       call cpu_time(t0)
       call brute_force_max(nmol, X, Y, bf_ub, bf_perm)
@@ -134,13 +134,13 @@ contains
     end do
 
     deallocate(W, S, X, Y)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine test_bf_range
 
   subroutine test_self_consistent(nmol, n_trials)
     integer(IK), intent(in) :: nmol, n_trials
-    type(bb_list_so3)         :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb)         :: b
+    type(so3_bb_mol_spec) :: spec(1)
     real(RK),    allocatable  :: W1(:), W2(:), X(:), Y(:)
     integer(IK), allocatable  :: S1(:), S2(:)
     integer(IK) :: natm_total, i_trial
@@ -149,10 +149,10 @@ contains
     character(len=80) :: msg
 
     spec(1)%nmol = nmol; spec(1)%napm = 1_IK; spec(1)%nsym = 1_IK
-    call bb_list_so3_init(b, 1_IK, spec)
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate(W1(bb_list_so3_memsize(b%q)), W2(bb_list_so3_memsize(b%q)))
-    allocate(S1(bb_list_so3_statsize(b%q)), S2(bb_list_so3_statsize(b%q)))
+    call so3_bb_init(b, 1_IK, spec)
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate(W1(so3_bb_memsize(b%q)), W2(so3_bb_memsize(b%q)))
+    allocate(S1(so3_bb_statsize(b%q)), S2(so3_bb_statsize(b%q)))
     allocate(X(natm_total), Y(natm_total))
 
     write(*, '(a,i0,a,i0,a)') '--- nmol=', nmol, '  (self-consistency, ', n_trials, ' trials) ---'
@@ -160,15 +160,15 @@ contains
       call random_coords(nmol, X, Y)
 
       call cpu_time(t0)
-      call bb_list_so3_setup(b%q, W1, S1, X, Y)
-      call bb_list_so3_run_joint(b%q, W1, S1)
+      call so3_bb_setup(b%q, W1, S1, X, Y)
+      call so3_bb_run_joint(b%q, W1, S1)
       call cpu_time(t1)
       t_joint = t1 - t0
-      ub1 = -W1(bb_list_so3_INDEX_UPPERBOUND)
+      ub1 = -W1(so3_bb_INDEX_UPPERBOUND)
 
-      call bb_list_so3_setup(b%q, W2, S2, X, Y)
-      call bb_list_so3_run_joint(b%q, W2, S2)
-      ub2 = -W2(bb_list_so3_INDEX_UPPERBOUND)
+      call so3_bb_setup(b%q, W2, S2, X, Y)
+      call so3_bb_run_joint(b%q, W2, S2)
+      ub2 = -W2(so3_bb_INDEX_UPPERBOUND)
 
       write(msg, '(a,i0,a,i0)') 'self-consistent nmol=', nmol, ' trial=', i_trial
       call u%assert_almost_equal(ub1, ub2, trim(msg), place=place)
@@ -177,8 +177,8 @@ contains
     end do
 
     deallocate(W1, W2, S1, S2, X, Y)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine test_self_consistent
 
 #endif
-end program test_bb_list_so3_joint_large
+end program test_so3_bb_joint_large

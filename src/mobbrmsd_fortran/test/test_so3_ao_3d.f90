@@ -1,4 +1,4 @@
-!| Unit tests for mod_so3_ao: so3_ao_run (refactored API)
+﻿!| Unit tests for mod_so3_ao: so3_ao_run (refactored API)
 !
 !  Caller convention: so3_ao_run receives Cxcov(*) = W(W_XCOV_BASE) where
 !  W_XCOV_BASE = 2 (slot 1 is the best upper-bound, unused here).
@@ -10,20 +10,20 @@
 !  In W: addr_W = W_XCOV_BASE + addr_cxcov - 1 = 1 + addr_cxcov.
 !
 !  Test 1: 1-kind, 1-mol, nsym=1
-!    C[1,1] = I_3x3 → K = diag(3,-1,-1,-1) → val_best = 3, q = [1,0,0,0]
+!    C[1,1] = I_3x3 竊・K = diag(3,-1,-1,-1) 竊・val_best = 3, q = [1,0,0,0]
 !
 !  Test 2: 1-kind, 2-mol, nsym=1
-!    C[1,1]=C[2,2]=I, C[1,2]=C[2,1]=diag(0.5,0,0) → perm=[1,2], val=6
+!    C[1,1]=C[2,2]=I, C[1,2]=C[2,1]=diag(0.5,0,0) 竊・perm=[1,2], val=6
 !
 !  Test 3: 1-kind, 2-mol, nsym=1, swapped optimal
-!    C[1,2]=C[2,1]=I, C[1,1]=C[2,2]=diag(0.5,0,0) → perm=[2,1], val=6
+!    C[1,2]=C[2,1]=I, C[1,1]=C[2,2]=diag(0.5,0,0) 竊・perm=[2,1], val=6
 !
 !  Test 4: 2-kind, 1-mol each, nsym=1 (C=I for both)
-!    K_tot = K(I)+K(I) = diag(6,-2,-2,-2) → val_best = 6
+!    K_tot = K(I)+K(I) = diag(6,-2,-2,-2) 竊・val_best = 6
 !
 !  Test 5: 1-kind, 1-mol, nsym=2
 !    s=1: C = I_3x3 (val=3, better); s=2: C = diag(0.5,0,0) (val=1.5)
-!    ao_fa_eval selects s=1 → perm=[1], K accumulation uses s=1 → val_best=3
+!    ao_fa_eval selects s=1 竊・perm=[1], K accumulation uses s=1 竊・val_best=3
 program test_so3_ao
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_dimspec_functions, only: DD
@@ -38,7 +38,7 @@ program test_so3_ao
   integer, parameter :: place = 7
 #endif
 
-  integer(IK), parameter :: W_XCOV_BASE = 2_IK   ! matches mod_bb_list_so3
+  integer(IK), parameter :: W_XCOV_BASE = 2_IK   ! matches mod_so3_bb
 
   call u%init('so3_ao_run: 1-kind 1-mol nsym=1 (C=I)')
   call test_one_mol()
@@ -209,7 +209,7 @@ contains
   subroutine test_two_kinds()
     ! Kind 1: 1 mol, nsym=1, C=I. cb1=10, cl1=10. koff_cxcov=0.
     ! Kind 2: 1 mol, nsym=1, C=I. cb2=10, cl2=10. koff_cxcov=10.
-    ! K_tot = K(I)+K(I) = diag(6,-2,-2,-2) → val_best = 6
+    ! K_tot = K(I)+K(I) = diag(6,-2,-2,-2) 竊・val_best = 6
     real(RK), allocatable :: W(:), Wr(:)
     integer(IK), allocatable :: Wi(:)
     real(RK) :: q_best(4), val_best
@@ -234,7 +234,7 @@ contains
     kind_nmol(1) = 1_IK;  kind_nmol(2) = 1_IK
     kind_nsym(1) = 1_IK;  kind_nsym(2) = 1_IK
     kind_cb(1)   = 1_IK + DD * 1_IK;  kind_cb(2) = 1_IK + DD * 1_IK
-    kind_cl(1)   = kind_cb(1);        kind_cl(2) = kind_cb(2)   ! nmol=1 → cl=cb
+    kind_cl(1)   = kind_cb(1);        kind_cl(2) = kind_cb(2)   ! nmol=1 竊・cl=cb
 
     max_nmol_k = 1_IK
     allocate(Wr(so3_ao_memsize_r(max_nmol_k))); Wr = RZERO
@@ -257,9 +257,9 @@ contains
   subroutine test_one_mol_nsym2()
     ! 1-kind, 1-mol, nsym=2:
     !   s=1: C = I_3x3  (K top eig = 3, better)
-    !   s=2: C = diag(0.5,0,0)  (K top eig ≈ 1.5, worse)
-    ! ao_fa_eval must choose s=1 → Fa(1,1) = -3 → perm=[1]
-    ! K accumulation uses s=1 (Cxcov at koff+2) = I → val_best = 3
+    !   s=2: C = diag(0.5,0,0)  (K top eig 竕・1.5, worse)
+    ! ao_fa_eval must choose s=1 竊・Fa(1,1) = -3 竊・perm=[1]
+    ! K accumulation uses s=1 (Cxcov at koff+2) = I 竊・val_best = 3
     real(RK), allocatable :: W(:), Wr(:)
     integer(IK), allocatable :: Wi(:)
     real(RK) :: q_best(4), val_best
@@ -291,7 +291,7 @@ contains
                     kind_cb, kind_cl, W(W_XCOV_BASE), &
                     50_IK, q_best, perm, val_best, max_nmol_k, Wr, Wi)
 
-    ! ao_fa_eval selects s=1 (C=I, val=3 > 1.5); K accumulation uses s=1 → val_best=3
+    ! ao_fa_eval selects s=1 (C=I, val=3 > 1.5); K accumulation uses s=1 竊・val_best=3
     call u%assert_almost_equal(val_best, 3.0_RK, 'val_best = 3 (best sym=I)', place=place)
     call u%assert_equal(perm(1), 1_IK, 'perm(1) = 1')
     call u%assert_almost_equal(ABS(q_best(1)), RONE, '|q0| = 1', place=place)

@@ -1,11 +1,11 @@
-!| Benchmark: AO warmstart vs greedy warmstart for joint sigma-SO3 B&B.
+﻿!| Benchmark: AO warmstart vs greedy warmstart for joint sigma-SO3 B&B.
 !
 !  Runs both variants for nmol=2..15 (napm=1, nsym=1, 7 trials each).
 !  Reports median nodes and median ms (min/max) for each.
 program bench_so3_warmstart_3ddp
   use mod_params, only: IK, RK, RZERO
   use mod_dimspec_functions, only: D
-  use mod_bb_list_so3
+  use mod_so3_bb
   implicit none
 
   integer, parameter :: N_SCALE = 7
@@ -31,27 +31,27 @@ contains
     integer, intent(in)   :: nmol_in, n
     logical, intent(in)   :: use_greedy
     real,    intent(out)  :: out_nodes(n), out_ms(n)
-    type(bb_list_so3)         :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb)         :: b
+    type(so3_bb_mol_spec) :: spec(1)
     real(RK), allocatable :: W(:), X(:), Y(:)
     integer(IK), allocatable :: S(:)
     integer(IK) :: natm_total, itrial
     real :: t0, t1
 
     spec(1)%nmol = int(nmol_in, IK); spec(1)%napm = 1_IK; spec(1)%nsym = 1_IK
-    call bb_list_so3_init(b, 1_IK, spec)
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate(W(bb_list_so3_memsize(b%q)), S(bb_list_so3_statsize(b%q)))
+    call so3_bb_init(b, 1_IK, spec)
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate(W(so3_bb_memsize(b%q)), S(so3_bb_statsize(b%q)))
     allocate(X(natm_total), Y(natm_total))
 
     do itrial = 1, n
       call fill_coords(nmol_in, itrial * 100 + nmol_in, X, Y)
-      call bb_list_so3_setup(b%q, W, S, X, Y)
+      call so3_bb_setup(b%q, W, S, X, Y)
       call cpu_time(t0)
       if (use_greedy) then
-        call bb_list_so3_run(b%q, W, S, greedy=.true.)
+        call so3_bb_run(b%q, W, S, greedy=.true.)
       else
-        call bb_list_so3_run_iso(b%q, W, S, X, Y)
+        call so3_bb_run_iso(b%q, W, S, X, Y)
       end if
       call cpu_time(t1)
       out_nodes(itrial) = real(iso_debug_last_nodes)
@@ -59,7 +59,7 @@ contains
     end do
 
     deallocate(W, S, X, Y)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine run_scale
 
   subroutine print_row(nmol_in, n, nd_ao, ms_ao, nd_gr, ms_gr)

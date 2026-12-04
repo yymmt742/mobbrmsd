@@ -1,12 +1,12 @@
-!| Verify hypotheses for nmol=3 DFS slowness:
-!   H1: optimal rotation is near a σ-boundary (small sigma_gap)
-!   H2: σ-boundary resolution is insufficient (DFS finds exact answer but can't prove it)
+﻿!| Verify hypotheses for nmol=3 DFS slowness:
+!   H1: optimal rotation is near a ﾏ・boundary (small sigma_gap)
+!   H2: ﾏ・boundary resolution is insufficient (DFS finds exact answer but can't prove it)
 !
 !  For each trial (nmol=3, napm=1, nsym=1):
 !   1) Brute-force exact: enumerate all 6 permutations, take max eigenvalue of K_sigma
 !   2) Measure sigma_gap = best_cc - second_best_cc
-!   3) SO3 grid search (N_GRID random quaternions) → independent validation
-!   4) Run bb_list_so3 → compare DFS result with exact, observe node count
+!   3) SO3 grid search (N_GRID random quaternions) 竊・independent validation
+!   4) Run so3_bb 竊・compare DFS result with exact, observe node count
 !
 !  Output summary line per trial:
 !    TRIAL N  exact=X  gap=X  grid_err=X  dfs_err=X
@@ -14,7 +14,7 @@
 !    [dfs_so3] nodes=N  max_ncs=M
 program test_sigma_gap
   use mod_constrained_rotation, only: build_K, eigh4
-  use mod_bb_list_so3
+  use mod_so3_bb
   use mod_params, only: IK, RK, RZERO
   use mod_dimspec_functions, only: D
   implicit none
@@ -39,18 +39,18 @@ program test_sigma_gap
   integer(IK) :: natm_total
   integer :: itrial, is, ia, ib, ic, ig
 
-  type(bb_list_so3)          :: b
-  type(bb_list_so3_mol_spec) :: spec(1)
+  type(so3_bb)          :: b
+  type(so3_bb_mol_spec) :: spec(1)
 
   spec(1)%nmol = int(NMOL, IK)
   spec(1)%napm = 1_IK
   spec(1)%nsym = 1_IK
-  call bb_list_so3_init(b, 1_IK, spec)
+  call so3_bb_init(b, 1_IK, spec)
 
-  natm_total = D * bb_list_so3_total_natm(b%q)
+  natm_total = D * so3_bb_total_natm(b%q)
   allocate(X(natm_total), Y(natm_total))
-  allocate(W(bb_list_so3_memsize(b%q)))
-  allocate(S(bb_list_so3_statsize(b%q)))
+  allocate(W(so3_bb_memsize(b%q)))
+  allocate(S(so3_bb_statsize(b%q)))
 
   write(*,'(A)') '=== Sigma-Boundary Verification: nmol=3, napm=1 ==='
   write(*,'(A,I0,A)') 'Grid size: ', N_GRID, ' quaternion samples'
@@ -79,8 +79,8 @@ program test_sigma_gap
     end do
 
     ! === 1. Brute-force: max eigenvalue for each of 6 permutations ===
-    ! Uses centered coordinates, C[ic,j] = Σ x̃_{ia}[ic] * ỹ_{ib}[j] = X̃ Ỹ^T
-    ! (DFS uses C[α,β] = Ỹ[α]*X̃[β] = Ỹ X̃^T; both give same max eigenvalue)
+    ! Uses centered coordinates, C[ic,j] = ﾎ｣ xﾌダ{ia}[ic] * 盻ｹ_{ib}[j] = Xﾌ・盻ｸ^T
+    ! (DFS uses C[ﾎｱ,ﾎｲ] = 盻ｸ[ﾎｱ]*Xﾌゼﾎｲ] = 盻ｸ XﾌタT; both give same max eigenvalue)
     cc = -1.0E30_RK
     do is = 1, 6
       C = RZERO
@@ -151,9 +151,9 @@ program test_sigma_gap
 
     ! === 4. DFS run (skip when N_GRID<0; N_GRID=0 runs DFS without grid) ===
     if (N_GRID >= 0) then
-      call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run(b%q, W, S)
-      dfs_result = -bb_list_so3_upperbound(b%q, W)
+      call so3_bb_setup(b%q, W, S, X, Y)
+      call so3_bb_run(b%q, W, S)
+      dfs_result = -so3_bb_upperbound(b%q, W)
       write(*,'(A,F10.6,A,E10.3)') &
         '  DFS: result=', dfs_result, '  error=', dfs_result - best_cc
       write(*,*)
@@ -165,8 +165,8 @@ program test_sigma_gap
   ! === Summary: check H1 ===
   write(*,'(A)') '=== Hypotheses summary ==='
   write(*,'(A)') 'If H1: slow trials should show small sigma_gap.'
-  write(*,'(A)') 'If H2: dfs_error ≈ 0 for all trials (DFS finds exact answer).'
+  write(*,'(A)') 'If H2: dfs_error 竕・0 for all trials (DFS finds exact answer).'
 
   deallocate(X, Y, W, S)
-  call bb_list_so3_destroy(b)
+  call so3_bb_destroy(b)
 end program test_sigma_gap

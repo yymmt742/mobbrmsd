@@ -1,8 +1,8 @@
-!| Correctness test: greedy warmstart vs brute-force (nmol=2..5, napm=1, nsym=1).
-program test_bb_list_so3_greedy_3ddp
+﻿!| Correctness test: greedy warmstart vs brute-force (nmol=2..5, napm=1, nsym=1).
+program test_so3_bb_greedy_3ddp
   use mod_params, only: IK, RK, RZERO, RHUGE
   use mod_dimspec_functions, only: D
-  use mod_bb_list_so3
+  use mod_so3_bb
   use mod_constrained_rotation, only: build_K, eigh4
   implicit none
 
@@ -10,8 +10,8 @@ program test_bb_list_so3_greedy_3ddp
   integer, parameter :: BF_MAX  = 5
 
   integer :: nmol, n_pass, n_fail, itrial
-  type(bb_list_so3)         :: b
-  type(bb_list_so3_mol_spec) :: spec(1)
+  type(so3_bb)         :: b
+  type(so3_bb_mol_spec) :: spec(1)
   real(RK), allocatable :: W(:), X(:), Y(:)
   integer(IK), allocatable :: S(:)
   integer(IK) :: natm_total
@@ -20,15 +20,15 @@ program test_bb_list_so3_greedy_3ddp
   n_pass = 0; n_fail = 0
   do nmol = 2, BF_MAX
     spec(1)%nmol = int(nmol, IK); spec(1)%napm = 1_IK; spec(1)%nsym = 1_IK
-    call bb_list_so3_init(b, 1_IK, spec)
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate(W(bb_list_so3_memsize(b%q)), S(bb_list_so3_statsize(b%q)))
+    call so3_bb_init(b, 1_IK, spec)
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate(W(so3_bb_memsize(b%q)), S(so3_bb_statsize(b%q)))
     allocate(X(natm_total), Y(natm_total))
     do itrial = 1, N_TRIAL
       call fill_coords(nmol, itrial, X, Y)
-      call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run(b%q, W, S, greedy=.true.)
-      bb_val = -W(bb_list_so3_INDEX_UPPERBOUND)
+      call so3_bb_setup(b%q, W, S, X, Y)
+      call so3_bb_run(b%q, W, S, greedy=.true.)
+      bb_val = -W(so3_bb_INDEX_UPPERBOUND)
       call brute_force_max(nmol, X, Y, bf_val)
       if (ABS(bf_val - bb_val) <= 1.0E-4_RK) then
         n_pass = n_pass + 1
@@ -40,7 +40,7 @@ program test_bb_list_so3_greedy_3ddp
       end if
     end do
     deallocate(W, S, X, Y)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end do
   write(*, '(a,i0,a,i0)') 'PASS=', n_pass, '  FAIL=', n_fail
   if (n_fail > 0) stop 1
@@ -109,4 +109,4 @@ contains
     end do
   end subroutine brute_force_max
 
-end program test_bb_list_so3_greedy_3ddp
+end program test_so3_bb_greedy_3ddp

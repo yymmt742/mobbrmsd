@@ -1,4 +1,4 @@
-!| Sanity + scaling benchmark for joint sigma-SO3 DFS B&B (dfs_so3_joint).
+﻿!| Sanity + scaling benchmark for joint sigma-SO3 DFS B&B (dfs_so3_joint).
 !
 !  Phase 1: Correctness (nmol=2..7, napm=1, nsym=1)
 !    For each nmol, run N_SANITY trials and compare B&B result to brute-force.
@@ -12,7 +12,7 @@
 program profile_so3_dfs
   use mod_params, only: IK, RK, RZERO, RHUGE
   use mod_dimspec_functions, only: D
-  use mod_bb_list_so3
+  use mod_so3_bb
   use mod_constrained_rotation, only: build_K, eigh4
   implicit none
 
@@ -24,7 +24,7 @@ program profile_so3_dfs
   integer :: nmol, n_fail_total, n_pass_total
   real    :: scale_nodes(N_SCALE), scale_ms(N_SCALE)
 
-  ! ── Phase 1: Correctness ──────────────────────────────────────────────────
+  ! 笏笏 Phase 1: Correctness 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
   write(*,'(a)') '================================================================'
   write(*,'(a)') ' Phase 1: Correctness (BB vs brute-force, nmol=2..'//trim(itoa(BF_MAX))//')'
   write(*,'(a)') '================================================================'
@@ -38,7 +38,7 @@ program profile_so3_dfs
     merge('  *** CORRECTNESS OK   ***', '  *** CORRECTNESS FAIL ***', n_fail_total == 0)
   write(*,*)
 
-  ! ── Phase 2: Scaling ─────────────────────────────────────────────────────
+  ! 笏笏 Phase 2: Scaling 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
   write(*,'(a)') '================================================================'
   write(*,'(a)') ' Phase 2: Scaling (nmol=2..'//trim(itoa(NM_MAX))//', napm=1)'
   write(*,'(a)') '================================================================'
@@ -52,12 +52,12 @@ program profile_so3_dfs
 
 contains
 
-  ! ── Correctness check for one nmol ─────────────────────────────────────────
+  ! 笏笏 Correctness check for one nmol 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
   subroutine run_sanity(nmol_in, n_trials, n_pass, n_fail)
     integer, intent(in)    :: nmol_in, n_trials
     integer, intent(inout) :: n_pass, n_fail
-    type(bb_list_so3)         :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb)         :: b
+    type(so3_bb_mol_spec) :: spec(1)
     real(RK), allocatable :: W(:), X(:), Y(:)
     integer(IK), allocatable :: S(:)
     integer(IK) :: natm_total, itrial
@@ -66,16 +66,16 @@ contains
     character(1) :: status
 
     spec(1)%nmol = int(nmol_in, IK); spec(1)%napm = 1_IK; spec(1)%nsym = 1_IK
-    call bb_list_so3_init(b, 1_IK, spec)
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate(W(bb_list_so3_memsize(b%q)), S(bb_list_so3_statsize(b%q)))
+    call so3_bb_init(b, 1_IK, spec)
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate(W(so3_bb_memsize(b%q)), S(so3_bb_statsize(b%q)))
     allocate(X(natm_total), Y(natm_total))
 
     do itrial = 1, n_trials
       call fill_coords(nmol_in, itrial, X, Y)
-      call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run_iso(b%q, W, S, X, Y)
-      bb_val = -W(bb_list_so3_INDEX_UPPERBOUND)
+      call so3_bb_setup(b%q, W, S, X, Y)
+      call so3_bb_run_iso(b%q, W, S, X, Y)
+      bb_val = -W(so3_bb_INDEX_UPPERBOUND)
       call brute_force_max(nmol_in, X, Y, bf_val)
       ok = (ABS(bf_val - bb_val) <= 1.0E-4_RK)
       status = merge('P', 'F', ok)
@@ -87,38 +87,38 @@ contains
     end do
 
     deallocate(W, S, X, Y)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine run_sanity
 
-  ! ── Timing + node count for one nmol ───────────────────────────────────────
+  ! 笏笏 Timing + node count for one nmol 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
   subroutine run_scale(nmol_in, n_trials, out_nodes, out_ms)
     integer, intent(in)   :: nmol_in, n_trials
     real,    intent(out)  :: out_nodes(n_trials), out_ms(n_trials)
-    type(bb_list_so3)         :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb)         :: b
+    type(so3_bb_mol_spec) :: spec(1)
     real(RK), allocatable :: W(:), X(:), Y(:)
     integer(IK), allocatable :: S(:)
     integer(IK) :: natm_total, itrial
     real :: t0, t1
 
     spec(1)%nmol = int(nmol_in, IK); spec(1)%napm = 1_IK; spec(1)%nsym = 1_IK
-    call bb_list_so3_init(b, 1_IK, spec)
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate(W(bb_list_so3_memsize(b%q)), S(bb_list_so3_statsize(b%q)))
+    call so3_bb_init(b, 1_IK, spec)
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate(W(so3_bb_memsize(b%q)), S(so3_bb_statsize(b%q)))
     allocate(X(natm_total), Y(natm_total))
 
     do itrial = 1, n_trials
       call fill_coords(nmol_in, itrial * 100 + nmol_in, X, Y)
       call cpu_time(t0)
-      call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run_iso(b%q, W, S, X, Y)
+      call so3_bb_setup(b%q, W, S, X, Y)
+      call so3_bb_run_iso(b%q, W, S, X, Y)
       call cpu_time(t1)
       out_nodes(itrial) = real(iso_debug_last_nodes)
       out_ms(itrial)    = (t1 - t0) * 1000.0
     end do
 
     deallocate(W, S, X, Y)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine run_scale
 
   subroutine print_scale_row(nmol_in, n, nodes, ms)
@@ -133,7 +133,7 @@ contains
     flush(6)
   end subroutine print_scale_row
 
-  ! ── Brute-force: enumerate all nmol! permutations ──────────────────────────
+  ! 笏笏 Brute-force: enumerate all nmol! permutations 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
   subroutine brute_force_max(nmol_in, X, Y, best_lam)
     integer, intent(in)   :: nmol_in
     real(RK), intent(in)  :: X(*), Y(*)
@@ -172,7 +172,7 @@ contains
     end do
   end subroutine brute_force_max
 
-  ! ── Helpers ────────────────────────────────────────────────────────────────
+  ! 笏笏 Helpers 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
   subroutine fill_coords(nmol_in, seed, X, Y)
     integer, intent(in)   :: nmol_in, seed
     real(RK), intent(out) :: X(*), Y(*)

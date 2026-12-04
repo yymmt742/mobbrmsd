@@ -1,4 +1,4 @@
-!| Pure DFS helper operations for the σ-SO3 B&B sigma-branching step.
+﻿!| Pure DFS helper operations for the ﾏ・SO3 B&B sigma-branching step.
 !!
 !!  These routines manipulate the assignment cost matrix Fa during sigma-DFS:
 !!    - `dfs_select_mol`: choose the molecule (row) with maximum Fa spread for branching.
@@ -6,15 +6,15 @@
 !!    - `dfs_delete_col`: remove a column from Fa (after assigning a position).
 !!
 !!  Also exposes DFS stack dimension parameters and W/S layout constants used by
-!!  `mod_bb_list_so3` to store the DFS stack in the caller-supplied W (real) and
+!!  `mod_so3_bb` to store the DFS stack in the caller-supplied W (real) and
 !!  S (integer) working-memory arrays.  The layout is:
 !!
 !!  **Real stack (W):** `SO3_DFS_MAX_STK` frames of `SO3_DFS_RFRAME` reals each.
 !!  Frame i (1-indexed) starts at `w_dfs + (i-1)*SO3_DFS_RFRAME + 1` in W.
 !!  Within a frame the sub-arrays are, in order:
-!!    - normals `(4, n_cs)` — packed as `4*SO3_DFS_MAX_CS` slots (offset 0)
-!!    - K_pref `(4, 4)` — 16 slots (offset `SO3_DFS_RO_KPREF`)
-!!    - Fa `(n_rem, n_rem)` — up to `MAX_NM²` slots (offset `SO3_DFS_RO_FA`)
+!!    - normals `(4, n_cs)` 窶・packed as `4*SO3_DFS_MAX_CS` slots (offset 0)
+!!    - K_pref `(4, 4)` 窶・16 slots (offset `SO3_DFS_RO_KPREF`)
+!!    - Fa `(n_rem, n_rem)` 窶・up to `MAX_NMﾂｲ` slots (offset `SO3_DFS_RO_FA`)
 !!
 !!  **Integer stack (S):** `S(s_dfs+1)` = stkp (stack pointer); then
 !!  `SO3_DFS_MAX_STK` frames of `SO3_DFS_IFRAME` ints each.

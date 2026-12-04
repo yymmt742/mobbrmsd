@@ -1,20 +1,20 @@
-!| SO3 branch-and-bound RMSD minimisation (3-D).
+﻿!| SO3 branch-and-bound RMSD minimisation (3-D).
 !
 !  Implements the **IsometryOpt B&B** algorithm:
 !  Rodrigues-ball 8-way cubic subdivision with a min-heap frontier,
 !  block-diagonal K-best Kabsch lower bound, and alternating-optimisation
-!  upper-bound tightening.  For D≠3 all entry points are no-ops.
+!  upper-bound tightening.  For D竕3 all entry points are no-ops.
 !
 !  Supports multiple molecule kinds (multi-kind) and multi-atom-per-molecule
 !  (napm>1) systems.  Intra-molecular symmetry operations (nsym>1) are handled
 !  through the xcov covariance block.
 !
 !  **Interface convention**
-!  - `q(*)` – packed integer parameter block (allocated by `bb_list_so3_init`)
-!  - `W(*)` – real workspace: slot 1 = best upper bound (negated SSD/2),
+!  - `q(*)` 窶・packed integer parameter block (allocated by `so3_bb_init`)
+!  - `W(*)` 窶・real workspace: slot 1 = best upper bound (negated SSD/2),
 !             slots 2.. = per-kind cross-covariance data
-!  - `S(*)` – integer state: best permutation (1-indexed position for each mol)
-module mod_bb_list_so3
+!  - `S(*)` 窶・integer state: best permutation (1-indexed position for each mol)
+module mod_so3_bb
   use mod_dimspec_functions, only: D, DD, compute_com
   use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat
   ! mod_Hungarian is NOT imported here: gfortran 10.x cannot access PURE module
@@ -36,26 +36,28 @@ module mod_bb_list_so3
   implicit none
   private
 
-  public :: bb_list_so3_mol_spec
-  public :: bb_list_so3
-  public :: bb_list_so3_init
-  public :: bb_list_so3_destroy
-  public :: bb_list_so3_blocksize
-  public :: bb_list_so3_memsize
-  public :: bb_list_so3_worksize
-  public :: bb_list_so3_statsize
-  public :: bb_list_so3_setup
-  public :: bb_list_so3_run_iso
-  public :: bb_list_so3_run_joint
-  public :: bb_list_so3_run
+  public :: so3_bb_mol_spec
+  public :: so3_bb
+  public :: so3_bb_init
+  public :: so3_bb_destroy
+  public :: so3_bb_blocksize
+  public :: so3_bb_memsize
+  public :: so3_bb_worksize
+  public :: so3_bb_statsize
+  public :: so3_bb_setup
+  public :: so3_bb_run_iso
+  public :: so3_bb_run_joint
+  public :: so3_bb_run
+  public :: so3_bb_step
+  public :: so3_bb_is_done
   public :: iso_debug_last_nodes
   public :: iso_best_rot
-  public :: bb_list_so3_upperbound
-  public :: bb_list_so3_n_kinds
-  public :: bb_list_so3_total_nmol
-  public :: bb_list_so3_total_natm
-  public :: bb_list_so3_gtotal
-  public :: bb_list_so3_INDEX_UPPERBOUND
+  public :: so3_bb_upperbound
+  public :: so3_bb_n_kinds
+  public :: so3_bb_total_nmol
+  public :: so3_bb_total_natm
+  public :: so3_bb_gtotal
+  public :: so3_bb_INDEX_UPPERBOUND
 
   ! W layout: slot 1 = best upper bound, slot 2.. = per-kind xcov data
   integer(IK), parameter :: W_UPPERBOUND = 1_IK
@@ -67,7 +69,7 @@ module mod_bb_list_so3
   integer(IK), parameter :: QI_TNATM = 3_IK
   integer(IK), parameter :: QI_HEADER = 3_IK
 
-  integer(IK), parameter :: bb_list_so3_INDEX_UPPERBOUND = W_UPPERBOUND
+  integer(IK), parameter :: so3_bb_INDEX_UPPERBOUND = W_UPPERBOUND
 
   integer(IK), parameter :: MAX_NMOL = 20_IK
   integer(IK), parameter :: ISO_KMAX = 20_IK
@@ -87,7 +89,7 @@ module mod_bb_list_so3
   !--- DFS joint sigma-SO3 stack stored in W/S arguments (see mod_so3_dfs for layout) ---
 
 !| Molecule-type specification.  sym(napm, nsym-1) lists atom permutations for sym ops 2..nsym.
-  type bb_list_so3_mol_spec
+  type so3_bb_mol_spec
     integer(IK) :: nmol = 0
     !! number of molecules of this kind
     integer(IK) :: napm = 0
@@ -96,14 +98,14 @@ module mod_bb_list_so3
     !! number of intra-molecular symmetry operations (including identity)
     integer(IK), allocatable :: sym(:, :)
     !! atom-index permutations for sym ops 2..nsym, shape (napm, nsym-1)
-  end type bb_list_so3_mol_spec
+  end type so3_bb_mol_spec
 
 !| Header type holding q(:).  Only init and destroy touch the allocatable.
-  type bb_list_so3
+  type so3_bb
     sequence
     integer(IK), allocatable :: q(:)
-    !! packed integer parameter block; sized by bb_list_so3_init
-  end type bb_list_so3
+    !! packed integer parameter block; sized by so3_bb_init
+  end type so3_bb
 
 contains
 
@@ -111,7 +113,7 @@ contains
 
   pure function q_size(n_kinds, spec) result(res)
     integer(IK), intent(in) :: n_kinds
-    type(bb_list_so3_mol_spec), intent(in) :: spec(n_kinds)
+    type(so3_bb_mol_spec), intent(in) :: spec(n_kinds)
     integer(IK) :: res, k
     res = QI_HEADER + 3 * n_kinds
     do k = 1, n_kinds
@@ -200,10 +202,10 @@ contains
   ! -- public API ----------------------------------------------------------------
 
 !| Initialise header from molecule-type specifications; allocates q(:).
-  pure subroutine bb_list_so3_init(this, n_kinds, spec)
-    type(bb_list_so3), intent(inout) :: this
+  pure subroutine so3_bb_init(this, n_kinds, spec)
+    type(so3_bb), intent(inout) :: this
     integer(IK), intent(in) :: n_kinds
-    type(bb_list_so3_mol_spec), intent(in) :: spec(n_kinds)
+    type(so3_bb_mol_spec), intent(in) :: spec(n_kinds)
     integer(IK) :: k, j, qsz, total_nmol, total_natm, sym_size
     total_nmol = 0; total_natm = 0
     do k = 1, n_kinds
@@ -231,93 +233,92 @@ contains
       end if
       j = j + sym_size
     end do
-  end subroutine bb_list_so3_init
+  end subroutine so3_bb_init
 
 !| Return the size of q(:) (0 if not yet initialised).
-  pure function bb_list_so3_blocksize(this) result(res)
-    type(bb_list_so3), intent(in) :: this
+  pure function so3_bb_blocksize(this) result(res)
+    type(so3_bb), intent(in) :: this
     integer(IK) :: res
     if (ALLOCATED(this%q)) then
       res = SIZE(this%q, kind=IK)
     else
       res = 0_IK
     end if
-  end function bb_list_so3_blocksize
+  end function so3_bb_blocksize
 
-!| W size = 1 (UB slot) + sum_k cl_k * nmol_k + DFS stack real area
-  pure function bb_list_so3_memsize(q) result(res)
+!| W size = 1 (UB slot) + sum_k cl_k * nmol_k + DFS stack real area + 4 (q_best quaternion)
+  pure function so3_bb_memsize(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res, k
     res = W_XCOV_BASE - 1_IK
     do k = 1, q(QI_NKIND)
       res = res + xcov_kind_sz(q, k)
     end do
-    res = res + so3_dfs_memsize_r()
-  end function bb_list_so3_memsize
+    res = res + so3_dfs_memsize_r() + 4_IK
+  end function so3_bb_memsize
 
 !| Additional real work array size (currently 0; reserved for future use).
-  pure function bb_list_so3_worksize(q) result(res)
+  pure function so3_bb_worksize(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
     res = 0_IK
-  end function bb_list_so3_worksize
+  end function so3_bb_worksize
 
-!| S size = total nmol (best permutation) + DFS stack integer area (stkp + frames)
-  pure function bb_list_so3_statsize(q) result(res)
+!| S size = total nmol (best perm) + DFS stack integer area (stkp + frames) + 1 (n_nodes)
+  pure function so3_bb_statsize(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
-    res = q(QI_TNMOL) + so3_dfs_memsize_i()
-  end function bb_list_so3_statsize
+    res = q(QI_TNMOL) + so3_dfs_memsize_i() + 1_IK
+  end function so3_bb_statsize
 
 !| Compute xcov for all kinds and initialise W(UB) = 0, S = 0.
-  subroutine bb_list_so3_setup(q, W, S, X, Y)
+  subroutine so3_bb_setup(q, W, S, X, Y)
     integer(IK), intent(in)    :: q(*)
     real(RK), intent(inout)    :: W(*)
     integer(IK), intent(inout) :: S(*)
     real(RK), intent(in)       :: X(*), Y(*)
     integer(IK) :: k
     real(RK) :: CX_global(D), CY_global(D)
-    S(1:q(QI_TNMOL)) = 0_IK
-    S(q(QI_TNMOL) + 1) = 0_IK  ! DFS stkp = 0 (not running)
+    S(1 : q(QI_TNMOL) + so3_dfs_memsize_i() + 1) = 0_IK
     call compute_com(D, q(QI_TNATM), X, CX_global)
     call compute_com(D, q(QI_TNATM), Y, CY_global)
     do k = 1, q(QI_NKIND)
       call xcov_setup_kind(q, k, W, X(xy_kind_off(q, k)), Y(xy_kind_off(q, k)), CX_global, CY_global)
     end do
     W(W_UPPERBOUND) = RZERO
-  end subroutine bb_list_so3_setup
+  end subroutine so3_bb_setup
 
-!| Return the current best upper bound stored in W(1) (negative of best RMSD² / 2).
-  pure function bb_list_so3_upperbound(q, W) result(res)
+!| Return the current best upper bound stored in W(1) (negative of best RMSDﾂｲ / 2).
+  pure function so3_bb_upperbound(q, W) result(res)
     integer(IK), intent(in) :: q(*)
     real(RK), intent(in)    :: W(*)
     real(RK) :: res
     res = W(W_UPPERBOUND)
-  end function bb_list_so3_upperbound
+  end function so3_bb_upperbound
 
 !| Return the number of distinct molecule kinds.
-  pure function bb_list_so3_n_kinds(q) result(res)
+  pure function so3_bb_n_kinds(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
     res = q(QI_NKIND)
-  end function bb_list_so3_n_kinds
+  end function so3_bb_n_kinds
 
 !| Return the total number of molecules across all kinds.
-  pure function bb_list_so3_total_nmol(q) result(res)
+  pure function so3_bb_total_nmol(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
     res = q(QI_TNMOL)
-  end function bb_list_so3_total_nmol
+  end function so3_bb_total_nmol
 
 !| Return the total number of atoms across all molecules and kinds.
-  pure function bb_list_so3_total_natm(q) result(res)
+  pure function so3_bb_total_natm(q) result(res)
     integer(IK), intent(in) :: q(*)
     integer(IK) :: res
     res = q(QI_TNATM)
-  end function bb_list_so3_total_natm
+  end function so3_bb_total_natm
 
 !| Sum of G(i,i) = ||X_i||^2 + ||Y_i||^2 for all molecules (permutation-independent).
-  pure function bb_list_so3_gtotal(q, W) result(res)
+  pure function so3_bb_gtotal(q, W) result(res)
     integer(IK), intent(in) :: q(*)
     real(RK), intent(in)    :: W(*)
     real(RK) :: res
@@ -332,21 +333,21 @@ contains
         res = res + W(woff + (cl_k + cb_k) * (i - 1_IK))
       end do
     end do
-  end function bb_list_so3_gtotal
+  end function so3_bb_gtotal
 
 !| Deallocate q(:); safe to call on an uninitialised header.
-  pure elemental subroutine bb_list_so3_destroy(this)
-    type(bb_list_so3), intent(inout) :: this
+  pure elemental subroutine so3_bb_destroy(this)
+    type(so3_bb), intent(inout) :: this
     if (ALLOCATED(this%q)) deallocate (this%q)
-  end subroutine bb_list_so3_destroy
+  end subroutine so3_bb_destroy
 
   ! -- private: xcov setup -------------------------------------------------------
 
 !| Fill the cross-covariance block W for molecule kind k.
 !
 !  For each pair (mol_i, pos_j) stores:
-!  - `G(mol_i,pos_j)` = ||Xc_i||² + ||Yc_j||²  (sum-of-squares, permutation-free part)
-!  - `C_{ij,s}` = Yc_{sym_s(j)} Xc_i^T  (3×3 covariance, stored row-major as 9 reals)
+!  - `G(mol_i,pos_j)` = ||Xc_i||ﾂｲ + ||Yc_j||ﾂｲ  (sum-of-squares, permutation-free part)
+!  - `C_{ij,s}` = Yc_{sym_s(j)} Xc_i^T  (3ﾃ・ covariance, stored row-major as 9 reals)
 !    for s = 1..nsym (identity first).
 !
 !  Atom coordinates are centred against the **global** system centroid `CX_in/CY_in`.
@@ -401,14 +402,14 @@ contains
     end do
   end subroutine xcov_setup_kind
 
-!| Compute one 3×3 covariance block C_{ij,s}.
+!| Compute one 3ﾃ・ covariance block C_{ij,s}.
 !
-!  C_{ij,s}[α,β] = Σ_t  Yc[α, sym_s(t), pos_j] · Xc[β, t, mol_i]
+!  C_{ij,s}[ﾎｱ,ﾎｲ] = ﾎ｣_t  Yc[ﾎｱ, sym_s(t), pos_j] ﾂｷ Xc[ﾎｲ, t, mol_i]
 !
 !  where Xc / Yc are global-centroid-subtracted coordinates and sym_s maps
 !  atom index t to its image under intra-molecular symmetry operation s.
   pure subroutine xcov_pair(q, k, X_k, Y_k, CX, CY, napm, mol_i, pos_j, sym_s, sym_b, Cij_out)
-    !! Cij_out(DD): 3×3 covariance, stored column-major (Fortran order).
+    !! Cij_out(DD): 3ﾃ・ covariance, stored column-major (Fortran order).
     integer(IK), intent(in) :: q(*), k, napm, mol_i, pos_j, sym_s, sym_b
     real(RK), intent(in)    :: X_k(*), Y_k(*), CX(D), CY(D)
     real(RK), intent(out)   :: Cij_out(DD)
@@ -440,14 +441,14 @@ contains
 !
 !  Fa(ia,ib) = -max_s  q_c^T K_{rem_mols(ia), rem_pos(ib), s}  q_c
 !
-!  where K_{i,j,s} is the 4×4 Davenport K-matrix built from the covariance C_{i,j,s}.
+!  where K_{i,j,s} is the 4ﾃ・ Davenport K-matrix built from the covariance C_{i,j,s}.
 !  Taking the maximum over symmetry operations s selects the best orientation for each pair.
 !  The negation makes Fa a *minimisation* cost suitable for the Hungarian LAP.
   pure subroutine fa_eval_qc(q, k, W, nmol_rem, rem_mols, rem_pos, q_c, Fa)
     !! rem_mols(nmol_rem): 1-indexed molecule indices for the remaining rows.
     !! rem_pos(nmol_rem): 1-indexed position indices for the remaining columns.
     !! q_c(4): unit quaternion [q0,q1,q2,q3] (scalar first) at which to evaluate.
-    !! Fa(MAX_NMOL,MAX_NMOL): output cost matrix (only the nmol_rem×nmol_rem block is filled).
+    !! Fa(MAX_NMOL,MAX_NMOL): output cost matrix (only the nmol_remﾃ溶mol_rem block is filled).
     integer(IK), intent(in) :: q(*), k, nmol_rem, rem_mols(nmol_rem), rem_pos(nmol_rem)
     real(RK), intent(in)    :: W(*), q_c(4)
     real(RK), intent(out)   :: Fa(MAX_NMOL, MAX_NMOL)
@@ -472,10 +473,10 @@ contains
     end do
   end subroutine fa_eval_qc
 
-!| Solve the linear assignment problem on the nmol×nmol cost submatrix of Fa.
+!| Solve the linear assignment problem on the nmolﾃ溶mol cost submatrix of Fa.
 !
 !  Calls `Hungarian_perm` and returns both the minimum cost `xL_out` and
-!  the optimal permutation `perm_out(1..nmol)` (row i → column perm_out(i)).
+!  the optimal permutation `perm_out(1..nmol)` (row i 竊・column perm_out(i)).
   pure subroutine xL_root(nmol, Fa, xL_out, perm_out)
     integer(IK), intent(in)  :: nmol
     real(RK), intent(in)     :: Fa(MAX_NMOL, MAX_NMOL)
@@ -495,67 +496,98 @@ contains
 !| Entry point: run the IsometryOpt B&B to global optimality.
 !
 !  Clears the min-heap and calls `iso_bb`.  On return:
-!  - `W(1)` = −val_best  (negated best Kabsch value, i.e. −Σ_i λ_max(K_{σ(i),i}))
+!  - `W(1)` = 竏致al_best  (negated best Kabsch value, i.e. 竏槻｣_i ﾎｻ_max(K_{ﾏ・i),i}))
 !  - `S(1..total_nmol)` = best permutation (1-indexed position for each molecule)
 !  - `iso_debug_last_nodes` = number of B&B nodes expanded
 !
-!  No-op for D≠3 or total_nmol outside [1, MAX_NMOL].
+!  No-op for D竕3 or total_nmol outside [1, MAX_NMOL].
 !  Max iterations: 1 000 000 (IsometryOpt C++ default; do not change without profiling).
-  subroutine bb_list_so3_run_iso(q, W, S, X, Y, greedy)
+  subroutine so3_bb_run_iso(q, W, S, X, Y, greedy, max_iter)
     integer(IK), intent(in)           :: q(*)
     real(RK),    intent(inout)        :: W(*)
     integer(IK), intent(inout)        :: S(*)
     real(RK),    intent(in)           :: X(*), Y(*)
     logical,     intent(in), optional :: greedy
+    integer(IK), intent(in), optional :: max_iter
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    call dfs_so3_joint(q, W, S, greedy_ws=greedy)
-  end subroutine bb_list_so3_run_iso
+    call dfs_so3_joint(q, W, S, greedy_ws=greedy, max_iter=max_iter)
+  end subroutine so3_bb_run_iso
 
-  subroutine bb_list_so3_run_joint(q, W, S, greedy)
+  subroutine so3_bb_run_joint(q, W, S, greedy, max_iter)
     integer(IK), intent(in)           :: q(*)
     real(RK),    intent(inout)        :: W(*)
     integer(IK), intent(inout)        :: S(*)
     logical,     intent(in), optional :: greedy
+    integer(IK), intent(in), optional :: max_iter
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    call dfs_so3_joint(q, W, S, greedy_ws=greedy)
-  end subroutine bb_list_so3_run_joint
+    call dfs_so3_joint(q, W, S, greedy_ws=greedy, max_iter=max_iter)
+  end subroutine so3_bb_run_joint
 
-  subroutine bb_list_so3_run(q, W, S, greedy)
+  subroutine so3_bb_run(q, W, S, greedy, max_iter)
     integer(IK), intent(in)           :: q(*)
     real(RK),    intent(inout)        :: W(*)
     integer(IK), intent(inout)        :: S(*)
     logical,     intent(in), optional :: greedy
+    integer(IK), intent(in), optional :: max_iter
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
-    call dfs_so3_joint(q, W, S, greedy_ws=greedy)
-  end subroutine bb_list_so3_run
+    call dfs_so3_joint(q, W, S, greedy_ws=greedy, max_iter=max_iter)
+  end subroutine so3_bb_run
+
+!| Run up to `max_iter` more DFS nodes from the saved W/S state (early-termination resume).
+!
+!  Caller must have already called `so3_bb_run_iso` (or run_joint/run) with a `max_iter`
+!  limit before calling this routine.  Call `so3_bb_is_done` to check for completion.
+!
+!  @param max_iter  Maximum number of DFS nodes to process in this call.
+  subroutine so3_bb_step(q, W, S, max_iter)
+    integer(IK), intent(in)    :: q(*)
+    real(RK),    intent(inout) :: W(*)
+    integer(IK), intent(inout) :: S(*)
+    integer(IK), intent(in)    :: max_iter
+    if (D /= 3) return
+    if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
+    call dfs_so3_resume(q, W, S, max_iter)
+  end subroutine so3_bb_step
+
+!| Return `.true.` when the DFS is complete (stack pointer == 0).
+!
+!  Valid only after at least one call to `so3_bb_run_iso` / `so3_bb_run_joint` / `so3_bb_run`.
+!  Returns `.true.` unconditionally for D/=3 or trivial problems.
+!
+!  @param S  Integer state array; `S(ntot+1)` = DFS stack pointer.
+  pure function so3_bb_is_done(q, S) result(res)
+    integer(IK), intent(in) :: q(*), S(*)
+    logical :: res
+    res = (S(q(QI_TNMOL) + 1) == 0_IK)
+  end function so3_bb_is_done
 
 !| Core IsometryOpt branch-and-bound over SO(3).
 !
 !  **Algorithm overview** (matches the C++ IsometryOpt reference implementation):
 !
-!  1. *Warmstart AO* – alternating optimisation from the identity rotation:
-!     repeat { LAP(Fa(q)) → σ ; Kabsch(σ) → q } until convergence (≤50 iter).
-!     Provides an initial upper bound UB₀ stored in W(1).
+!  1. *Warmstart AO* 窶・alternating optimisation from the identity rotation:
+!     repeat { LAP(Fa(q)) 竊・ﾏ・; Kabsch(ﾏ・ 竊・q } until convergence (竕､50 iter).
+!     Provides an initial upper bound UB竄 stored in W(1).
 !
-!  2. *Root push* – push the full Rodrigues ball (centre=(0,0,0), diam=π) onto
+!  2. *Root push* 窶・push the full Rodrigues ball (centre=(0,0,0), diam=ﾏ) onto
 !     the min-heap keyed by its LAP lower bound (0 at the root).
 !
-!  3. *B&B loop* – pop the cheapest node; if its stale-UB or stale-LB check
+!  3. *B&B loop* 窶・pop the cheapest node; if its stale-UB or stale-LB check
 !     prunes it, skip.  Otherwise subdivide into 8 cubic children:
 !     - **Lipschitz UB** (`iso_lip_ub`): inflated LAP upper bound.
 !     - **K-best Kabsch LB** (`iso_kbest_perm`): block-diagonal M_lb matrix
 !       (centroid distance for napm=1 kinds; dual-of-UB Fa_inf for napm>1 kinds)
-!       with Murty K-best LAP (nm>7) or brute-force (nm≤7).
+!       with Murty K-best LAP (nm>7) or brute-force (nm竕､7).
 !       Factorial perturbation ensures unique permutation costs.
 !     - **Eager AO**: if the centre permutation value exceeds UB, run local AO
 !       to tighten the upper bound before deciding to push.
 !     - If not pruned, push the child with its LB and UB.
 !
 !  **Convergence**: terminates when the heap is empty or MAXIT_ISO nodes are
-!  expanded.  On exit W(1) = −val_best (best Kabsch value negated).
+!  expanded.  On exit W(1) = 竏致al_best (best Kabsch value negated).
   subroutine iso_bb(q, W, S, X, Y)
     integer(IK), intent(in)    :: q(*)
     real(RK),    intent(inout) :: W(*)
@@ -673,7 +705,7 @@ contains
       end do
     end do
 
-    sum_sq = bb_list_so3_gtotal(q, W)
+    sum_sq = so3_bb_gtotal(q, W)
 
     !-- Warmstart AO from q0 = [1,0,0,0] (perm-convergence matches Python _local_ao)
     q_cur      = [RONE, RZERO, RZERO, RZERO]
@@ -737,7 +769,7 @@ contains
         cc_norm = SQRT(SUM(cc**2))
         if (cc_norm >= child_diam + ISO_PI) cycle  ! outside Rodrigues ball
 
-        ! Rodrigues center → quaternion
+        ! Rodrigues center 竊・quaternion
         th = cc_norm
         if (th < 1.0E-14_RK) then
           q0c = [RONE, RZERO, RZERO, RZERO]
@@ -900,9 +932,9 @@ contains
 !| Compute the Lipschitz upper bound for a Rodrigues-ball node.
 !
 !  For each kind k, builds the inflated cost matrix
-!    Fa_inf(i,j) = Fa_pure(i,j) − 2γ · S_lam(i,j)
-!  where γ = 2 sin(min(√3·diam/2, π/2)) is the Lipschitz constant and
-!  S_lam(i,j) = λ_max(K_{ij}) is the maximum-eigenvalue of the Davenport matrix.
+!    Fa_inf(i,j) = Fa_pure(i,j) 竏・2ﾎｳ ﾂｷ S_lam(i,j)
+!  where ﾎｳ = 2 sin(min(竏・ﾂｷdiam/2, ﾏ/2)) is the Lipschitz constant and
+!  S_lam(i,j) = ﾎｻ_max(K_{ij}) is the maximum-eigenvalue of the Davenport matrix.
 !  The LAP of Fa_inf gives the upper bound contribution from kind k.
 !
 !  Also returns `Fa_inf_out` (block-diagonal), which is reused as the
@@ -946,7 +978,7 @@ contains
     end do
   end subroutine iso_lip_ub
 
-!| Convert a unit quaternion to its 3×3 rotation matrix.
+!| Convert a unit quaternion to its 3ﾃ・ rotation matrix.
 !  Convention: q = [q0, q1, q2, q3] with q0 the scalar part.
   pure subroutine iso_quat_rot(q, R)
     real(RK), intent(in)  :: q(4)
@@ -966,23 +998,23 @@ contains
 
 !| Find the K_lb cheapest permutations of [1..nm] under the cost matrix M_lb.
 !
-!  - For nm ≤ BRUTE_THRESHOLD (=7): enumerates all nm! permutations in
+!  - For nm 竕､ BRUTE_THRESHOLD (=7): enumerates all nm! permutations in
 !    lexicographic order (Narayana Pandita algorithm) and keeps the K_lb cheapest.
-!    Entries ≥ RHUGE/2 are treated as forbidden (cost set to RHUGE and skipped).
+!    Entries 竕･ RHUGE/2 are treated as forbidden (cost set to RHUGE and skipped).
 !  - For nm > BRUTE_THRESHOLD: Murty's K-best LAP frontier algorithm.
 !    Starts from the optimal LAP (via `xL_root`), then iteratively excludes
 !    individual assignment edges to generate the next-cheapest permutations.
-!    Duplicate permutations are suppressed; overflow entries (≥ RHUGE/2) are skipped.
+!    Duplicate permutations are suppressed; overflow entries (竕･ RHUGE/2) are skipped.
 !
 !  `lb_costs(1..n_found)` and `lb_perms(1..nm, 1..n_found)` are returned sorted
-!  in ascending cost order.  n_found ≤ K_lb on exit.
+!  in ascending cost order.  n_found 竕､ K_lb on exit.
 !
 !  **Factorial perturbation** (applied by the caller before invoking this routine):
-!  M_lb[m,j] += 1e-6 · nm^m · j / (nm^nm−1) ensures all nm! costs are unique,
+!  M_lb[m,j] += 1e-6 ﾂｷ nm^m ﾂｷ j / (nm^nm竏・) ensures all nm! costs are unique,
 !  so the lexicographic tie-break in brute-force and duplicate suppression in
 !  Murty both give consistent, reproducible K-best orderings.
   subroutine iso_kbest_perm(nm, M_lb, K_lb, lb_costs, lb_perms, n_found)
-    !! M_lb(MAX_NMOL,MAX_NMOL): nm×nm lower-bound cost matrix (block-diagonal; cross-kind = RHUGE).
+    !! M_lb(MAX_NMOL,MAX_NMOL): nmﾃ溶m lower-bound cost matrix (block-diagonal; cross-kind = RHUGE).
     !! K_lb: requested number of best permutations.
     !! lb_costs(*): output costs (ascending). lb_perms(MAX_NMOL,*): output permutations.
     integer(IK), intent(in)  :: nm, K_lb
@@ -998,7 +1030,7 @@ contains
       ! K-best LAP via Murty's frontier algorithm.
       ! Guarantees the K_lb cheapest distinct assignments by M_lb cost.
       block
-        ! FRTMAX: upper bound on frontier size = K_lb * nm ≤ ISO_KMAX * MAX_NMOL
+        ! FRTMAX: upper bound on frontier size = K_lb * nm 竕､ ISO_KMAX * MAX_NMOL
         integer(IK), parameter :: FRTMAX   = ISO_KMAX * MAX_NMOL
         integer(IK), parameter :: MAX_EXCL = ISO_KMAX  ! max exclusions per entry
         real(RK)    :: frt_cost(FRTMAX)
@@ -1011,7 +1043,7 @@ contains
         integer(IK) :: cur_nexcl, cur_excl_r(MAX_EXCL), cur_excl_c(MAX_EXCL)
         logical     :: dup, is_excl
 
-        ! Initial LAP → first best perm
+        ! Initial LAP 竊・first best perm
         call xL_root(nm, M_lb, cur_cost, cur_perm)
         n_found = 1
         lb_costs(1) = cur_cost; lb_perms(1:nm, 1) = cur_perm(1:nm)
@@ -1032,7 +1064,7 @@ contains
         end do
 
         do while (n_found < K_lb .and. frt_sz > 0_IK)
-          ! Pop min-cost frontier entry (linear scan – frontier small in practice)
+          ! Pop min-cost frontier entry (linear scan 窶・frontier small in practice)
           frt_min = 1_IK
           do ic = 2, frt_sz
             if (frt_cost(ic) < frt_cost(frt_min)) frt_min = ic
@@ -1294,16 +1326,17 @@ contains
 !  Fa is propagated by row/col deletion during sigma-DFS and rebuilt lazily after
 !  each SO3 split (CS change).  Cross-kind Fa entries are zero; LAP naturally
 !  assigns within-kind.
-  subroutine dfs_so3_joint(q, W, S, greedy_ws)
+  subroutine dfs_so3_joint(q, W, S, greedy_ws, max_iter)
     integer(IK), intent(in)    :: q(*)
     real(RK),    intent(inout) :: W(*)
     integer(IK), intent(inout) :: S(*)
-    logical, intent(in), optional :: greedy_ws
+    logical,     intent(in), optional :: greedy_ws
+    integer(IK), intent(in), optional :: max_iter
 
-    integer(IK), parameter :: D_INIT   = 4_IK  ! 3 axis-aligned + 1 radial = 16 initial cells
-    integer(IK), parameter :: D_CONV   = 60_IK
-    integer(IK), parameter :: MAX_ITER = 1000000_IK
-    integer(IK), parameter :: MAX_AO   = 50_IK
+    integer(IK), parameter :: D_INIT       = 4_IK  ! 3 axis-aligned + 1 radial = 16 initial cells
+    integer(IK), parameter :: D_CONV       = 60_IK
+    integer(IK), parameter :: MAX_ITER_DEF = 1000000_IK
+    integer(IK), parameter :: MAX_AO       = 50_IK
     real(RK),    parameter :: TOL      = 1.0E-10_RK
     real(RK),    parameter :: TCONV    = 1.0E-6_RK
 
@@ -1331,13 +1364,14 @@ contains
     logical     :: fr_faok
     real(RK)    :: fr_Fa(MAX_NMOL, MAX_NMOL)
 
-    ! W/S base offsets for DFS stack
-    integer(IK) :: w_dfs, s_dfs
+    ! W/S base offsets for DFS stack and early-termination slots
+    integer(IK) :: w_dfs, s_dfs, w_qbest, s_niter
     integer(IK) :: wr, si, wr_c, si_c
 
     ! Working variables
     real(RK)    :: cu_pref, xl_rem, ub, val_leaf, cu_leaf
-    integer(IK) :: n_nodes, mol_idx, mol, pos, ia, ib, ia_l, ib_l, it, jj
+    integer(IK) :: n_nodes, iter_limit
+    integer(IK) :: mol_idx, mol, pos, ia, ib, ia_l, ib_l, it, jj
     integer(IK) :: f_ax, nr_next
     real(RK)    :: nnrm(4), lam4(4), V4(4, 4)
     real(RK)    :: q_best(4)   ! best quaternion found so far (for radial split at fr_sd=3)
@@ -1382,18 +1416,22 @@ contains
                           kind_woff_arr, kind_cb_arr, kind_cl_arr, kind_nsym_arr, &
                           W, TOL, Fa_init)
 
-    ! --- 1b. Compute DFS stack base offsets and max_nmol_k (needed before AO) ---
+    ! --- 1b. Compute DFS stack base offsets and early-termination slots ---
     w_dfs = W_XCOV_BASE - 1_IK
     do k = 1, nkind; w_dfs = w_dfs + xcov_kind_sz(q, k); end do
-    s_dfs = ntot
+    s_dfs   = ntot
+    w_qbest = w_dfs + so3_dfs_memsize_r()   ! W(w_qbest+1:w_qbest+4) = q_best
+    s_niter = s_dfs + so3_dfs_memsize_i()   ! S(s_niter+1) = cumulative n_nodes
     max_nmol_k = MAXVAL(kind_nmol_arr(1:nkind))
+    iter_limit = MAX_ITER_DEF
+    if (PRESENT(max_iter)) iter_limit = max_iter
 
     ! --- 3. Warmstart ---
     use_greedy = .false.
     if (PRESENT(greedy_ws)) use_greedy = greedy_ws
 
     if (use_greedy) then
-      ! Greedy warmstart: LAP on Fa_init → σ; best-sym K_tot → q (1-pass, no iteration)
+      ! Greedy warmstart: LAP on Fa_init 竊・ﾏ・ best-sym K_tot 竊・q (1-pass, no iteration)
       Fa_neg(1:ntot, 1:ntot) = -Fa_init(1:ntot, 1:ntot)
       call xL_root(ntot, Fa_neg, xl_rem, prm_rem)
       K_tot = RZERO
@@ -1425,7 +1463,9 @@ contains
                       q_best, perm_best, val_best, max_nmol_k, W(w_dfs+1), S(s_dfs+1))
     end if
     W(W_UPPERBOUND) = -val_best
+    W(w_qbest + 1 : w_qbest + 4) = q_best   ! persist q_best for early-termination resume
     S(1:ntot) = perm_best(1:ntot)
+    S(s_niter + 1) = 0_IK                   ! cumulative n_nodes = 0
     call iso_quat_rot(q_best, iso_best_rot)
 
     ! --- 4. Push root frame into W/S ---
@@ -1450,7 +1490,7 @@ contains
 
     ! --- 5. Main DFS loop ---
     n_nodes = 0_IK
-    do while (stkp > 0 .and. n_nodes < MAX_ITER)
+    do while (stkp > 0 .and. n_nodes < iter_limit)
 
       ! Pop frame from W/S
       wr = w_dfs + (stkp - 1_IK) * SO3_DFS_RFRAME
@@ -1508,8 +1548,8 @@ contains
         !   fr_sd=0,1,2: axis-aligned halfplane splits (q_1, q_2, q_3)
         !   fr_sd=3    : radial SB split along q_best (warmstart optimal quaternion)
         if (fr_sd < 3) then
-          ! Halfplane split on q_{fr_sd+1}: axis-aligned ±e_{f_ax}
-          f_ax = fr_sd + 2_IK   ! fr_sd=0→2=q_1, fr_sd=1→3=q_2, fr_sd=2→4=q_3
+          ! Halfplane split on q_{fr_sd+1}: axis-aligned ﾂｱe_{f_ax}
+          f_ax = fr_sd + 2_IK   ! fr_sd=0竊・=q_1, fr_sd=1竊・=q_2, fr_sd=2竊・=q_3
           if (stkp <= SO3_DFS_MAX_STK - 2) then
             call so3_cs_halfplane_nrm(f_ax, .false., nnrm)
             call push_cs_child(nnrm, fr_nr, fr_rm, fr_rp)   ! R child: -e_{f_ax}
@@ -1606,6 +1646,7 @@ contains
           S(1:ntot) = fr_pm(1:ntot)
           call iso_quat_rot(V4(:, 4), iso_best_rot)
           q_best = V4(:, 4); if (q_best(1) < RZERO) q_best = -q_best
+          W(w_qbest + 1 : w_qbest + 4) = q_best   ! update persisted q_best
         end if
 
         ! constrained_ub of K_pref in this CS
@@ -1627,6 +1668,7 @@ contains
     end do
 
     iso_debug_last_nodes = n_nodes
+    S(s_niter + 1) = S(s_niter + 1) + n_nodes  ! persist cumulative n_nodes for resume
 
   contains
 
@@ -1658,6 +1700,267 @@ contains
     end subroutine push_cs_child
 
   end subroutine dfs_so3_joint
+
+!| Resume the DFS loop from a saved W/S state (early-termination resume).
+!
+!  Recomputes per-kind lookup tables from `q`, reads `stkp` and `q_best` from W/S,
+!  runs up to `max_iter` more DFS nodes, and persists updated state back to W/S.
+!
+!  Requires that `dfs_so3_joint` was already called at least once (xcov + root frame
+!  are already in W/S).
+  subroutine dfs_so3_resume(q, W, S, max_iter)
+    integer(IK), intent(in)    :: q(*)
+    real(RK),    intent(inout) :: W(*)
+    integer(IK), intent(inout) :: S(*)
+    integer(IK), intent(in)    :: max_iter
+
+    integer(IK), parameter :: D_INIT = 4_IK
+    integer(IK), parameter :: D_CONV = 60_IK
+    real(RK),    parameter :: TOL    = 1.0E-10_RK
+    real(RK),    parameter :: TCONV  = 1.0E-6_RK
+
+    integer(IK) :: nkind, ntot, max_nmol_k
+    integer(IK) :: kind_off_arr(MAX_NMOL), kind_nmol_arr(MAX_NMOL)
+    integer(IK) :: kind_woff_arr(MAX_NMOL), kind_cb_arr(MAX_NMOL), kind_cl_arr(MAX_NMOL)
+    integer(IK) :: kind_nsym_arr(MAX_NMOL)
+    integer(IK) :: flat_kind_arr(MAX_NMOL), flat_local_arr(MAX_NMOL)
+
+    integer(IK) :: stkp
+    real(RK)    :: fr_norm(4, SO3_DFS_MAX_CS)
+    integer(IK) :: fr_ncs, fr_sd, fr_slvl, fr_nr
+    real(RK)    :: fr_Kp(4, 4)
+    integer(IK) :: fr_rm(MAX_NMOL), fr_rp(MAX_NMOL), fr_pm(MAX_NMOL)
+    logical     :: fr_faok
+    real(RK)    :: fr_Fa(MAX_NMOL, MAX_NMOL)
+
+    integer(IK) :: w_dfs, s_dfs, w_qbest, s_niter
+    integer(IK) :: wr, si, wr_c, si_c
+
+    real(RK)    :: cu_pref, xl_rem, ub, val_leaf, cu_leaf
+    integer(IK) :: n_nodes
+    integer(IK) :: mol_idx, mol, pos, ia, ib, ia_l, ib_l, it, jj
+    integer(IK) :: f_ax, nr_next
+    real(RK)    :: nnrm(4), lam4(4), V4(4, 4)
+    real(RK)    :: q_best(4)
+    integer(IK) :: rm_nx(MAX_NMOL), rp_nx(MAX_NMOL), pm_nx(MAX_NMOL)
+    real(RK)    :: Fa_no_mol(MAX_NMOL, MAX_NMOL), Fa_ch(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: Fa_neg(MAX_NMOL, MAX_NMOL), Wh(2 * MAX_NMOL + 10)
+    integer(IK) :: prm_rem(MAX_NMOL)
+    real(RK)    :: Kadd(4, 4), Cij(3, 3), Kij(4, 4)
+    integer(IK) :: ka, ia_loc, ib_loc, addr
+    integer(IK) :: k, off_k, nmol_k, woff_k, cb_k, cl_k
+    real(RK)    :: val_best
+
+    ! Recompute per-kind lookup tables from q
+    nkind = q(QI_NKIND)
+    ntot  = q(QI_TNMOL)
+    kind_off_arr(1) = 0_IK
+    do k = 1, nkind
+      kind_nmol_arr(k) = kind_nmol(q, k)
+      kind_woff_arr(k) = xcov_woff(q, k)
+      kind_cb_arr(k)   = xcov_cb(q, k)
+      kind_cl_arr(k)   = xcov_cl(q, k)
+      kind_nsym_arr(k) = kind_nsym(q, k)
+      if (k < nkind) kind_off_arr(k + 1) = kind_off_arr(k) + kind_nmol_arr(k)
+    end do
+    do k = 1, nkind
+      off_k  = kind_off_arr(k)
+      nmol_k = kind_nmol_arr(k)
+      do ia = 1, nmol_k
+        flat_kind_arr(off_k + ia)  = k
+        flat_local_arr(off_k + ia) = ia
+      end do
+    end do
+
+    ! Restore W/S base offsets
+    w_dfs = W_XCOV_BASE - 1_IK
+    do k = 1, nkind; w_dfs = w_dfs + xcov_kind_sz(q, k); end do
+    s_dfs   = ntot
+    w_qbest = w_dfs + so3_dfs_memsize_r()
+    s_niter = s_dfs + so3_dfs_memsize_i()
+    max_nmol_k = MAXVAL(kind_nmol_arr(1:nkind))
+
+    ! Restore stkp and q_best from W/S
+    stkp   = S(s_dfs + 1)
+    q_best = W(w_qbest + 1 : w_qbest + 4)
+
+    ! Run DFS loop from current state
+    n_nodes = 0_IK
+    do while (stkp > 0 .and. n_nodes < max_iter)
+
+      wr = w_dfs + (stkp - 1_IK) * SO3_DFS_RFRAME
+      si = s_dfs + 2_IK + (stkp - 1_IK) * SO3_DFS_IFRAME
+      fr_ncs  = S(si + SO3_DFS_IO_NCS)
+      fr_sd   = S(si + SO3_DFS_IO_SD)
+      fr_nr   = S(si + SO3_DFS_IO_NREM)
+      fr_slvl = S(si + SO3_DFS_IO_SLVL)
+      fr_faok = (S(si + SO3_DFS_IO_FAOK) /= 0_IK)
+      fr_norm(:, 1:fr_ncs) = RESHAPE(W(wr + 1 : wr + 4 * fr_ncs), [4, fr_ncs])
+      fr_Kp = RESHAPE(W(wr + SO3_DFS_RO_KPREF + 1 : wr + SO3_DFS_RO_KPREF + 16), [4, 4])
+      if (fr_nr > 0) then
+        fr_rm(1:fr_nr) = S(si + SO3_DFS_IO_REMM : si + SO3_DFS_IO_REMM + fr_nr - 1)
+        fr_rp(1:fr_nr) = S(si + SO3_DFS_IO_REMP : si + SO3_DFS_IO_REMP + fr_nr - 1)
+        if (fr_faok) fr_Fa(1:fr_nr, 1:fr_nr) = &
+            RESHAPE(W(wr + SO3_DFS_RO_FA + 1 : wr + SO3_DFS_RO_FA + fr_nr * fr_nr), [fr_nr, fr_nr])
+      end if
+      fr_pm(1:ntot) = S(si + SO3_DFS_IO_PERM : si + SO3_DFS_IO_PERM + ntot - 1)
+      stkp = stkp - 1_IK
+      S(s_dfs + 1) = stkp
+      n_nodes = n_nodes + 1_IK
+
+      if (.not. fr_faok .and. fr_nr > 0) then
+        call so3_cs_build_fa(fr_nr, MAX_NMOL, fr_rm(1:fr_nr), fr_rp(1:fr_nr), &
+                              fr_norm, fr_ncs, flat_kind_arr, flat_local_arr, nkind, &
+                              kind_woff_arr, kind_cb_arr, kind_cl_arr, kind_nsym_arr, &
+                              W, TOL, fr_Fa)
+      end if
+
+      if (fr_slvl > 0) then
+        call eigh4(fr_Kp, lam4, V4)
+        call constrained_upper_flat(fr_Kp, lam4, V4, fr_norm(1, 1), fr_ncs, TOL, cu_pref)
+      else
+        cu_pref = RZERO
+      end if
+
+      if (fr_nr > 0) then
+        Fa_neg(1:fr_nr, 1:fr_nr) = -fr_Fa(1:fr_nr, 1:fr_nr)
+        call xL_root(fr_nr, Fa_neg, xl_rem, prm_rem)
+        xl_rem = -xl_rem
+        ub = cu_pref + xl_rem
+      else
+        ub = cu_pref
+      end if
+
+      val_best = -W(W_UPPERBOUND)
+      if (ub <= val_best + TOL) cycle
+
+      if (fr_sd < D_INIT .and. fr_nr > 0) then
+        if (fr_sd < 3) then
+          f_ax = fr_sd + 2_IK
+          if (stkp <= SO3_DFS_MAX_STK - 2) then
+            call so3_cs_halfplane_nrm(f_ax, .false., nnrm)
+            call push_cs_child_r(nnrm, fr_nr, fr_rm, fr_rp)
+            call so3_cs_halfplane_nrm(f_ax, .true.,  nnrm)
+            call push_cs_child_r(nnrm, fr_nr, fr_rm, fr_rp)
+          end if
+        else
+          if (stkp <= SO3_DFS_MAX_STK - 2) then
+            call so3_cs_radial_nrm(q_best, .false., nnrm)
+            call push_cs_child_r(nnrm, fr_nr, fr_rm, fr_rp)
+            call so3_cs_radial_nrm(q_best, .true.,  nnrm)
+            call push_cs_child_r(nnrm, fr_nr, fr_rm, fr_rp)
+          end if
+        end if
+
+      else if (fr_nr > 0) then
+        call dfs_select_mol(fr_nr, MAX_NMOL, fr_Fa, mol_idx)
+        mol = fr_rm(mol_idx)
+        call dfs_delete_row(fr_nr, MAX_NMOL, fr_Fa, mol_idx, Fa_no_mol)
+        nr_next = fr_nr - 1_IK
+        ia_l = 0_IK
+        do ia = 1, fr_nr
+          if (ia == mol_idx) cycle
+          ia_l = ia_l + 1_IK; rm_nx(ia_l) = fr_rm(ia)
+        end do
+        ka     = flat_kind_arr(mol)
+        ia_loc = flat_local_arr(mol)
+        woff_k = kind_woff_arr(ka)
+        cb_k   = kind_cb_arr(ka)
+        cl_k   = kind_cl_arr(ka)
+        do ib = 1, fr_nr
+          pos = fr_rp(ib)
+          if (flat_kind_arr(pos) /= ka) cycle
+          ib_loc = flat_local_arr(pos)
+          addr = woff_k + cl_k * (ib_loc - 1) + cb_k * (ia_loc - 1) + 1
+          Cij = RESHAPE(W(addr:addr + 8), [3, 3])
+          call build_K(Cij, Kadd)
+          call dfs_delete_col(nr_next, fr_nr, MAX_NMOL, Fa_no_mol, ib, Fa_ch)
+          ib_l = 0_IK
+          do jj = 1, fr_nr
+            if (jj == ib) cycle
+            ib_l = ib_l + 1_IK; rp_nx(ib_l) = fr_rp(jj)
+          end do
+          pm_nx = fr_pm; pm_nx(mol) = ib_loc
+          if (stkp >= SO3_DFS_MAX_STK) exit
+          stkp = stkp + 1_IK
+          S(s_dfs + 1) = stkp
+          wr_c = w_dfs + (stkp - 1_IK) * SO3_DFS_RFRAME
+          si_c = s_dfs + 2_IK + (stkp - 1_IK) * SO3_DFS_IFRAME
+          W(wr_c + 1 : wr_c + 4 * fr_ncs) = RESHAPE(fr_norm(:, 1:fr_ncs), [4 * fr_ncs])
+          W(wr_c + SO3_DFS_RO_KPREF + 1 : wr_c + SO3_DFS_RO_KPREF + 16) = RESHAPE(fr_Kp + Kadd, [16])
+          if (nr_next > 0) then
+            W(wr_c + SO3_DFS_RO_FA + 1 : wr_c + SO3_DFS_RO_FA + nr_next * nr_next) = &
+                RESHAPE(Fa_ch(1:nr_next, 1:nr_next), [nr_next * nr_next])
+          end if
+          S(si_c + SO3_DFS_IO_NCS)  = fr_ncs
+          S(si_c + SO3_DFS_IO_SD)   = fr_sd
+          S(si_c + SO3_DFS_IO_NREM) = nr_next
+          S(si_c + SO3_DFS_IO_SLVL) = fr_slvl + 1_IK
+          S(si_c + SO3_DFS_IO_FAOK) = 1_IK
+          if (nr_next > 0) then
+            S(si_c + SO3_DFS_IO_REMM : si_c + SO3_DFS_IO_REMM + nr_next - 1) = rm_nx(1:nr_next)
+            S(si_c + SO3_DFS_IO_REMP : si_c + SO3_DFS_IO_REMP + nr_next - 1) = rp_nx(1:nr_next)
+          end if
+          S(si_c + SO3_DFS_IO_PERM : si_c + SO3_DFS_IO_PERM + ntot - 1) = pm_nx(1:ntot)
+        end do
+
+      else
+        val_leaf = lam4(4)
+        val_best = -W(W_UPPERBOUND)
+        if (val_leaf > val_best) then
+          W(W_UPPERBOUND) = -val_leaf
+          S(1:ntot) = fr_pm(1:ntot)
+          call iso_quat_rot(V4(:, 4), iso_best_rot)
+          q_best = V4(:, 4); if (q_best(1) < RZERO) q_best = -q_best
+          W(w_qbest + 1 : w_qbest + 4) = q_best   ! update persisted q_best
+        end if
+
+        call constrained_upper_flat(fr_Kp, lam4, V4, fr_norm(1, 1), fr_ncs, TOL, cu_leaf)
+
+        if (fr_sd >= D_CONV) cycle
+        if (ABS(cu_leaf - val_leaf) < TCONV) cycle
+        val_best = -W(W_UPPERBOUND)
+        if (cu_leaf <= val_best + TOL) cycle
+
+        if (stkp <= SO3_DFS_MAX_STK - 2) then
+          call so3_cs_radial_nrm(V4(:, 4), .false., nnrm)
+          call push_cs_child_r(nnrm, 0_IK, fr_rm, fr_rp)
+          call so3_cs_radial_nrm(V4(:, 4), .true.,  nnrm)
+          call push_cs_child_r(nnrm, 0_IK, fr_rm, fr_rp)
+        end if
+      end if
+    end do
+
+    iso_debug_last_nodes = n_nodes
+    S(s_niter + 1) = S(s_niter + 1) + n_nodes
+
+  contains
+
+    subroutine push_cs_child_r(new_norm, n_rem_in, rm_in, rp_in)
+      real(RK),    intent(in) :: new_norm(4)
+      integer(IK), intent(in) :: n_rem_in
+      integer(IK), intent(in) :: rm_in(*), rp_in(*)
+      integer(IK) :: wr_p, si_p
+      stkp = stkp + 1_IK
+      S(s_dfs + 1) = stkp
+      wr_p = w_dfs + (stkp - 1_IK) * SO3_DFS_RFRAME
+      si_p = s_dfs + 2_IK + (stkp - 1_IK) * SO3_DFS_IFRAME
+      W(wr_p + 1 : wr_p + 4 * fr_ncs)        = RESHAPE(fr_norm(:, 1:fr_ncs), [4 * fr_ncs])
+      W(wr_p + 4 * fr_ncs + 1 : wr_p + 4 * (fr_ncs + 1)) = new_norm
+      W(wr_p + SO3_DFS_RO_KPREF + 1 : wr_p + SO3_DFS_RO_KPREF + 16) = RESHAPE(fr_Kp, [16])
+      S(si_p + SO3_DFS_IO_NCS)  = fr_ncs + 1_IK
+      S(si_p + SO3_DFS_IO_SD)   = fr_sd + 1_IK
+      S(si_p + SO3_DFS_IO_NREM) = n_rem_in
+      S(si_p + SO3_DFS_IO_SLVL) = fr_slvl
+      S(si_p + SO3_DFS_IO_FAOK) = 0_IK
+      if (n_rem_in > 0) then
+        S(si_p + SO3_DFS_IO_REMM : si_p + SO3_DFS_IO_REMM + n_rem_in - 1) = rm_in(1:n_rem_in)
+        S(si_p + SO3_DFS_IO_REMP : si_p + SO3_DFS_IO_REMP + n_rem_in - 1) = rp_in(1:n_rem_in)
+      end if
+      S(si_p + SO3_DFS_IO_PERM : si_p + SO3_DFS_IO_PERM + ntot - 1) = fr_pm(1:ntot)
+    end subroutine push_cs_child_r
+
+  end subroutine dfs_so3_resume
 
 !--- Private Hungarian LAP helpers -------------------------------------------
 !  Embedded copies of get_piv / Hungarian_perm from mod_Hungarian.
@@ -1726,4 +2029,4 @@ contains
     end do j_loop
   end subroutine bb_get_piv
 
-end module mod_bb_list_so3
+end module mod_so3_bb

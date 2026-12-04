@@ -1,7 +1,7 @@
-program test_bb_list_so3
+﻿program test_so3_bb
   use mod_params, only: IK, RK, RZERO, RHUGE
   use mod_dimspec_functions, only: D
-  use mod_bb_list_so3
+  use mod_so3_bb
   use mod_bb_list, only: bb_list, bb_list_init, bb_list_memsize, bb_list_setup, bb_list_run, &
                          bb_list_destroy, bb_list_INDEX_TO_AUTOCORR, bb_list_INDEX_TO_UPPERBOUND
   use mod_bb_block, only: bb_block, bb_block_init, bb_block_destroy
@@ -15,37 +15,37 @@ program test_bb_list_so3
 #endif
 
   ! single kind, no symmetry
-  call u%init('bb_list_so3: single kind nsym=1, nmol=4, napm=3')
+  call u%init('so3_bb: single kind nsym=1, nmol=4, napm=3')
   call test_single(4_IK, 3_IK, 1_IK)
 
   ! single kind, with symmetry
-  call u%init('bb_list_so3: single kind nsym=2, nmol=3, napm=4')
+  call u%init('so3_bb: single kind nsym=2, nmol=3, napm=4')
   call test_single_sym(3_IK, 4_IK)
 
   ! two kinds
-  call u%init('bb_list_so3: two kinds {(5,3,1),(4,2,1)}')
+  call u%init('so3_bb: two kinds {(5,3,1),(4,2,1)}')
   call test_two_kinds(5_IK, 3_IK, 1_IK, 4_IK, 2_IK, 1_IK)
 
   ! three kinds with symmetry in one
-  call u%init('bb_list_so3: three kinds {(2,3,1),(3,4,2),(1,2,1)}')
+  call u%init('so3_bb: three kinds {(2,3,1),(3,4,2),(1,2,1)}')
   call test_three_kinds()
 
   ! memsize >= 1 and worksize >= 0 for all configs
-  call u%init('bb_list_so3: memsize/worksize/statsize contract')
+  call u%init('so3_bb: memsize/worksize/statsize contract')
   call test_workspace_contract()
 
   ! setup zeros W; run is no-op; upperbound == 0
-  call u%init('bb_list_so3: setup/run/upperbound dummy contract')
+  call u%init('so3_bb: setup/run/upperbound dummy contract')
   call test_setup_run_upperbound()
 
 #ifdef USE_DIM3
-  call u%init('bb_list_so3_run_iso: correctness vs brute-force (nmol=3,4,5, napm=1)')
+  call u%init('so3_bb_run_iso: correctness vs brute-force (nmol=3,4,5, napm=1)')
   call test_correctness_vs_brute_force()
 
-  call u%init('bb_list_so3_run_iso: 2-kind napm=1 (nm1=3,nm2=2) vs brute-force')
+  call u%init('so3_bb_run_iso: 2-kind napm=1 (nm1=3,nm2=2) vs brute-force')
   call test_correctness_two_kinds()
 
-  call u%init('bb_list_so3_run_iso: 1-kind napm=2 nmol=3 vs brute-force')
+  call u%init('so3_bb_run_iso: 1-kind napm=2 nmol=3 vs brute-force')
   call test_correctness_napm2()
 
   call u%init('iso_bb vs sigma_bb: H2O-like 1-kind nmol=3 napm=3')
@@ -59,40 +59,40 @@ program test_bb_list_so3
 
 contains
 
-  ! ── helpers ─────────────────────────────────────────────────────────────
+  ! 笏笏 helpers 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
 
   subroutine make_spec_nosym(nmol, napm, nsym, s)
     integer(IK), intent(in)             :: nmol, napm, nsym
-    type(bb_list_so3_mol_spec), intent(out) :: s
+    type(so3_bb_mol_spec), intent(out) :: s
     s%nmol = nmol; s%napm = napm; s%nsym = nsym
   end subroutine make_spec_nosym
 
-  ! ── test cases ──────────────────────────────────────────────────────────
+  ! 笏笏 test cases 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
 
   subroutine test_single(nmol, napm, nsym)
     integer(IK), intent(in) :: nmol, napm, nsym
-    type(bb_list_so3) :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb) :: b
+    type(so3_bb_mol_spec) :: spec(1)
 
     call make_spec_nosym(nmol, napm, nsym, spec(1))
-    call bb_list_so3_init(b, 1_IK, spec)
+    call so3_bb_init(b, 1_IK, spec)
 
     call u%assert_true(allocated(b%q), 'q allocated after init')
-    call u%assert_true(bb_list_so3_blocksize(b) > 0_IK, 'blocksize > 0')
-    call u%assert_true(bb_list_so3_statsize(b%q) >= 0_IK, 'statsize >= 0')
-    call u%assert_true(bb_list_so3_statsize(b%q) >= nmol, 'statsize >= nmol')
-    call u%assert_equal(1_IK, bb_list_so3_n_kinds(b%q), 'n_kinds = 1')
-    call u%assert_equal(nmol, bb_list_so3_total_nmol(b%q), 'total_nmol')
-    call u%assert_equal(nmol * napm, bb_list_so3_total_natm(b%q), 'total_natm')
+    call u%assert_true(so3_bb_blocksize(b) > 0_IK, 'blocksize > 0')
+    call u%assert_true(so3_bb_statsize(b%q) >= 0_IK, 'statsize >= 0')
+    call u%assert_true(so3_bb_statsize(b%q) >= nmol, 'statsize >= nmol')
+    call u%assert_equal(1_IK, so3_bb_n_kinds(b%q), 'n_kinds = 1')
+    call u%assert_equal(nmol, so3_bb_total_nmol(b%q), 'total_nmol')
+    call u%assert_equal(nmol * napm, so3_bb_total_natm(b%q), 'total_natm')
 
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
     call u%assert_false(allocated(b%q), 'q freed after destroy')
   end subroutine test_single
 
   subroutine test_single_sym(nmol, napm)
     integer(IK), intent(in) :: nmol, napm
-    type(bb_list_so3) :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb) :: b
+    type(so3_bb_mol_spec) :: spec(1)
 
     spec(1)%nmol = nmol; spec(1)%napm = napm; spec(1)%nsym = 2
     allocate (spec(1)%sym(napm, 1))
@@ -103,37 +103,37 @@ contains
       end do
     end block
 
-    call bb_list_so3_init(b, 1_IK, spec)
+    call so3_bb_init(b, 1_IK, spec)
     call u%assert_true(allocated(b%q), 'q allocated (sym)')
-    call u%assert_true(bb_list_so3_statsize(b%q) >= nmol, 'statsize >= nmol (sym)')
-    call u%assert_equal(1_IK, bb_list_so3_n_kinds(b%q), 'n_kinds = 1 (sym)')
-    call u%assert_equal(nmol, bb_list_so3_total_nmol(b%q), 'total_nmol (sym)')
+    call u%assert_true(so3_bb_statsize(b%q) >= nmol, 'statsize >= nmol (sym)')
+    call u%assert_equal(1_IK, so3_bb_n_kinds(b%q), 'n_kinds = 1 (sym)')
+    call u%assert_equal(nmol, so3_bb_total_nmol(b%q), 'total_nmol (sym)')
 
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
     deallocate (spec(1)%sym)
   end subroutine test_single_sym
 
   subroutine test_two_kinds(nm1, na1, ns1, nm2, na2, ns2)
     integer(IK), intent(in) :: nm1, na1, ns1, nm2, na2, ns2
-    type(bb_list_so3) :: b
-    type(bb_list_so3_mol_spec) :: spec(2)
+    type(so3_bb) :: b
+    type(so3_bb_mol_spec) :: spec(2)
 
     call make_spec_nosym(nm1, na1, ns1, spec(1))
     call make_spec_nosym(nm2, na2, ns2, spec(2))
-    call bb_list_so3_init(b, 2_IK, spec)
+    call so3_bb_init(b, 2_IK, spec)
 
     call u%assert_true(allocated(b%q), 'q allocated (2 kinds)')
-    call u%assert_equal(2_IK, bb_list_so3_n_kinds(b%q), 'n_kinds = 2')
-    call u%assert_equal(nm1 + nm2, bb_list_so3_total_nmol(b%q), 'total_nmol (2 kinds)')
-    call u%assert_equal(nm1*na1 + nm2*na2, bb_list_so3_total_natm(b%q), 'total_natm (2 kinds)')
-    call u%assert_true(bb_list_so3_statsize(b%q) >= nm1 + nm2, 'statsize >= total_nmol (2 kinds)')
+    call u%assert_equal(2_IK, so3_bb_n_kinds(b%q), 'n_kinds = 2')
+    call u%assert_equal(nm1 + nm2, so3_bb_total_nmol(b%q), 'total_nmol (2 kinds)')
+    call u%assert_equal(nm1*na1 + nm2*na2, so3_bb_total_natm(b%q), 'total_natm (2 kinds)')
+    call u%assert_true(so3_bb_statsize(b%q) >= nm1 + nm2, 'statsize >= total_nmol (2 kinds)')
 
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine test_two_kinds
 
   subroutine test_three_kinds()
-    type(bb_list_so3) :: b
-    type(bb_list_so3_mol_spec) :: spec(3)
+    type(so3_bb) :: b
+    type(so3_bb_mol_spec) :: spec(3)
     ! kind 1: nmol=2, napm=3, nsym=1
     call make_spec_nosym(2_IK, 3_IK, 1_IK, spec(1))
     ! kind 2: nmol=3, napm=4, nsym=2 (with sym)
@@ -143,66 +143,66 @@ contains
     ! kind 3: nmol=1, napm=2, nsym=1
     call make_spec_nosym(1_IK, 2_IK, 1_IK, spec(3))
 
-    call bb_list_so3_init(b, 3_IK, spec)
+    call so3_bb_init(b, 3_IK, spec)
     call u%assert_true(allocated(b%q), 'q allocated (3 kinds)')
-    call u%assert_equal(3_IK, bb_list_so3_n_kinds(b%q), 'n_kinds = 3')
-    call u%assert_equal(6_IK, bb_list_so3_total_nmol(b%q), 'total_nmol (3 kinds)')  ! 2+3+1
-    call u%assert_equal(20_IK, bb_list_so3_total_natm(b%q), 'total_natm (3 kinds)') ! 2*3+3*4+1*2=20
-    call u%assert_true(bb_list_so3_statsize(b%q) >= 6_IK, 'statsize >= 6 (3 kinds)')
+    call u%assert_equal(3_IK, so3_bb_n_kinds(b%q), 'n_kinds = 3')
+    call u%assert_equal(6_IK, so3_bb_total_nmol(b%q), 'total_nmol (3 kinds)')  ! 2+3+1
+    call u%assert_equal(20_IK, so3_bb_total_natm(b%q), 'total_natm (3 kinds)') ! 2*3+3*4+1*2=20
+    call u%assert_true(so3_bb_statsize(b%q) >= 6_IK, 'statsize >= 6 (3 kinds)')
 
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
     deallocate (spec(2)%sym)
   end subroutine test_three_kinds
 
   subroutine test_workspace_contract()
-    type(bb_list_so3) :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb) :: b
+    type(so3_bb_mol_spec) :: spec(1)
     integer(IK) :: ms, ws, ss
 
     call make_spec_nosym(5_IK, 3_IK, 1_IK, spec(1))
-    call bb_list_so3_init(b, 1_IK, spec)
-    ms = bb_list_so3_memsize(b%q)
-    ws = bb_list_so3_worksize(b%q)
-    ss = bb_list_so3_statsize(b%q)
+    call so3_bb_init(b, 1_IK, spec)
+    ms = so3_bb_memsize(b%q)
+    ws = so3_bb_worksize(b%q)
+    ss = so3_bb_statsize(b%q)
     call u%assert_true(ms >= 1_IK, 'memsize >= 1')
     call u%assert_true(ws >= 0_IK, 'worksize >= 0')
     call u%assert_true(ss >= 0_IK, 'statsize >= 0')
     call u%assert_true(ss >= 5_IK, 'statsize >= nmol')
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine test_workspace_contract
 
   subroutine test_setup_run_upperbound()
-    type(bb_list_so3) :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb) :: b
+    type(so3_bb_mol_spec) :: spec(1)
     real(RK), allocatable :: W(:), X_dummy(:), Y_dummy(:)
     integer(IK), allocatable :: S(:)
     integer(IK) :: natm_total
 
     call make_spec_nosym(3_IK, 2_IK, 1_IK, spec(1))
-    call bb_list_so3_init(b, 1_IK, spec)
+    call so3_bb_init(b, 1_IK, spec)
 
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate (W(bb_list_so3_memsize(b%q)))
-    allocate (S(bb_list_so3_statsize(b%q)))
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate (W(so3_bb_memsize(b%q)))
+    allocate (S(so3_bb_statsize(b%q)))
     allocate (X_dummy(natm_total), Y_dummy(natm_total))
     W = -1.0_RK
     S = -1_IK
     X_dummy = RZERO; Y_dummy = RZERO
 
-    call bb_list_so3_setup(b%q, W, S, X_dummy, Y_dummy)
-    call u%assert_almost_equal(RZERO, W(bb_list_so3_INDEX_UPPERBOUND), &
+    call so3_bb_setup(b%q, W, S, X_dummy, Y_dummy)
+    call u%assert_almost_equal(RZERO, W(so3_bb_INDEX_UPPERBOUND), &
       &                        'W(UB) = 0 after setup', place=place)
 
-    call bb_list_so3_run_iso(b%q, W, S, X_dummy, Y_dummy)
-    call u%assert_almost_equal(RZERO, bb_list_so3_upperbound(b%q, W), &
+    call so3_bb_run_iso(b%q, W, S, X_dummy, Y_dummy)
+    call u%assert_almost_equal(RZERO, so3_bb_upperbound(b%q, W), &
       &                        'upperbound = 0 after run (dummy)', place=place)
 
     deallocate (W, S, X_dummy, Y_dummy)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine test_setup_run_upperbound
 
 #ifdef USE_DIM3
-  ! ── correctness test: compare B&B result to brute-force over all n! perms (3D only) ──
+  ! 笏笏 correctness test: compare B&B result to brute-force over all n! perms (3D only) 笏笏
 
   subroutine test_correctness_vs_brute_force()
     integer(IK) :: nmol
@@ -213,8 +213,8 @@ contains
 
   subroutine test_one_size(nmol)
     integer(IK), intent(in) :: nmol
-    type(bb_list_so3)        :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb)        :: b
+    type(so3_bb_mol_spec) :: spec(1)
     real(RK), allocatable    :: W(:), X(:), Y(:)
     integer(IK), allocatable :: S(:)
     integer(IK) :: natm_total, i_trial, n_trials
@@ -222,19 +222,19 @@ contains
     character(len=64) :: msg
 
     spec(1)%nmol = nmol; spec(1)%napm = 1_IK; spec(1)%nsym = 1_IK
-    call bb_list_so3_init(b, 1_IK, spec)
+    call so3_bb_init(b, 1_IK, spec)
 
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate(W(bb_list_so3_memsize(b%q)))
-    allocate(S(bb_list_so3_statsize(b%q)))
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate(W(so3_bb_memsize(b%q)))
+    allocate(S(so3_bb_statsize(b%q)))
     allocate(X(natm_total), Y(natm_total))
 
     n_trials = 5
     do i_trial = 1, n_trials
       call random_coords(nmol, X, Y)
-      call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run_iso(b%q, W, S, X, Y)
-      bb_ub = -W(bb_list_so3_INDEX_UPPERBOUND)   ! = max_sigma lambda_max(K_sigma) per B&B
+      call so3_bb_setup(b%q, W, S, X, Y)
+      call so3_bb_run_iso(b%q, W, S, X, Y)
+      bb_ub = -W(so3_bb_INDEX_UPPERBOUND)   ! = max_sigma lambda_max(K_sigma) per B&B
       call brute_force_max(nmol, X, Y, bf_ub)
       if (ABS(bf_ub - bb_ub) > 1.0E-4_RK) then
         call debug_failure(nmol, X, Y, S, bb_ub, bf_ub)
@@ -244,7 +244,7 @@ contains
     end do
 
     deallocate(W, S, X, Y)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine test_one_size
 
   subroutine debug_failure(nmol, X, Y, S, bb_ub, bf_ub)
@@ -447,12 +447,12 @@ contains
     if (lam(4) > best_lam) best_lam = lam(4)
   end subroutine eval_perm
 
-  ! ── 2-kind napm=1 correctness test ──────────────────────────────────────
+  ! 笏笏 2-kind napm=1 correctness test 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
 
   subroutine test_correctness_two_kinds()
     integer(IK), parameter :: nm1 = 3_IK, nm2 = 2_IK
-    type(bb_list_so3)        :: b
-    type(bb_list_so3_mol_spec) :: spec(2)
+    type(so3_bb)        :: b
+    type(so3_bb_mol_spec) :: spec(2)
     real(RK), allocatable    :: W(:), X(:), Y(:)
     integer(IK), allocatable :: S(:)
     integer(IK) :: i_trial, natm_total
@@ -461,25 +461,25 @@ contains
 
     call make_spec_nosym(nm1, 1_IK, 1_IK, spec(1))
     call make_spec_nosym(nm2, 1_IK, 1_IK, spec(2))
-    call bb_list_so3_init(b, 2_IK, spec)
+    call so3_bb_init(b, 2_IK, spec)
 
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate(W(bb_list_so3_memsize(b%q)))
-    allocate(S(bb_list_so3_statsize(b%q)))
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate(W(so3_bb_memsize(b%q)))
+    allocate(S(so3_bb_statsize(b%q)))
     allocate(X(natm_total), Y(natm_total))
 
     do i_trial = 1, 5
       call random_coords(nm1 + nm2, X, Y)
-      call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run_iso(b%q, W, S, X, Y)
-      bb_ub = -W(bb_list_so3_INDEX_UPPERBOUND)
+      call so3_bb_setup(b%q, W, S, X, Y)
+      call so3_bb_run_iso(b%q, W, S, X, Y)
+      bb_ub = -W(so3_bb_INDEX_UPPERBOUND)
       call brute_force_two_kinds(nm1, nm2, X, Y, bf_ub)
       write(msg, '(a,i0)') '2-kind BB=BF trial=', i_trial
       call u%assert_almost_equal(bf_ub, bb_ub, trim(msg), place=place)
     end do
 
     deallocate(W, S, X, Y)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine test_correctness_two_kinds
 
   subroutine brute_force_two_kinds(nm1, nm2, X, Y, best_lam)
@@ -546,12 +546,12 @@ contains
     end do
   end subroutine brute_force_two_kinds
 
-  ! ── 1-kind napm=2 correctness test ──────────────────────────────────────
+  ! 笏笏 1-kind napm=2 correctness test 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
 
   subroutine test_correctness_napm2()
     integer(IK), parameter :: nmol = 3_IK, napm = 2_IK
-    type(bb_list_so3)        :: b
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb)        :: b
+    type(so3_bb_mol_spec) :: spec(1)
     real(RK), allocatable    :: W(:), X(:), Y(:)
     integer(IK), allocatable :: S(:)
     integer(IK) :: i_trial, natm_total
@@ -559,25 +559,25 @@ contains
     character(len=80) :: msg
 
     spec(1)%nmol = nmol; spec(1)%napm = napm; spec(1)%nsym = 1_IK
-    call bb_list_so3_init(b, 1_IK, spec)
+    call so3_bb_init(b, 1_IK, spec)
 
-    natm_total = D * bb_list_so3_total_natm(b%q)
-    allocate(W(bb_list_so3_memsize(b%q)))
-    allocate(S(bb_list_so3_statsize(b%q)))
+    natm_total = D * so3_bb_total_natm(b%q)
+    allocate(W(so3_bb_memsize(b%q)))
+    allocate(S(so3_bb_statsize(b%q)))
     allocate(X(natm_total), Y(natm_total))
 
     do i_trial = 1, 5
       call random_coords(nmol * napm, X, Y)
-      call bb_list_so3_setup(b%q, W, S, X, Y)
-      call bb_list_so3_run_iso(b%q, W, S, X, Y)
-      bb_ub = -W(bb_list_so3_INDEX_UPPERBOUND)
+      call so3_bb_setup(b%q, W, S, X, Y)
+      call so3_bb_run_iso(b%q, W, S, X, Y)
+      bb_ub = -W(so3_bb_INDEX_UPPERBOUND)
       call brute_force_max_napm(nmol, napm, X, Y, bf_ub)
       write(msg, '(a,i0)') 'napm=2 BB=BF trial=', i_trial
       call u%assert_almost_equal(bf_ub, bb_ub, trim(msg), place=place)
     end do
 
     deallocate(W, S, X, Y)
-    call bb_list_so3_destroy(b)
+    call so3_bb_destroy(b)
   end subroutine test_correctness_napm2
 
   subroutine brute_force_max_napm(nmol, napm, X, Y, best_lam)
@@ -627,12 +627,12 @@ contains
     end do
   end subroutine brute_force_max_napm
 
-  ! ── iso_bb vs sigma_bb: single-kind napm=3 (H2O-like) ───────────────────
+  ! 笏笏 iso_bb vs sigma_bb: single-kind napm=3 (H2O-like) 笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏笏
 
   subroutine test_iso_vs_sigma_water()
     integer(IK), parameter :: nmol = 3_IK, napm = 3_IK
-    type(bb_list_so3)        :: b_iso
-    type(bb_list_so3_mol_spec) :: spec(1)
+    type(so3_bb)        :: b_iso
+    type(so3_bb_mol_spec) :: spec(1)
     type(bb_list)            :: b_sig
     type(bb_block)           :: blk
     real(RK), allocatable    :: W_iso(:), W_sig(:), X(:), Y(:)
@@ -642,21 +642,21 @@ contains
     character(len=80) :: msg
 
     spec(1)%nmol = nmol; spec(1)%napm = napm; spec(1)%nsym = 1_IK
-    call bb_list_so3_init(b_iso, 1_IK, spec)
+    call so3_bb_init(b_iso, 1_IK, spec)
     call bb_block_init(blk, napm, nmol)
     call bb_list_init(b_sig, 1, [blk])
 
-    natm_total = D * bb_list_so3_total_natm(b_iso%q)
-    allocate(W_iso(bb_list_so3_memsize(b_iso%q)))
+    natm_total = D * so3_bb_total_natm(b_iso%q)
+    allocate(W_iso(so3_bb_memsize(b_iso%q)))
     allocate(W_sig(bb_list_memsize(b_sig%q)))
-    allocate(S(bb_list_so3_statsize(b_iso%q)))
+    allocate(S(so3_bb_statsize(b_iso%q)))
     allocate(X(natm_total), Y(natm_total))
 
     do i_trial = 1, 5
       call random_coords(nmol * napm, X, Y)
-      call bb_list_so3_setup(b_iso%q, W_iso, S, X, Y)
-      call bb_list_so3_run_iso(b_iso%q, W_iso, S, X, Y)
-      lam_iso = -W_iso(bb_list_so3_INDEX_UPPERBOUND)
+      call so3_bb_setup(b_iso%q, W_iso, S, X, Y)
+      call so3_bb_run_iso(b_iso%q, W_iso, S, X, Y)
+      lam_iso = -W_iso(so3_bb_INDEX_UPPERBOUND)
       call bb_list_setup(b_sig%q, b_sig%s, X, Y, W_sig)
       call bb_list_run(b_sig%q, b_sig%s, W_sig)
       lam_sig = -W_sig(bb_list_INDEX_TO_UPPERBOUND)
@@ -668,18 +668,18 @@ contains
     end do
 
     deallocate(W_iso, W_sig, S, X, Y)
-    call bb_list_so3_destroy(b_iso)
+    call so3_bb_destroy(b_iso)
     call bb_list_destroy(b_sig)
     call bb_block_destroy(blk)
   end subroutine test_iso_vs_sigma_water
 
-  ! ── iso_bb vs sigma_bb: HF(nm=2,na=2)+H2O(nm=3,na=3) 2-kind ────────────
+  ! 笏笏 iso_bb vs sigma_bb: HF(nm=2,na=2)+H2O(nm=3,na=3) 2-kind 笏笏笏笏笏笏笏笏笏笏笏笏
 
   subroutine test_iso_vs_sigma_hf_water()
     integer(IK), parameter :: nm1 = 2_IK, na1 = 2_IK  ! HF: 2 mol, 2 atoms/mol
     integer(IK), parameter :: nm2 = 3_IK, na2 = 3_IK  ! H2O: 3 mol, 3 atoms/mol
-    type(bb_list_so3)        :: b_iso
-    type(bb_list_so3_mol_spec) :: spec(2)
+    type(so3_bb)        :: b_iso
+    type(so3_bb_mol_spec) :: spec(2)
     type(bb_list)            :: b_sig
     type(bb_block)           :: blk1, blk2
     real(RK), allocatable    :: W_iso(:), W_sig(:), X(:), Y(:)
@@ -690,22 +690,22 @@ contains
 
     call make_spec_nosym(nm1, na1, 1_IK, spec(1))
     call make_spec_nosym(nm2, na2, 1_IK, spec(2))
-    call bb_list_so3_init(b_iso, 2_IK, spec)
+    call so3_bb_init(b_iso, 2_IK, spec)
     call bb_block_init(blk1, na1, nm1)
     call bb_block_init(blk2, na2, nm2)
     call bb_list_init(b_sig, 2, [blk1, blk2])
 
-    natm_total = D * bb_list_so3_total_natm(b_iso%q)
-    allocate(W_iso(bb_list_so3_memsize(b_iso%q)))
+    natm_total = D * so3_bb_total_natm(b_iso%q)
+    allocate(W_iso(so3_bb_memsize(b_iso%q)))
     allocate(W_sig(bb_list_memsize(b_sig%q)))
-    allocate(S(bb_list_so3_statsize(b_iso%q)))
+    allocate(S(so3_bb_statsize(b_iso%q)))
     allocate(X(natm_total), Y(natm_total))
 
     do i_trial = 1, 5
       call random_coords(nm1*na1 + nm2*na2, X, Y)
-      call bb_list_so3_setup(b_iso%q, W_iso, S, X, Y)
-      call bb_list_so3_run_iso(b_iso%q, W_iso, S, X, Y)
-      lam_iso = -W_iso(bb_list_so3_INDEX_UPPERBOUND)
+      call so3_bb_setup(b_iso%q, W_iso, S, X, Y)
+      call so3_bb_run_iso(b_iso%q, W_iso, S, X, Y)
+      lam_iso = -W_iso(so3_bb_INDEX_UPPERBOUND)
       call bb_list_setup(b_sig%q, b_sig%s, X, Y, W_sig)
       call bb_list_run(b_sig%q, b_sig%s, W_sig)
       lam_sig = -W_sig(bb_list_INDEX_TO_UPPERBOUND)
@@ -714,7 +714,7 @@ contains
     end do
 
     deallocate(W_iso, W_sig, S, X, Y)
-    call bb_list_so3_destroy(b_iso)
+    call so3_bb_destroy(b_iso)
     call bb_list_destroy(b_sig)
     call bb_block_destroy(blk1)
     call bb_block_destroy(blk2)
@@ -722,4 +722,4 @@ contains
 
 #endif /* USE_DIM3 */
 
-end program test_bb_list_so3
+end program test_so3_bb
