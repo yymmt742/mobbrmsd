@@ -5,7 +5,7 @@ module driver_so3
   use mod_mobbrmsd_state
   use mod_mobbrmsd_batch_run
   use mod_mobbrmsd_mst
-  use mod_bb_list_so3
+  use mod_so3_bb
 
   implicit none
   private
@@ -434,8 +434,8 @@ contains
     logical,     intent(in)  :: greedy
     real(RK), intent(out)    :: rmsd
 
-    type(bb_list_so3) :: solver
-    type(bb_list_so3_mol_spec), allocatable :: spec(:)
+    type(so3_bb) :: solver
+    type(so3_bb_mol_spec), allocatable :: spec(:)
     real(RK), allocatable    :: W(:)
     integer(IK), allocatable :: S(:)
     real(RK)    :: g_total
@@ -470,27 +470,27 @@ contains
       i = i + 3_IK + ns
     end do
 
-    call bb_list_so3_init(solver, n_kinds, spec)
+    call so3_bb_init(solver, n_kinds, spec)
     deallocate(spec)
 
-    allocate(W(bb_list_so3_memsize(solver%q)))
-    allocate(S(bb_list_so3_statsize(solver%q)))
+    allocate(W(so3_bb_memsize(solver%q)))
+    allocate(S(so3_bb_statsize(solver%q)))
 
-    call bb_list_so3_setup(solver%q, W, S, X, Y)
-    g_total       = bb_list_so3_gtotal(solver%q, W)
-    n_total_atoms = bb_list_so3_total_natm(solver%q)
+    call so3_bb_setup(solver%q, W, S, X, Y)
+    g_total       = so3_bb_gtotal(solver%q, W)
+    n_total_atoms = so3_bb_total_natm(solver%q)
 
-    call bb_list_so3_run_iso(solver%q, W, S, X, Y, greedy=greedy)
+    call so3_bb_run_iso(solver%q, W, S, X, Y, greedy=greedy)
 
     if (n_total_atoms > 0_IK) then
-      rmsd = sqrt(max(ZERO, (g_total + 2.0_RK * bb_list_so3_upperbound(solver%q, W)) &
+      rmsd = sqrt(max(ZERO, (g_total + 2.0_RK * so3_bb_upperbound(solver%q, W)) &
                            & / real(n_total_atoms, RK)))
     else
       rmsd = ZERO
     end if
 
     deallocate(W, S)
-    call bb_list_so3_destroy(solver)
+    call so3_bb_destroy(solver)
 
   end subroutine so3_run_rmsd
 
@@ -511,8 +511,8 @@ contains
     real(RK),    intent(out) :: rstate(n_float)
     real(RK),    intent(out) :: rotation(n_rot)
 
-    type(bb_list_so3)                       :: solver
-    type(bb_list_so3_mol_spec), allocatable :: spec(:)
+    type(so3_bb)                       :: solver
+    type(so3_bb_mol_spec), allocatable :: spec(:)
     real(RK),    allocatable                :: W(:)
     integer(IK), allocatable                :: S(:)
     real(RK)    :: g_total, ub
@@ -543,16 +543,16 @@ contains
       i = i + 3_IK + ns
     end do
 
-    call bb_list_so3_init(solver, n_kinds, spec)
+    call so3_bb_init(solver, n_kinds, spec)
     deallocate(spec)
-    allocate(W(bb_list_so3_memsize(solver%q)))
-    allocate(S(bb_list_so3_statsize(solver%q)))
+    allocate(W(so3_bb_memsize(solver%q)))
+    allocate(S(so3_bb_statsize(solver%q)))
 
-    call bb_list_so3_setup(solver%q, W, S, X, Y)
-    g_total       = bb_list_so3_gtotal(solver%q, W)
-    n_total_atoms = bb_list_so3_total_natm(solver%q)
-    call bb_list_so3_run_iso(solver%q, W, S, X, Y, greedy=greedy)
-    ub = bb_list_so3_upperbound(solver%q, W)
+    call so3_bb_setup(solver%q, W, S, X, Y)
+    g_total       = so3_bb_gtotal(solver%q, W)
+    n_total_atoms = so3_bb_total_natm(solver%q)
+    call so3_bb_run_iso(solver%q, W, S, X, Y, greedy=greedy)
+    ub = so3_bb_upperbound(solver%q, W)
 
     !-- Pack state arrays (mobbrmsd_state layout, 1-indexed)
     istate = 0_IK   ! last element = IS_FINISHED_FLAG = 0
@@ -573,7 +573,7 @@ contains
     end if
 
     deallocate(W, S)
-    call bb_list_so3_destroy(solver)
+    call so3_bb_destroy(solver)
 
   end subroutine so3_run
 
