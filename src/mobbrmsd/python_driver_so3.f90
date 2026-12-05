@@ -637,14 +637,14 @@ contains
     do k = 1, n_chunk
       rmsd(k) = mobbrmsd_state_rmsd(state(k))
     end do
-    log_n_eval = LOG(real(n_chunk, RK))
+    log_n_eval = mobbrmsd_state_log_sum_n_eval(n_chunk, state)
 
     deallocate (state, W)
     call so3_bb_destroy(solver)
   end subroutine so3_batch_run
 
 !| Triangular batch SO3 B&B run over all pairs of n_target structures.
-!  Returns rmsd(n_chunk) and log_n_eval (= log(n_chunk)).
+!  Returns rmsd(n_chunk) and log_n_eval (= log of total B&B node evaluations).
   subroutine so3_batch_run_tri(l, seq, n_target, n_chunk, n_lower, X, greedy, rmsd, log_n_eval)
     integer(IK), intent(in)  :: l
     integer(IK), intent(in)  :: seq(l)
@@ -695,7 +695,7 @@ contains
     do k = 1, n_chunk
       rmsd(k) = mobbrmsd_state_rmsd(state(k))
     end do
-    log_n_eval = LOG(real(n_chunk, RK))
+    log_n_eval = mobbrmsd_state_log_sum_n_eval(n_chunk, state)
 
     deallocate (state, W)
     call so3_bb_destroy(solver)
