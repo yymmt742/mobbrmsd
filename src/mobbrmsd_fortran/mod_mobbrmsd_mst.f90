@@ -670,7 +670,10 @@ contains
       end if
       call so3_bb_setup(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt))
       g_local = so3_bb_gtotal(so3hdr%q, W(1))
-      call so3_bb_run_iso(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt), cutoff=ub_lambda)
+      ! Phase A runs without cutoff to guarantee exact distances.
+      ! Using ub_lambda (greedy) as cutoff here would cause non-exact results
+      ! when true RMSD is slightly above the greedy bound, corrupting the MST.
+      call so3_bb_run_iso(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt))
       ub_local = so3_bb_upperbound(so3hdr%q, W(1))
       exact_rmsd = SQRT(MAX(ZERO, (g_local + 2.0_RK * ub_local) / real(natm, RK)))
       hcon(sptr(k))%lb = exact_rmsd
