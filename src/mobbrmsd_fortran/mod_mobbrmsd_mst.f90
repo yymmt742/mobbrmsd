@@ -561,6 +561,7 @@ contains
                                    &, weights &
                                    &, log_n_eval &
                                    &, n_eval_per_pair &
+                                   &, n_piv &
                                    &)
     integer(IK), intent(in)              :: n_target
     type(so3_bb), intent(in)             :: so3hdr
@@ -569,17 +570,19 @@ contains
     real(RK), intent(out), optional      :: weights(n_target - 1)
     real(RK), intent(out), optional      :: log_n_eval
     integer(IK), intent(out), optional   :: n_eval_per_pair(n_target * (n_target - 1) / 2)
+    integer(IK), intent(in), optional    :: n_piv
     integer(IK)                          :: n_tri, n_edge, ldw, lds, nth, natm, ldx
-    integer(IK)                          :: k, j, n_core, n_core_tmp, k_phase_a
+    integer(IK)                          :: k, j, n_core, n_core_tmp, k_phase_a, k_piv
     integer(IK)                          :: par(n_target), par_tmp(n_target)
     type(heap_container)                 :: core(n_target - 1)
     type(heap_container)                 :: core_tmp(n_target - 1)
     type(mobbrmsd_state), allocatable    :: state(:)
     real(RK), allocatable                :: W(:)
     integer(IK), allocatable             :: Swrk(:)
+    real(RK), allocatable                :: d_piv(:,:)
     integer(IK), allocatable             :: sptr(:), sptr2(:)
     type(heap_container), allocatable    :: hcon(:)
-    real(RK)                             :: ub_lambda, ub_lambda_new
+    real(RK)                             :: ub_lambda, ub_lambda_new, LB_piv
     logical                              :: same
     integer(IK)                          :: iv, jv, xpnt, ypnt, wpnt, spnt
     real(RK)                             :: g_local, ub_local, exact_rmsd
@@ -606,6 +609,11 @@ contains
     allocate (sptr(n_tri))
     allocate (sptr2(n_tri))
     allocate (hcon(n_tri))
+!
+    k_piv = 0_IK
+    if (PRESENT(n_piv)) k_piv = MAX(0_IK, MIN(n_piv, n_target))
+    allocate (d_piv(n_target, MAX(1_IK, k_piv)))
+    if (k_piv > 0) call compute_pivot_dists(n_target, k_piv, so3hdr, X, ldx, natm, ldw, lds, d_piv)
 !
     ! === Pass 1: greedy run for all pairs ===
     call mobbrmsd_so3_batch_tri_run(n_target, so3hdr, state, X, W, greedy=.true.)
@@ -648,6 +656,18 @@ contains
       call cantor_pair_inverse(hcon(sptr(k))%p, iv, jv)
       xpnt = (jv - 1_IK) * ldx + 1_IK
       ypnt = (iv - 1_IK) * ldx + 1_IK
+      ! Pivot LB check (MST layer, outside B&B)
+      if (k_piv > 0) then
+        LB_piv = pivot_lb(k_piv, d_piv(iv,:), d_piv(jv,:))
+        if (LB_piv >= ub_lambda) then
+          hcon(sptr(k))%lb = LB_piv
+          hcon(sptr(k))%ub = LB_piv
+          hcon(sptr(k))%s  = IS_FINISHED
+          if (PRESENT(n_eval_per_pair)) n_eval_per_pair(hcon(sptr(k))%p) = 0_IK
+          k_phase_a = k
+          cycle
+        end if
+      end if
       call so3_bb_setup(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt))
       g_local = so3_bb_gtotal(so3hdr%q, W(1))
       call so3_bb_run_iso(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt), cutoff=ub_lambda)
@@ -678,7 +698,7 @@ contains
 !
     ! === Phase B: OMP-parallel exact B&B for remaining pairs ===
     l_next = k_phase_a
-    !$omp parallel private(k, iv, jv, xpnt, ypnt, wpnt, spnt, g_local, ub_local, exact_rmsd)
+    !$omp parallel private(k, iv, jv, xpnt, ypnt, wpnt, spnt, g_local, ub_local, exact_rmsd, LB_piv)
     do
       !$omp critical
       l_next = l_next + 1
@@ -688,6 +708,19 @@ contains
       call cantor_pair_inverse(hcon(sptr(k))%p, iv, jv)
       xpnt = (jv - 1_IK) * ldx + 1_IK
       ypnt = (iv - 1_IK) * ldx + 1_IK
+      ! Pivot LB check (MST layer, outside B&B)
+      if (k_piv > 0) then
+        LB_piv = pivot_lb(k_piv, d_piv(iv,:), d_piv(jv,:))
+        if (LB_piv >= ub_lambda) then
+          !$omp critical
+          hcon(sptr(k))%lb = LB_piv
+          hcon(sptr(k))%ub = LB_piv
+          hcon(sptr(k))%s  = IS_FINISHED
+          if (PRESENT(n_eval_per_pair)) n_eval_per_pair(hcon(sptr(k))%p) = 0_IK
+          !$omp end critical
+          cycle
+        end if
+      end if
       wpnt = ldw * omp_get_thread_num() + 1_IK
       spnt = lds * omp_get_thread_num() + 1_IK
       call so3_bb_setup(so3hdr%q, W(wpnt), Swrk(spnt), X(xpnt), X(ypnt))
@@ -737,7 +770,7 @@ contains
       log_n_eval = LOG(real(n_tri, RK))
     end if
 !
-    deallocate (state, W, Swrk, sptr, sptr2, hcon)
+    deallocate (d_piv, state, W, Swrk, sptr, sptr2, hcon)
 !
   end subroutine mobbrmsd_so3_kruskal_mst
 !
@@ -750,6 +783,8 @@ contains
   !
   !  Total B&B calls: n*(n-1)/2 (same as Kruskal), but cutoffs evolve
   !  differently: Prim uses per-vertex cutoffs; Kruskal uses a global cutoff.
+  !
+  !  Optional n_piv enables pivot triangle-inequality pruning (see Borůvka).
   subroutine mobbrmsd_so3_prim_mst(n_target &
                                  &, so3hdr &
                                  &, X &
@@ -757,6 +792,7 @@ contains
                                  &, weights &
                                  &, log_n_eval &
                                  &, n_eval_per_pair &
+                                 &, n_piv &
                                  &)
     integer(IK), intent(in)              :: n_target
     type(so3_bb), intent(in)             :: so3hdr
@@ -765,16 +801,18 @@ contains
     real(RK), intent(out), optional      :: weights(n_target - 1)
     real(RK), intent(out), optional      :: log_n_eval
     integer(IK), intent(out), optional   :: n_eval_per_pair(n_target * (n_target - 1) / 2)
+    integer(IK), intent(in), optional    :: n_piv
     integer(IK)                          :: n_tri, n_edge, ldw, lds, natm, ldx
-    integer(IK)                          :: step, u, v, n_mst
+    integer(IK)                          :: step, u, v, n_mst, k_piv
     integer(IK)                          :: par_vtx(n_target)
     real(RK)                             :: key(n_target)
     logical                              :: in_tree(n_target)
     type(heap_container)                 :: core(n_target - 1)
     real(RK), allocatable                :: W(:)
     integer(IK), allocatable             :: Swrk(:)
+    real(RK), allocatable                :: d_piv(:,:)
     integer(IK)                          :: iv, jv, xpnt, ypnt, pij
-    real(RK)                             :: g_local, ub_local, rmsd_uv
+    real(RK)                             :: g_local, ub_local, rmsd_uv, LB_piv
 !
     if (n_target < 2) return
     if (.not. PRESENT(edges) .and. .not. PRESENT(weights) .and. &
@@ -789,6 +827,11 @@ contains
 !
     allocate (W(ldw))
     allocate (Swrk(lds))
+!
+    k_piv = 0_IK
+    if (PRESENT(n_piv)) k_piv = MAX(0_IK, MIN(n_piv, n_target))
+    allocate (d_piv(n_target, MAX(1_IK, k_piv)))
+    if (k_piv > 0) call compute_pivot_dists(n_target, k_piv, so3hdr, X, ldx, natm, ldw, lds, d_piv)
 !
     if (PRESENT(n_eval_per_pair)) n_eval_per_pair = 0_IK
 !
@@ -821,6 +864,11 @@ contains
         iv   = MIN(u, v); jv = MAX(u, v)
         xpnt = (jv - 1_IK) * ldx + 1_IK
         ypnt = (iv - 1_IK) * ldx + 1_IK
+        ! Pivot LB check (MST layer, outside B&B)
+        if (k_piv > 0) then
+          LB_piv = pivot_lb(k_piv, d_piv(iv,:), d_piv(jv,:))
+          if (LB_piv >= key(v)) cycle
+        end if
         call so3_bb_setup(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt))
         g_local  = so3_bb_gtotal(so3hdr%q, W(1))
         call so3_bb_run_iso(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt), cutoff=key(v))
@@ -853,7 +901,7 @@ contains
       log_n_eval = LOG(real(n_tri, RK))
     end if
 !
-    deallocate (W, Swrk)
+    deallocate (d_piv, W, Swrk)
 !
   end subroutine mobbrmsd_so3_prim_mst
 !
@@ -866,6 +914,11 @@ contains
   !  As cheapest_w values tighten during the scan, later evaluations in a round
   !  benefit from tighter cutoffs than a fixed global cutoff.
   !
+  !  Optional n_piv > 0 enables pivot triangle-inequality pruning: exact
+  !  distances to the first n_piv structures are precomputed once, then for
+  !  each pair (i,j) the lower bound max_p|d(i,p)-d(j,p)| is checked before
+  !  calling B&B.  This check lives entirely in the MST layer.
+  !
   !  n_eval_per_pair accumulates across all rounds (same pair may be evaluated
   !  in multiple rounds if its component has not yet merged).
   subroutine mobbrmsd_so3_boruvka_mst(n_target &
@@ -875,6 +928,7 @@ contains
                                    &, weights &
                                    &, log_n_eval &
                                    &, n_eval_per_pair &
+                                   &, n_piv &
                                    &)
     integer(IK), intent(in)              :: n_target
     type(so3_bb), intent(in)             :: so3hdr
@@ -883,6 +937,8 @@ contains
     real(RK), intent(out), optional      :: weights(n_target - 1)
     real(RK), intent(out), optional      :: log_n_eval
     integer(IK), intent(out), optional   :: n_eval_per_pair(n_target * (n_target - 1) / 2)
+    integer(IK), intent(in), optional    :: n_piv
+    !! number of pivot structures for triangle-inequality LB pruning (default 0)
     integer(IK)                          :: n_tri, n_edge, ldw, lds, natm, ldx
     integer(IK)                          :: par(n_target), par_round(n_target)
     integer(IK)                          :: cheapest_p(n_target)
@@ -890,10 +946,11 @@ contains
     type(heap_container)                 :: core(n_target - 1)
     real(RK), allocatable                :: W(:)
     integer(IK), allocatable             :: Swrk(:)
-    integer(IK)                          :: i, j, k, n_mst
+    real(RK), allocatable                :: d_piv(:,:)
+    integer(IK)                          :: i, j, k, n_mst, k_piv
     integer(IK)                          :: ri, rj, r_k, li, lj, l_k
     integer(IK)                          :: iv, jv, xpnt, ypnt, pij
-    real(RK)                             :: g_local, ub_bor, rmsd_ij, cutoff_ij
+    real(RK)                             :: g_local, ub_bor, rmsd_ij, cutoff_ij, LB_piv
     logical                              :: same_round
 !
     if (n_target < 2) return
@@ -909,6 +966,11 @@ contains
 !
     allocate (W(ldw))
     allocate (Swrk(lds))
+!
+    k_piv = 0_IK
+    if (PRESENT(n_piv)) k_piv = MAX(0_IK, MIN(n_piv, n_target))
+    allocate (d_piv(n_target, MAX(1_IK, k_piv)))
+    if (k_piv > 0) call compute_pivot_dists(n_target, k_piv, so3hdr, X, ldx, natm, ldw, lds, d_piv)
 !
     if (PRESENT(n_eval_per_pair)) n_eval_per_pair = 0_IK
 !
@@ -932,8 +994,19 @@ contains
           xpnt = (jv - 1_IK) * ldx + 1_IK
           ypnt = (iv - 1_IK) * ldx + 1_IK
 !
-          ! Cutoff = current best for either component
-          cutoff_ij = MIN(cheapest_w(ri), cheapest_w(rj))
+          ! Cutoff = current best for the WORSE component.
+          ! MIN would be incorrect: B&B with cutoff=MIN terminates without finding the
+          ! exact distance for the component that hasn't seen a good edge yet, allowing
+          ! the returned (non-exact) UB to corrupt cheapest_w for the worse component.
+          ! MAX ensures B&B runs to exact distance when d(i,j) < MAX, so both components
+          ! are updated correctly.
+          cutoff_ij = MAX(cheapest_w(ri), cheapest_w(rj))
+!
+          ! Pivot triangle-inequality lower bound (MST layer, outside B&B)
+          if (k_piv > 0) then
+            LB_piv = pivot_lb(k_piv, d_piv(i,:), d_piv(j,:))
+            if (LB_piv >= cutoff_ij) cycle
+          end if
 !
           call so3_bb_setup(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt))
           g_local  = so3_bb_gtotal(so3hdr%q, W(1))
@@ -988,7 +1061,7 @@ contains
       log_n_eval = LOG(real(n_tri, RK))
     end if
 !
-    deallocate (W, Swrk)
+    deallocate (d_piv, W, Swrk)
 !
   end subroutine mobbrmsd_so3_boruvka_mst
 !
@@ -1122,6 +1195,53 @@ contains
     j = (INT(SQRT(real(8 * k - 7))) - 1) / 2 + 2 ! cantor_pair_inverse
     i = k - (j - 1) * (j - 2) / 2
   end subroutine cantor_pair_inverse
+!
+! pivot triangle-inequality utilities
+!
+  !| Lower bound on d(i,j) via reverse triangle inequality:
+  !  LB = max_p |d(i,p) - d(j,p)|.
+  !  Requires exact (not approximate) pivot distances.
+  pure function pivot_lb(k, dpi, dpj) result(lb)
+    integer(IK), intent(in) :: k
+    real(RK), intent(in)    :: dpi(k), dpj(k)
+    real(RK)                :: lb
+    integer(IK)             :: p
+    lb = ZERO
+    do p = 1, k
+      lb = MAX(lb, ABS(dpi(p) - dpj(p)))
+    end do
+  end function pivot_lb
+!
+  !| Precompute exact RMSD from every structure to each of the first k_piv
+  !  structures (used as pivots).  d_piv(v,p) = RMSD(v, p).
+  !  Called once per MST subroutine invocation when n_piv > 0.
+  subroutine compute_pivot_dists(n_target, k_piv, so3hdr, X, ldx, natm, ldw, lds, d_piv)
+    integer(IK), intent(in)  :: n_target, k_piv, ldx, natm, ldw, lds
+    type(so3_bb), intent(in) :: so3hdr
+    real(RK), intent(in)     :: X(*)
+    real(RK), intent(out)    :: d_piv(n_target, k_piv)
+    real(RK), allocatable    :: Wpiv(:)
+    integer(IK), allocatable :: Spiv(:)
+    integer(IK)              :: p, v, iv, jv, xpnt, ypnt
+    real(RK)                 :: g_loc, ub_loc
+    allocate (Wpiv(ldw))
+    allocate (Spiv(lds))
+    do p = 1, k_piv
+      d_piv(p, p) = ZERO
+      do v = 1, n_target
+        if (v == p) cycle
+        iv   = MIN(v, p); jv = MAX(v, p)
+        xpnt = (jv - 1_IK) * ldx + 1_IK
+        ypnt = (iv - 1_IK) * ldx + 1_IK
+        call so3_bb_setup(so3hdr%q, Wpiv(1), Spiv(1), X(xpnt), X(ypnt))
+        g_loc  = so3_bb_gtotal(so3hdr%q, Wpiv(1))
+        call so3_bb_run_iso(so3hdr%q, Wpiv(1), Spiv(1), X(xpnt), X(ypnt))
+        ub_loc = so3_bb_upperbound(so3hdr%q, Wpiv(1))
+        d_piv(v, p) = SQRT(MAX(ZERO, (g_loc + 2.0_RK * ub_loc) / real(natm, RK)))
+      end do
+    end do
+    deallocate (Wpiv, Spiv)
+  end subroutine compute_pivot_dists
 !
 end module mod_mobbrmsd_mst
 

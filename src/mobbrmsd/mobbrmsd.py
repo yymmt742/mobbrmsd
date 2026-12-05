@@ -927,6 +927,7 @@ class mobbrmsd:
     def so3_kruskal_mst(
         self,
         x: numpy.ndarray,
+        n_piv: int = 0,
         *args,
         **kwargs,
     ) -> networkx.Graph:
@@ -943,6 +944,8 @@ class mobbrmsd:
 
         Args:
             x (npt.NDArray): Reference coordinates, shape [m, n, d].
+            n_piv (int): Number of pivot structures for triangle-inequality
+                pruning. 0 disables (default). Values 3–5 are typical.
 
         Returns:
             ret (networkx.Graph): A minimum spanning tree.
@@ -954,7 +957,7 @@ class mobbrmsd:
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
             n_tri = n_target * (n_target - 1) // 2
             edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_kruskal_mst(
-                self.ms_seq, n_target, n_tri, x_
+                self.ms_seq, n_target, n_tri, x_, n_piv=n_piv
             )
             self.mst_n_eval_per_pair = n_eval_per_pair
             del driver_so3
@@ -972,6 +975,7 @@ class mobbrmsd:
     def so3_prim_mst(
         self,
         x: numpy.ndarray,
+        n_piv: int = 0,
         *args,
         **kwargs,
     ) -> networkx.Graph:
@@ -989,6 +993,8 @@ class mobbrmsd:
 
         Args:
             x (npt.NDArray): Reference coordinates, shape [m, n, d].
+            n_piv (int): Number of pivot structures for triangle-inequality
+                pruning. 0 disables (default). Values 3–5 are typical.
 
         Returns:
             ret (networkx.Graph): A minimum spanning tree.
@@ -1000,7 +1006,7 @@ class mobbrmsd:
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
             n_tri = n_target * (n_target - 1) // 2
             edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_prim_mst(
-                self.ms_seq, n_target, n_tri, x_
+                self.ms_seq, n_target, n_tri, x_, n_piv=n_piv
             )
             self.mst_n_eval_per_pair = n_eval_per_pair
             del driver_so3
@@ -1018,6 +1024,7 @@ class mobbrmsd:
     def so3_boruvka_mst(
         self,
         x: numpy.ndarray,
+        n_piv: int = 0,
         *args,
         **kwargs,
     ) -> networkx.Graph:
@@ -1035,6 +1042,11 @@ class mobbrmsd:
 
         Args:
             x (npt.NDArray): Reference coordinates, shape [m, n, d].
+            n_piv (int): Number of pivot structures for triangle-inequality
+                pruning. 0 disables (default). Values 3–5 are typical.
+                Pivot distances (exact RMSD to the first n_piv structures)
+                are precomputed once; pairs whose triangle-inequality lower
+                bound exceeds the current cutoff are skipped without B&B.
 
         Returns:
             ret (networkx.Graph): A minimum spanning tree.
@@ -1046,7 +1058,7 @@ class mobbrmsd:
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
             n_tri = n_target * (n_target - 1) // 2
             edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_boruvka_mst(
-                self.ms_seq, n_target, n_tri, x_
+                self.ms_seq, n_target, n_tri, x_, n_piv=n_piv
             )
             self.mst_n_eval_per_pair = n_eval_per_pair
             del driver_so3
