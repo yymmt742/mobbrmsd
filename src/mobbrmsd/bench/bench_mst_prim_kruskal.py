@@ -1,5 +1,5 @@
 """
-Asymptotic benchmark: Prim B&B MST vs Kruskal B&B MST vs 2-pass SO3 MST.
+Asymptotic benchmark: Borůvka / Prim / Kruskal / 2-pass SO3 MST.
 
 Two structure distributions:
   - Random: i.i.d. standard normal coordinates
@@ -61,12 +61,13 @@ def lj_structures(
 # ---------------------------------------------------------------------------
 
 def benchmark_one(m: mobbrmsd, x: np.ndarray) -> dict:
-    """Run all three MST algorithms on x; return timing and n_eval stats."""
+    """Run all four MST algorithms on x; return timing and n_eval stats."""
     results = {}
     for name, method in [
         ("2pass", m.min_span_tree),
         ("kruskal", m.so3_kruskal_mst),
         ("prim", m.so3_prim_mst),
+        ("boruvka", m.so3_boruvka_mst),
     ]:
         t0 = time.perf_counter()
         g = method(x)
@@ -95,30 +96,28 @@ def run_benchmark(
     mols = molecules(n_apm=n_apm, n_mol=n_mol)
     m = mobbrmsd(mols=mols, use_so3=True)
 
-    agg = {
-        "n": n_values,
-        "2pass_time": [], "kruskal_time": [], "prim_time": [],
-        "2pass_neval": [], "kruskal_neval": [], "prim_neval": [],
-    }
+    ALGOS = ("2pass", "kruskal", "prim", "boruvka")
+    agg = {"n": n_values}
+    for name in ALGOS:
+        agg[f"{name}_time"] = []
+        agg[f"{name}_neval"] = []
 
     for n in n_values:
-        times = {"2pass": [], "kruskal": [], "prim": []}
-        nevals = {"2pass": [], "kruskal": [], "prim": []}
+        times  = {a: [] for a in ALGOS}
+        nevals = {a: [] for a in ALGOS}
         for seed in range(n_seeds):
             x = struct_gen(n, n_mol, n_apm, seed=seed * 100 + n).astype(np.float64)
             r = benchmark_one(m, x)
-            for name in ("2pass", "kruskal", "prim"):
+            for name in ALGOS:
                 times[name].append(r[name]["time"])
                 nevals[name].append(r[name]["n_eval"])
-        for name in ("2pass", "kruskal", "prim"):
+        for name in ALGOS:
             agg[f"{name}_time"].append(np.mean(times[name]))
             agg[f"{name}_neval"].append(np.mean(nevals[name]))
         print(
             f"  {struct_label} n={n:3d}: "
-            f"2pass={agg['2pass_neval'][-1]:.0f}  "
-            f"kruskal={agg['kruskal_neval'][-1]:.0f}  "
-            f"prim={agg['prim_neval'][-1]:.0f}  "
-            f"[eval, mean over {n_seeds} seeds]"
+            + "  ".join(f"{a}={agg[f'{a}_neval'][-1]:.0f}" for a in ALGOS)
+            + f"  [eval, mean over {n_seeds} seeds]"
         )
 
     return agg
@@ -131,7 +130,7 @@ def run_benchmark(
 def make_plot(agg_rand: dict, agg_lj: dict, out_path: Path) -> None:
     fig, axes = plt.subplots(2, 2, figsize=(10, 8))
     fig.suptitle(
-        "Prim B&B vs Kruskal B&B MST — asymptotic behaviour",
+        "Borůvka / Prim / Kruskal / 2-pass SO3 MST — asymptotic behaviour",
         fontsize=13, fontweight="bold"
     )
 
@@ -139,6 +138,7 @@ def make_plot(agg_rand: dict, agg_lj: dict, out_path: Path) -> None:
         "2pass":   dict(color="#2166ac", ls="-",  marker="o", label="2-pass SO3"),
         "kruskal": dict(color="#d6604d", ls="--", marker="s", label="Kruskal B&B"),
         "prim":    dict(color="#4dac26", ls=":",  marker="^", label="Prim B&B"),
+        "boruvka": dict(color="#762a83", ls="-.", marker="D", label="Borůvka B&B"),
     }
 
     titles = ["Random normal", "LJ argon-like"]
@@ -157,7 +157,7 @@ def make_plot(agg_rand: dict, agg_lj: dict, out_path: Path) -> None:
         ax.set_ylabel("Σ n_eval (mean over seeds)")
         ax.set_yscale("log")
         ax.legend(fontsize=9)
-        ax.grid(True, alpha=0.3)
+        ax.grid(True, which="both", alpha=0.3)
 
         # --- time plot (bottom row) ---
         ax = axes[1, col]
@@ -169,7 +169,7 @@ def make_plot(agg_rand: dict, agg_lj: dict, out_path: Path) -> None:
         ax.set_ylabel("Time (s, mean over seeds)")
         ax.set_yscale("log")
         ax.legend(fontsize=9)
-        ax.grid(True, alpha=0.3)
+        ax.grid(True, which="both", alpha=0.3)
 
     plt.tight_layout()
     plt.savefig(out_path, dpi=150, bbox_inches="tight")
@@ -185,7 +185,7 @@ if __name__ == "__main__":
     N_MOL = 4
     N_APM = 3
     N_SEEDS = 5
-    OUT_PATH = Path(__file__).parent / "bench_mst_prim_kruskal.png"
+    OUT_PATH = Path(__file__).parent / "bench_mst_all4.png"
 
     print("=== Random normal structures ===")
     agg_rand = run_benchmark(N_VALUES, N_MOL, N_APM, N_SEEDS, random_structures, "rand")

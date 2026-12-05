@@ -20,6 +20,7 @@ module mod_mobbrmsd_mst
   public :: mobbrmsd_so3_min_span_tree
   public :: mobbrmsd_so3_kruskal_mst
   public :: mobbrmsd_so3_prim_mst
+  public :: mobbrmsd_so3_boruvka_mst
 !
   integer(IK), parameter :: IS_FINISHED = 0
   integer(IK), parameter :: NOT_FINISHED = 1
@@ -855,6 +856,141 @@ contains
     deallocate (W, Swrk)
 !
   end subroutine mobbrmsd_so3_prim_mst
+!
+  !| exact minimum spanning tree using Borůvka B&B.
+  !
+  !  Each iteration finds the cheapest outgoing edge for every component
+  !  simultaneously, using per-component B&B cutoffs.  Runs O(log n) rounds;
+  !  within each round all n*(n-1)/2 cross-component pairs are evaluated
+  !  sequentially with cutoff = min(cheapest_w[comp(u)], cheapest_w[comp(v)]).
+  !  As cheapest_w values tighten during the scan, later evaluations in a round
+  !  benefit from tighter cutoffs than a fixed global cutoff.
+  !
+  !  n_eval_per_pair accumulates across all rounds (same pair may be evaluated
+  !  in multiple rounds if its component has not yet merged).
+  subroutine mobbrmsd_so3_boruvka_mst(n_target &
+                                   &, so3hdr &
+                                   &, X &
+                                   &, edges &
+                                   &, weights &
+                                   &, log_n_eval &
+                                   &, n_eval_per_pair &
+                                   &)
+    integer(IK), intent(in)              :: n_target
+    type(so3_bb), intent(in)             :: so3hdr
+    real(RK), intent(in)                 :: X(*)
+    integer(IK), intent(out), optional   :: edges(2, n_target - 1)
+    real(RK), intent(out), optional      :: weights(n_target - 1)
+    real(RK), intent(out), optional      :: log_n_eval
+    integer(IK), intent(out), optional   :: n_eval_per_pair(n_target * (n_target - 1) / 2)
+    integer(IK)                          :: n_tri, n_edge, ldw, lds, natm, ldx
+    integer(IK)                          :: par(n_target), par_round(n_target)
+    integer(IK)                          :: cheapest_p(n_target)
+    real(RK)                             :: cheapest_w(n_target)
+    type(heap_container)                 :: core(n_target - 1)
+    real(RK), allocatable                :: W(:)
+    integer(IK), allocatable             :: Swrk(:)
+    integer(IK)                          :: i, j, k, n_mst
+    integer(IK)                          :: ri, rj, r_k, li, lj, l_k
+    integer(IK)                          :: iv, jv, xpnt, ypnt, pij
+    real(RK)                             :: g_local, ub_bor, rmsd_ij, cutoff_ij
+    logical                              :: same_round
+!
+    if (n_target < 2) return
+    if (.not. PRESENT(edges) .and. .not. PRESENT(weights) .and. &
+       & .not. PRESENT(log_n_eval) .and. .not. PRESENT(n_eval_per_pair)) return
+!
+    n_edge = n_target - 1
+    n_tri  = n_target * (n_target - 1) / 2
+    ldw    = so3_bb_memsize(so3hdr%q)
+    lds    = so3_bb_statsize(so3hdr%q)
+    natm   = so3_bb_total_natm(so3hdr%q)
+    ldx    = 3_IK * natm
+!
+    allocate (W(ldw))
+    allocate (Swrk(lds))
+!
+    if (PRESENT(n_eval_per_pair)) n_eval_per_pair = 0_IK
+!
+    call init_arange(n_target, par)
+    n_mst = 0
+!
+    ! Borůvka rounds: each round halves the number of components
+    do while (n_mst < n_edge)
+      cheapest_w = RHUGE
+      cheapest_p = -1_IK
+!
+      ! --- Find cheapest outgoing edge per component ---
+      do i = 1_IK, n_target - 1_IK
+        call findroot(n_target, i, par, ri, li)
+        do j = i + 1_IK, n_target
+          call findroot(n_target, j, par, rj, lj)
+          if (ri == rj) cycle  ! same component: skip
+!
+          iv   = MIN(i, j); jv = MAX(i, j)
+          pij  = (jv - 2_IK) * (jv - 1_IK) / 2_IK + iv
+          xpnt = (jv - 1_IK) * ldx + 1_IK
+          ypnt = (iv - 1_IK) * ldx + 1_IK
+!
+          ! Cutoff = current best for either component
+          cutoff_ij = MIN(cheapest_w(ri), cheapest_w(rj))
+!
+          call so3_bb_setup(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt))
+          g_local  = so3_bb_gtotal(so3hdr%q, W(1))
+          call so3_bb_run_iso(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt), cutoff=cutoff_ij)
+          ub_bor   = so3_bb_upperbound(so3hdr%q, W(1))
+          rmsd_ij  = SQRT(MAX(ZERO, (g_local + 2.0_RK * ub_bor) / real(natm, RK)))
+!
+          if (PRESENT(n_eval_per_pair)) &
+           & n_eval_per_pair(pij) = n_eval_per_pair(pij) + so3_bb_n_nodes(so3hdr%q, Swrk(1))
+!
+          if (rmsd_ij < cheapest_w(ri)) then
+            cheapest_w(ri) = rmsd_ij; cheapest_p(ri) = pij
+          end if
+          if (rmsd_ij < cheapest_w(rj)) then
+            cheapest_w(rj) = rmsd_ij; cheapest_p(rj) = pij
+          end if
+        end do
+      end do
+!
+      ! --- Add cheapest edges (deduplication via per-round union-find) ---
+      par_round = par
+      do k = 1_IK, n_target
+        call findroot(n_target, k, par, r_k, l_k)
+        if (r_k /= k) cycle          ! not a root in original par
+        if (cheapest_p(k) == -1_IK) cycle   ! isolated (shouldn't occur for connected graphs)
+!
+        same_round = .false.
+        call unite(n_target, cheapest_p(k), par_round, same_round)
+        if (same_round) cycle        ! edge already added this round
+!
+        n_mst = n_mst + 1
+        core(n_mst)%p  = cheapest_p(k)
+        core(n_mst)%lb = cheapest_w(k)
+        if (n_mst == n_edge) exit
+      end do
+      par = par_round
+    end do
+!
+    if (PRESENT(edges)) then
+      do concurrent(k=1:n_edge)
+        call cantor_pair_inverse(core(k)%p, iv, jv)
+        edges(1, k) = iv
+        edges(2, k) = jv
+      end do
+    end if
+    if (PRESENT(weights)) then
+      do concurrent(k=1:n_edge)
+        weights(k) = core(k)%lb
+      end do
+    end if
+    if (PRESENT(log_n_eval)) then
+      log_n_eval = LOG(real(n_tri, RK))
+    end if
+!
+    deallocate (W, Swrk)
+!
+  end subroutine mobbrmsd_so3_boruvka_mst
 !
 !
   pure elemental subroutine swap(a, b)

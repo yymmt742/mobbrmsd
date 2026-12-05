@@ -1015,13 +1015,60 @@ class mobbrmsd:
 
         return g
 
+    def so3_boruvka_mst(
+        self,
+        x: numpy.ndarray,
+        *args,
+        **kwargs,
+    ) -> networkx.Graph:
+        r"""
+           Exact MST via Borůvka B&B.
+
+           Runs O(log n) rounds.  In each round every component independently
+           finds its cheapest outgoing edge using B&B with per-component cutoffs
+           (``min(cheapest_w[comp(u)], cheapest_w[comp(v)])``) that tighten
+           progressively within the round.  After round 1 the global cutoff is
+           already the MST weight, so later rounds need very few B&B nodes.
+
+           Only available when ``use_so3=True`` and ``d==3``; falls back to
+           :py:meth:`min_span_tree` otherwise.
+
+        Args:
+            x (npt.NDArray): Reference coordinates, shape [m, n, d].
+
+        Returns:
+            ret (networkx.Graph): A minimum spanning tree.
+        """
+        dt = x.dtype
+        n_target, x_ = self._coerce_coords(x, dtype=dt)
+
+        if self.use_so3 and self.d == 3:
+            driver_so3 = _select_driver_so3(self.d, dtype=dt)
+            n_tri = n_target * (n_target - 1) // 2
+            edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_boruvka_mst(
+                self.ms_seq, n_target, n_tri, x_
+            )
+            self.mst_n_eval_per_pair = n_eval_per_pair
+            del driver_so3
+        else:
+            return self.min_span_tree(x, *args, **kwargs)
+
+        g = networkx.Graph()
+        for e, w in zip(edges.T, weights):
+            g.add_edge(e[0] - 1, e[1] - 1, weight=w)
+
+        self.n_eval = int(numpy.exp(log_n_eval))
+
+        return g
+
     @property
     def mst_n_eval_stats(self) -> dict:
         r"""
         Statistics of per-pair B&B node evaluation counts from the last MST call.
 
         Available after :py:meth:`min_span_tree` (SO3 mode),
-        :py:meth:`so3_kruskal_mst`, or :py:meth:`so3_prim_mst`.
+        :py:meth:`so3_kruskal_mst`, :py:meth:`so3_prim_mst`, or
+        :py:meth:`so3_boruvka_mst`.
 
         Returns:
             dict with keys ``sum``, ``mean``, ``min``, ``max``, ``median``,
