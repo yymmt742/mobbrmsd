@@ -70,6 +70,7 @@ ALGOS = [
     ("prim_80",      "so3_prim_mst",    80,   False, False, False),
     ("prim_160",     "so3_prim_mst",    160,  False, False, False),
     ("prim_320",     "so3_prim_mst",    320,  False, False, False),
+    ("prim_max",     "so3_prim_mst",    -1,   False, False, False),  # n_piv = n (all pivots)
     ("boruvka",      "so3_boruvka_mst", 0,    False, False, False),
     ("prim_3_fps",   "so3_prim_mst",    3,    False, False, True),
     ("prim_5_fps",   "so3_prim_mst",    5,    False, False, True),
@@ -79,6 +80,7 @@ ALGOS = [
     ("prim_80_fps",  "so3_prim_mst",    80,   False, False, True),
     ("prim_160_fps", "so3_prim_mst",    160,  False, False, True),
     ("prim_320_fps", "so3_prim_mst",    320,  False, False, True),
+    ("prim_max_fps", "so3_prim_mst",    -1,   False, False, True),   # n_piv = n (all pivots, FPS)
 ]
 
 
@@ -94,7 +96,9 @@ def benchmark_one(m, x):
     for name, method_name, n_piv, use_dyn_piv, use_vpt, use_fps in ALGOS[1:]:
         method = getattr(m, method_name)
         kw = {}
-        if n_piv:
+        if n_piv == -1:
+            kw["n_piv"] = x64.shape[0]
+        elif n_piv:
             kw["n_piv"] = n_piv
         if use_dyn_piv and method_name == "so3_prim_mst":
             kw["use_dyn_piv"] = True
@@ -147,7 +151,7 @@ def make_plot(agg_rand, agg_lj, out_path):
     fig, axes = plt.subplots(1, 2, figsize=(14, 6))
     fig.suptitle(
         "SO3-MST evaluations relative to no-UB-cutoff all-pairs baseline\n"
-        "Fixed first-k pivots vs. greedy farthest-point sampling (FPS) — k = 3, 5, 10, 20, 40, 80, 160, 320",
+        "Fixed first-k pivots vs. FPS — k = 3, 5, 10, 20, 40, 80, 160, 320, n (max)",
         fontsize=12, fontweight="bold",
     )
 
@@ -164,6 +168,7 @@ def make_plot(agg_rand, agg_lj, out_path):
         "prim_80":     dict(color="#00441b", ls="-",  marker="^", label="Prim fixed k=80",        lw=1.5, markersize=4),
         "prim_160":    dict(color="#001f0d", ls="-",  marker="^", label="Prim fixed k=160",       lw=2.0, markersize=4),
         "prim_320":    dict(color="#000a05", ls="-",  marker="^", label="Prim fixed k=320",       lw=2.0, markersize=4),
+        "prim_max":    dict(color="#00bcd4", ls="-",  marker="*", label="Prim fixed k=n (max)",   lw=2.5, markersize=7),
         "prim_3_fps":  dict(color="#ffe0b0", ls="--", marker="",  label="Prim FPS k=3",           lw=1.0, markersize=3),
         "prim_5_fps":  dict(color="#ffb347", ls="--", marker="",  label="Prim FPS k=5",           lw=1.0, markersize=3),
         "prim_10_fps": dict(color="#e07000", ls="--", marker="",  label="Prim FPS k=10",          lw=1.2, markersize=3),
@@ -172,6 +177,7 @@ def make_plot(agg_rand, agg_lj, out_path):
         "prim_80_fps": dict(color="#550800", ls="--", marker="v", label="Prim FPS k=80",          lw=1.5, markersize=4),
         "prim_160_fps":dict(color="#2e0300", ls="--", marker="v", label="Prim FPS k=160",         lw=2.0, markersize=4),
         "prim_320_fps":dict(color="#100000", ls="--", marker="v", label="Prim FPS k=320",         lw=2.0, markersize=4),
+        "prim_max_fps":dict(color="#e91e63", ls="--", marker="*", label="Prim FPS k=n (max)",     lw=2.5, markersize=7),
     }
 
     for ax, agg, title in zip(axes, [agg_rand, agg_lj], ["Random normal", "LJ argon-like"]):
