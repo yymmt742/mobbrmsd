@@ -796,6 +796,8 @@ contains
                                  &, log_n_eval &
                                  &, n_eval_per_pair &
                                  &, n_piv &
+                                 &, use_dyn_piv &
+                                 &, use_vpt &
                                  &)
     integer(IK), intent(in)              :: n_target
     type(so3_bb), intent(in)             :: so3hdr
@@ -805,6 +807,14 @@ contains
     real(RK), intent(out), optional      :: log_n_eval
     integer(IK), intent(out), optional   :: n_eval_per_pair(n_target * (n_target - 1) / 2)
     integer(IK), intent(in), optional    :: n_piv
+    logical, intent(in), optional        :: use_dyn_piv
+    !! When .true., all confirmed exact RMSDs are stored and used as adaptive
+    !! triangle-inequality pivots for subsequent pair evaluations (dynamic pivot).
+    logical, intent(in), optional        :: use_vpt
+    !! When .true. and k_piv >= 1, applies a 1-level VP-tree group-skip:
+    !! non-tree vertices are split at the median d(v,vp1) where vp1 = structure 1.
+    !! Entire near/far groups are skipped when the triangle inequality guarantees
+    !! RMSD(u,v) >= key(v) for every member.
     integer(IK)                          :: n_tri, n_edge, ldw, lds, natm, ldx
     integer(IK)                          :: step, u, v, n_mst, k_piv
     integer(IK)                          :: par_vtx(n_target)
@@ -816,6 +826,14 @@ contains
     real(RK), allocatable                :: d_piv(:,:)
     integer(IK)                          :: iv, jv, xpnt, ypnt, pij
     real(RK)                             :: g_local, ub_local, rmsd_uv, LB_piv
+    ! --- dynamic pivot ---
+    logical                              :: do_dyn
+    real(RK), allocatable                :: d_dyn(:,:)
+    ! --- VP-tree group-skip ---
+    logical                              :: do_vpt
+    real(RK)                             :: mu_vpt, d_u1
+    real(RK)                             :: mk_near, mk_far
+    real(RK), allocatable                :: d1v(:)
 !
     if (n_target < 2) return
     if (.not. PRESENT(edges) .and. .not. PRESENT(weights) .and. &
@@ -835,6 +853,40 @@ contains
     if (PRESENT(n_piv)) k_piv = MAX(0_IK, MIN(n_piv, n_target))
     allocate (d_piv(n_target, MAX(1_IK, k_piv)))
     if (k_piv > 0) call compute_pivot_dists(n_target, k_piv, so3hdr, X, ldx, natm, ldw, lds, d_piv)
+!
+    ! --- dynamic pivot setup ---
+    do_dyn = .false.
+    if (PRESENT(use_dyn_piv)) do_dyn = use_dyn_piv
+    if (do_dyn) then
+      allocate (d_dyn(n_target, n_target))
+      d_dyn = -ONE
+      if (k_piv > 0) then
+        ! Seed d_dyn from pre-computed pivot distances (confirmed by B&B)
+        block
+          integer(IK) :: vv, pp
+          do pp = 1, k_piv
+            d_dyn(pp, pp) = ZERO
+            do vv = 1, n_target
+              d_dyn(vv, pp) = d_piv(vv, pp)
+              d_dyn(pp, vv) = d_piv(vv, pp)
+            end do
+          end do
+        end block
+      end if
+    end if
+!
+    ! --- VP-tree 1-level group-skip setup (requires k_piv >= 1) ---
+    do_vpt = .false.
+    if (PRESENT(use_vpt)) do_vpt = use_vpt .and. (k_piv >= 1_IK)
+    allocate (d1v(n_target))
+    if (do_vpt) then
+      ! Use structure 1 as vantage point; d_piv(:,1) = exact d(v, structure_1)
+      d1v = d_piv(:, 1)
+      mu_vpt = prim_median(n_target, d1v)
+    else
+      d1v = ZERO
+      mu_vpt = ZERO
+    end if
 !
     if (PRESENT(n_eval_per_pair)) n_eval_per_pair = 0_IK
 !
@@ -861,16 +913,47 @@ contains
         core(n_mst)%lb = key(u)
       end if
 !
+      ! VP-tree: compute group-skip conditions for this outer step
+      if (do_vpt) then
+        d_u1    = d1v(u)
+        mk_near = RHUGE
+        mk_far  = RHUGE
+        do v = 1, n_target
+          if (in_tree(v)) cycle
+          if (d1v(v) <= mu_vpt) then
+            if (key(v) < mk_near) mk_near = key(v)
+          else
+            if (key(v) < mk_far) mk_far = key(v)
+          end if
+        end do
+      end if
+!
       ! Update key[v] for all non-tree vertices
       do v = 1, n_target
         if (in_tree(v)) cycle
         iv   = MIN(u, v); jv = MAX(u, v)
+!
+        ! VP-tree group-skip: triangle inequality over vantage point 1
+        if (do_vpt) then
+          if (d1v(v) <= mu_vpt) then
+            ! Near group: d(u,v) >= |d(u,1) - d(1,v)| >= d_u1 - mu_vpt when d_u1 > mu_vpt
+            if (d_u1 > mu_vpt .and. d_u1 - mu_vpt >= mk_near) cycle
+          else
+            ! Far group: d(u,v) >= d(1,v) - d(u,1) > mu_vpt - d_u1 when d_u1 < mu_vpt
+            if (d_u1 < mu_vpt .and. mu_vpt - d_u1 >= mk_far) cycle
+          end if
+        end if
+!
         xpnt = (jv - 1_IK) * ldx + 1_IK
         ypnt = (iv - 1_IK) * ldx + 1_IK
-        ! Pivot LB check (MST layer, outside B&B)
+        ! Fixed-pivot LB check
         if (k_piv > 0) then
           LB_piv = pivot_lb(k_piv, d_piv(iv,:), d_piv(jv,:))
           if (LB_piv >= key(v)) cycle
+        end if
+        ! Dynamic pivot LB check (confirmed RMSDs as additional pivots)
+        if (do_dyn) then
+          if (dyn_piv_lb(n_target, d_dyn, iv, jv, key(v)) >= key(v)) cycle
         end if
         call so3_bb_setup(so3hdr%q, W(1), Swrk(1), X(xpnt), X(ypnt))
         g_local  = so3_bb_gtotal(so3hdr%q, W(1))
@@ -884,6 +967,11 @@ contains
         if (rmsd_uv < key(v)) then
           key(v)     = rmsd_uv
           par_vtx(v) = u
+          ! Store confirmed exact RMSD for future dynamic-pivot LB checks
+          if (do_dyn) then
+            d_dyn(iv, jv) = rmsd_uv
+            d_dyn(jv, iv) = rmsd_uv
+          end if
         end if
       end do
     end do
@@ -904,7 +992,8 @@ contains
       log_n_eval = LOG(real(n_tri, RK))
     end if
 !
-    deallocate (d_piv, W, Swrk)
+    if (do_dyn) deallocate (d_dyn)
+    deallocate (d1v, d_piv, W, Swrk)
 !
   end subroutine mobbrmsd_so3_prim_mst
 !
@@ -1200,6 +1289,49 @@ contains
   end subroutine cantor_pair_inverse
 !
 ! pivot triangle-inequality utilities
+!
+  !| Dynamic pivot LB with early exit.
+  !  D(n,n) stores confirmed RMSDs (negative = unknown).
+  !  Returns max_k |D(i,k) - D(j,k)| over known entries; exits as soon as LB >= thresh.
+  pure function dyn_piv_lb(n, D, i, j, thresh) result(lb)
+    integer(IK), intent(in) :: n, i, j
+    real(RK), intent(in)    :: D(n, n), thresh
+    real(RK)                :: lb
+    integer(IK)             :: k
+    real(RK)                :: dik, djk
+    lb = ZERO
+    do k = 1, n
+      dik = D(i, k)
+      if (dik < ZERO) cycle
+      djk = D(j, k)
+      if (djk < ZERO) cycle
+      lb = MAX(lb, ABS(dik - djk))
+      if (lb >= thresh) return
+    end do
+  end function dyn_piv_lb
+!
+  !| Median of an array (uses insertion sort; for small n only).
+  pure function prim_median(n, a) result(med)
+    integer(IK), intent(in) :: n
+    real(RK), intent(in)    :: a(n)
+    real(RK)                :: med
+    real(RK)                :: tmp(n)
+    integer(IK)             :: i, j
+    real(RK)                :: t
+    tmp = a
+    do i = 2, n
+      t = tmp(i); j = i - 1_IK
+      do while (j >= 1_IK .and. tmp(j) > t)
+        tmp(j + 1_IK) = tmp(j); j = j - 1_IK
+      end do
+      tmp(j + 1_IK) = t
+    end do
+    if (MOD(n, 2_IK) == 0_IK) then
+      med = (tmp(n / 2_IK) + tmp(n / 2_IK + 1_IK)) * 0.5_RK
+    else
+      med = tmp((n + 1_IK) / 2_IK)
+    end if
+  end function prim_median
 !
   !| Lower bound on d(i,j) via reverse triangle inequality:
   !  LB = max_p |d(i,p) - d(j,p)|.

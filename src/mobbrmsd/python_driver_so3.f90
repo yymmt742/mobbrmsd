@@ -790,7 +790,8 @@ contains
   end subroutine so3_kruskal_mst
 
 !| Exact minimum spanning tree via sequential Prim B&B.
-  subroutine so3_prim_mst(l, seq, n_target, n_tri, X, edges, weights, log_n_eval, n_eval_per_pair, n_piv)
+  subroutine so3_prim_mst(l, seq, n_target, n_tri, X, edges, weights, log_n_eval, n_eval_per_pair, &
+                        & n_piv, use_dyn_piv, use_vpt)
     integer(IK), intent(in)  :: l
     integer(IK), intent(in)  :: seq(l)
     integer(IK), intent(in)  :: n_target
@@ -802,6 +803,12 @@ contains
     integer(IK), intent(out) :: n_eval_per_pair(n_tri)
     integer(IK), intent(in)  :: n_piv
     !f2py integer intent(in), optional :: n_piv = 0
+    integer(IK), intent(in)  :: use_dyn_piv
+    !f2py integer intent(in), optional :: use_dyn_piv = 0
+    !! 0 = disabled, 1 = enable dynamic pivot (confirmed RMSDs as adaptive pivots)
+    integer(IK), intent(in)  :: use_vpt
+    !f2py integer intent(in), optional :: use_vpt = 0
+    !! 0 = disabled, 1 = enable 1-level VP-tree group-skip (requires n_piv >= 1)
 
     type(so3_bb)                        :: solver
     type(so3_bb_mol_spec), allocatable  :: spec(:)
@@ -829,7 +836,9 @@ contains
 
     call mobbrmsd_so3_prim_mst(n_target, solver, X, &
    &                           edges=edges, weights=weights, log_n_eval=log_n_eval, &
-   &                           n_eval_per_pair=n_eval_per_pair, n_piv=n_piv)
+   &                           n_eval_per_pair=n_eval_per_pair, n_piv=n_piv, &
+   &                           use_dyn_piv=(use_dyn_piv /= 0_IK), &
+   &                           use_vpt=(use_vpt /= 0_IK))
 
     call so3_bb_destroy(solver)
   end subroutine so3_prim_mst

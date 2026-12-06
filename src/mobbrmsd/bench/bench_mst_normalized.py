@@ -7,9 +7,17 @@ count summed over all pairs.  This is what you'd spend if each pair's exact RMSD
 computed independently with no MST guidance.
 
 Each MST algorithm's mst_n_eval_per_pair.sum() is divided by this baseline to show
-how much work is saved vs. the no-MST reference.  Prim n_piv=3,5 adds triangle-
-inequality pruning to skip entire pair evaluations, the main route to sub-quadratic
-asymptotic behaviour at large n.
+how much work is saved vs. the no-MST reference.
+
+New variants:
+  prim_dyn    : Prim with dynamic pivot — all confirmed exact RMSDs are stored and used
+                as additional triangle-inequality pivots for subsequent pair evaluations.
+                Seeded with zero fixed pivots (n_piv=0); pivots grow as the MST builds.
+  prim_3_dyn  : Same but seeded with 3 fixed pivots (combined fixed + dynamic).
+  prim_vpt    : Same as prim_3_dyn plus 1-level VP-tree group-skip: non-tree vertices
+                split at median d(v, structure_1); entire near/far groups are bypassed
+                when the triangle inequality guarantees RMSD(u,v) >= key(v) for all
+                members.  Requires n_piv >= 1.
 """
 
 import time
@@ -50,14 +58,18 @@ def lj_structures(n_target, n_mol, n_apm, seed, sigma=1.0, T_std=0.15):
 # Single benchmark
 # ---------------------------------------------------------------------------
 
+# (name, method_name, n_piv, use_dyn_piv, use_vpt)
 ALGOS = [
-    ("no_cutoff", None,  None),   # all-pairs full B&B, no MST cutoff
-    ("2pass",     "min_span_tree", 0),
-    ("kruskal",   "so3_kruskal_mst", 0),
-    ("prim_0",    "so3_prim_mst",   0),
-    ("prim_3",    "so3_prim_mst",   3),
-    ("prim_5",    "so3_prim_mst",   5),
-    ("boruvka",   "so3_boruvka_mst", 0),
+    ("no_cutoff", None,              None, False, False),
+    ("2pass",     "min_span_tree",   0,    False, False),
+    ("kruskal",   "so3_kruskal_mst", 0,    False, False),
+    ("prim_0",    "so3_prim_mst",    0,    False, False),
+    ("prim_3",    "so3_prim_mst",    3,    False, False),
+    ("prim_5",    "so3_prim_mst",    5,    False, False),
+    ("boruvka",   "so3_boruvka_mst", 0,    False, False),
+    ("prim_dyn",  "so3_prim_mst",    0,    True,  False),
+    ("prim_3_dyn","so3_prim_mst",    3,    True,  False),
+    ("prim_vpt",  "so3_prim_mst",    3,    True,  True),
 ]
 
 
@@ -70,12 +82,16 @@ def benchmark_one(m, x):
     m.batch_run(x64, verbose=False)
     results["no_cutoff"] = int(m.n_eval)
 
-    for name, method_name, n_piv in ALGOS[1:]:
+    for name, method_name, n_piv, use_dyn_piv, use_vpt in ALGOS[1:]:
         method = getattr(m, method_name)
-        if n_piv == 0:
-            g = method(x64)
-        else:
-            g = method(x64, n_piv=n_piv)
+        kw = {}
+        if n_piv:
+            kw["n_piv"] = n_piv
+        if use_dyn_piv and method_name == "so3_prim_mst":
+            kw["use_dyn_piv"] = True
+        if use_vpt and method_name == "so3_prim_mst":
+            kw["use_vpt"] = True
+        method(x64, **kw)
         results[name] = int(m.mst_n_eval_per_pair.sum())
 
     return results
@@ -89,23 +105,23 @@ def run_benchmark(n_values, n_mol, n_apm, n_seeds, struct_gen, label):
     mols = molecules(n_apm=n_apm, n_mol=n_mol)
     m = mobbrmsd(mols=mols, use_so3=True)
 
-    agg = {name: [] for name, _, _ in ALGOS}
+    agg = {name: [] for name, *_ in ALGOS}
     agg["n"] = n_values
 
     for n in n_values:
-        per_seed = {name: [] for name, _, _ in ALGOS}
+        per_seed = {name: [] for name, *_ in ALGOS}
         for seed in range(n_seeds):
             x = struct_gen(n, n_mol, n_apm, seed=seed * 100 + n)
             r = benchmark_one(m, x)
-            for name, _, _ in ALGOS:
+            for name, *_ in ALGOS:
                 per_seed[name].append(r[name])
-        for name, _, _ in ALGOS:
+        for name, *_ in ALGOS:
             agg[name].append(np.mean(per_seed[name]))
 
         base = agg["no_cutoff"][-1]
         parts = [f"no_cut={base:.0f}"] + [
             f"{name}={agg[name][-1]/base*100:.1f}%"
-            for name, _, _ in ALGOS[1:]
+            for name, *_ in ALGOS[1:]
         ]
         print(f"  {label} n={n:3d}: " + "  ".join(parts))
 
@@ -120,17 +136,20 @@ def make_plot(agg_rand, agg_lj, out_path):
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
     fig.suptitle(
         "SO3-MST evaluations relative to no-UB-cutoff all-pairs baseline\n"
-        "n_piv=3,5: triangle-inequality pruning (skips full pair B&B)",
+        "DynPiv: confirmed RMSDs as adaptive pivots | VPT: 1-level group-skip",
         fontsize=12, fontweight="bold",
     )
 
     styles = {
-        "2pass":    dict(color="#2166ac", ls="-",  marker="o",  label="2-pass",          lw=1.5, markersize=5),
-        "kruskal":  dict(color="#d6604d", ls="--", marker="s",  label="Kruskal",         lw=1.5, markersize=5),
-        "prim_0":   dict(color="#4dac26", ls=":",  marker="^",  label="Prim (n_piv=0)",  lw=2.0, markersize=5),
-        "prim_3":   dict(color="#b8e186", ls="-.", marker="^",  label="Prim (n_piv=3)",  lw=1.5, markersize=5),
-        "prim_5":   dict(color="#1a9641", ls="-",  marker="^",  label="Prim (n_piv=5)",  lw=1.5, markersize=4),
-        "boruvka":  dict(color="#762a83", ls="-.", marker="D",  label="Borůvka",         lw=1.0, markersize=5),
+        "2pass":     dict(color="#2166ac", ls="-",  marker="o",  label="2-pass",                    lw=1.5, markersize=5),
+        "kruskal":   dict(color="#d6604d", ls="--", marker="s",  label="Kruskal",                   lw=1.5, markersize=5),
+        "prim_0":    dict(color="#4dac26", ls=":",  marker="^",  label="Prim (n_piv=0)",             lw=2.0, markersize=5),
+        "prim_3":    dict(color="#b8e186", ls="-.", marker="^",  label="Prim (n_piv=3)",             lw=1.5, markersize=5),
+        "prim_5":    dict(color="#1a9641", ls="-",  marker="^",  label="Prim (n_piv=5)",             lw=1.5, markersize=4),
+        "boruvka":   dict(color="#762a83", ls="-.", marker="D",  label="Borůvka",                   lw=1.0, markersize=5),
+        "prim_dyn":  dict(color="#f4a460", ls="--", marker="v",  label="Prim+DynPiv (n_piv=0)",     lw=1.5, markersize=5),
+        "prim_3_dyn":dict(color="#e08000", ls="-",  marker="v",  label="Prim+DynPiv (n_piv=3)",     lw=2.0, markersize=5),
+        "prim_vpt":  dict(color="#c00000", ls="-",  marker="*",  label="Prim+DynPiv+VPT (n_piv=3)", lw=2.0, markersize=7),
     }
 
     for ax, agg, title in zip(axes, [agg_rand, agg_lj], ["Random normal", "LJ argon-like"]):
