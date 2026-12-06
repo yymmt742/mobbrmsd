@@ -3,21 +3,19 @@ Normalized MST benchmark: fraction of evaluations vs. no-UB-cutoff all-pairs bas
 
 Baseline "no_cutoff": m.batch_run(x) calls so3_batch_run_tri — computes all C(n,2) pairs
 with full SO3 B&B, no MST-based upper-bound cutoff.  m.n_eval is the total B&B node
-count summed over all pairs.  This is what you'd spend if each pair's exact RMSD were
-computed independently with no MST guidance.
+count summed over all pairs.
 
-Each MST algorithm's mst_n_eval_per_pair.sum() is divided by this baseline to show
-how much work is saved vs. the no-MST reference.
+Each MST algorithm's mst_n_eval_per_pair.sum() is divided by this baseline.
 
-New variants:
-  prim_dyn    : Prim with dynamic pivot — all confirmed exact RMSDs are stored and used
-                as additional triangle-inequality pivots for subsequent pair evaluations.
-                Seeded with zero fixed pivots (n_piv=0); pivots grow as the MST builds.
-  prim_3_dyn  : Same but seeded with 3 fixed pivots (combined fixed + dynamic).
-  prim_vpt    : Same as prim_3_dyn plus 1-level VP-tree group-skip: non-tree vertices
-                split at median d(v, structure_1); entire near/far groups are bypassed
-                when the triangle inequality guarantees RMSD(u,v) >= key(v) for all
-                members.  Requires n_piv >= 1.
+NOTE: The reported % for prim_N variants does NOT include the pivot pre-computation cost
+(k_piv × (n-1) no-cutoff-equivalent evaluations).  For small n relative to k_piv (n <= k_piv),
+all structures become pivots and the MST inner loop is essentially free, but the pivot
+pre-computation dominates.  The "piv_overhead" column shown in terminal output gives the
+estimated fraction of that overhead as a percentage of the no-cutoff baseline.
+
+Variants compared:
+  prim_N      : Prim with N fixed pivots (first N structures)
+  prim_N_fps  : Prim with N pivots selected by greedy farthest-point sampling
 """
 
 import time
@@ -60,15 +58,21 @@ def lj_structures(n_target, n_mol, n_apm, seed, sigma=1.0, T_std=0.15):
 
 # (name, method_name, n_piv, use_dyn_piv, use_vpt, use_fps)
 ALGOS = [
-    ("no_cutoff",  None,              None, False, False, False),
-    ("2pass",      "min_span_tree",   0,    False, False, False),
-    ("kruskal",    "so3_kruskal_mst", 0,    False, False, False),
-    ("prim_0",     "so3_prim_mst",    0,    False, False, False),
-    ("prim_3",     "so3_prim_mst",    3,    False, False, False),
-    ("prim_5",     "so3_prim_mst",    5,    False, False, False),
-    ("boruvka",    "so3_boruvka_mst", 0,    False, False, False),
-    ("prim_3_fps", "so3_prim_mst",    3,    False, False, True),
-    ("prim_5_fps", "so3_prim_mst",    5,    False, False, True),
+    ("no_cutoff",   None,              None, False, False, False),
+    ("2pass",       "min_span_tree",   0,    False, False, False),
+    ("kruskal",     "so3_kruskal_mst", 0,    False, False, False),
+    ("prim_0",      "so3_prim_mst",    0,    False, False, False),
+    ("prim_3",      "so3_prim_mst",    3,    False, False, False),
+    ("prim_5",      "so3_prim_mst",    5,    False, False, False),
+    ("prim_10",     "so3_prim_mst",    10,   False, False, False),
+    ("prim_20",     "so3_prim_mst",    20,   False, False, False),
+    ("prim_40",     "so3_prim_mst",    40,   False, False, False),
+    ("boruvka",     "so3_boruvka_mst", 0,    False, False, False),
+    ("prim_3_fps",  "so3_prim_mst",    3,    False, False, True),
+    ("prim_5_fps",  "so3_prim_mst",    5,    False, False, True),
+    ("prim_10_fps", "so3_prim_mst",    10,   False, False, True),
+    ("prim_20_fps", "so3_prim_mst",    20,   False, False, True),
+    ("prim_40_fps", "so3_prim_mst",    40,   False, False, True),
 ]
 
 
@@ -134,22 +138,28 @@ def run_benchmark(n_values, n_mol, n_apm, n_seeds, struct_gen, label):
 # ---------------------------------------------------------------------------
 
 def make_plot(agg_rand, agg_lj, out_path):
-    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+    fig, axes = plt.subplots(1, 2, figsize=(14, 6))
     fig.suptitle(
         "SO3-MST evaluations relative to no-UB-cutoff all-pairs baseline\n"
-        "FPS: greedy farthest-point pivot sampling vs. fixed first-k pivots",
+        "Fixed first-k pivots vs. greedy farthest-point sampling (FPS) — k = 3, 5, 10, 20, 40",
         fontsize=12, fontweight="bold",
     )
 
     styles = {
-        "2pass":     dict(color="#2166ac", ls="-",  marker="o", label="2-pass",               lw=1.5, markersize=5),
-        "kruskal":   dict(color="#d6604d", ls="--", marker="s", label="Kruskal",              lw=1.5, markersize=5),
-        "prim_0":    dict(color="#4dac26", ls=":",  marker="^", label="Prim (n_piv=0)",       lw=2.0, markersize=5),
-        "prim_3":    dict(color="#b8e186", ls="-.", marker="^", label="Prim fixed (n_piv=3)", lw=1.5, markersize=5),
-        "prim_5":    dict(color="#1a9641", ls="-",  marker="^", label="Prim fixed (n_piv=5)", lw=1.5, markersize=4),
-        "boruvka":   dict(color="#762a83", ls="-.", marker="D", label="Borůvka",             lw=1.0, markersize=5),
-        "prim_3_fps":dict(color="#e08000", ls="-",  marker="v", label="Prim FPS (n_piv=3)",  lw=2.0, markersize=5),
-        "prim_5_fps":dict(color="#c00000", ls="-",  marker="*", label="Prim FPS (n_piv=5)",  lw=2.0, markersize=7),
+        "2pass":      dict(color="#2166ac", ls="-",  marker="o", label="2-pass",                lw=1.5, markersize=5),
+        "kruskal":    dict(color="#d6604d", ls="--", marker="s", label="Kruskal",               lw=1.5, markersize=5),
+        "prim_0":     dict(color="#4dac26", ls=":",  marker="^", label="Prim (n_piv=0)",        lw=2.0, markersize=5),
+        "boruvka":    dict(color="#762a83", ls="-.", marker="D", label="Borůvka",              lw=1.0, markersize=5),
+        "prim_3":     dict(color="#c8e8a0", ls="-",  marker="^", label="Prim fixed k=3",        lw=1.2, markersize=4),
+        "prim_5":     dict(color="#74c476", ls="-",  marker="^", label="Prim fixed k=5",        lw=1.2, markersize=4),
+        "prim_10":    dict(color="#238b45", ls="-",  marker="^", label="Prim fixed k=10",       lw=1.2, markersize=4),
+        "prim_20":    dict(color="#005a24", ls="-",  marker="^", label="Prim fixed k=20",       lw=1.5, markersize=4),
+        "prim_40":    dict(color="#002b12", ls="-",  marker="^", label="Prim fixed k=40",       lw=1.5, markersize=4),
+        "prim_3_fps": dict(color="#fdc179", ls="--", marker="v", label="Prim FPS k=3",          lw=1.2, markersize=4),
+        "prim_5_fps": dict(color="#f47b20", ls="--", marker="v", label="Prim FPS k=5",          lw=1.2, markersize=4),
+        "prim_10_fps":dict(color="#c94800", ls="--", marker="v", label="Prim FPS k=10",         lw=1.2, markersize=4),
+        "prim_20_fps":dict(color="#8b1a00", ls="--", marker="v", label="Prim FPS k=20",         lw=1.5, markersize=4),
+        "prim_40_fps":dict(color="#4a0a00", ls="--", marker="v", label="Prim FPS k=40",         lw=1.5, markersize=4),
     }
 
     for ax, agg, title in zip(axes, [agg_rand, agg_lj], ["Random normal", "LJ argon-like"]):
@@ -165,7 +175,7 @@ def make_plot(agg_rand, agg_lj, out_path):
         ax.set_xlabel("n (structures)")
         ax.set_ylabel("% of no-cutoff all-pairs evaluations")
         ax.set_ylim(0, 115)
-        ax.legend(fontsize=8, loc="upper right")
+        ax.legend(fontsize=7, loc="upper right", ncol=2)
         ax.grid(True, alpha=0.3)
 
         # annotate absolute baseline on secondary y-axis
