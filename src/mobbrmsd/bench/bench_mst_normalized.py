@@ -58,21 +58,27 @@ def lj_structures(n_target, n_mol, n_apm, seed, sigma=1.0, T_std=0.15):
 
 # (name, method_name, n_piv, use_dyn_piv, use_vpt, use_fps)
 ALGOS = [
-    ("no_cutoff",   None,              None, False, False, False),
-    ("2pass",       "min_span_tree",   0,    False, False, False),
-    ("kruskal",     "so3_kruskal_mst", 0,    False, False, False),
-    ("prim_0",      "so3_prim_mst",    0,    False, False, False),
-    ("prim_3",      "so3_prim_mst",    3,    False, False, False),
-    ("prim_5",      "so3_prim_mst",    5,    False, False, False),
-    ("prim_10",     "so3_prim_mst",    10,   False, False, False),
-    ("prim_20",     "so3_prim_mst",    20,   False, False, False),
-    ("prim_40",     "so3_prim_mst",    40,   False, False, False),
-    ("boruvka",     "so3_boruvka_mst", 0,    False, False, False),
-    ("prim_3_fps",  "so3_prim_mst",    3,    False, False, True),
-    ("prim_5_fps",  "so3_prim_mst",    5,    False, False, True),
-    ("prim_10_fps", "so3_prim_mst",    10,   False, False, True),
-    ("prim_20_fps", "so3_prim_mst",    20,   False, False, True),
-    ("prim_40_fps", "so3_prim_mst",    40,   False, False, True),
+    ("no_cutoff",    None,              None, False, False, False),
+    ("2pass",        "min_span_tree",   0,    False, False, False),
+    ("kruskal",      "so3_kruskal_mst", 0,    False, False, False),
+    ("prim_0",       "so3_prim_mst",    0,    False, False, False),
+    ("prim_3",       "so3_prim_mst",    3,    False, False, False),
+    ("prim_5",       "so3_prim_mst",    5,    False, False, False),
+    ("prim_10",      "so3_prim_mst",    10,   False, False, False),
+    ("prim_20",      "so3_prim_mst",    20,   False, False, False),
+    ("prim_40",      "so3_prim_mst",    40,   False, False, False),
+    ("prim_80",      "so3_prim_mst",    80,   False, False, False),
+    ("prim_160",     "so3_prim_mst",    160,  False, False, False),
+    ("prim_320",     "so3_prim_mst",    320,  False, False, False),
+    ("boruvka",      "so3_boruvka_mst", 0,    False, False, False),
+    ("prim_3_fps",   "so3_prim_mst",    3,    False, False, True),
+    ("prim_5_fps",   "so3_prim_mst",    5,    False, False, True),
+    ("prim_10_fps",  "so3_prim_mst",    10,   False, False, True),
+    ("prim_20_fps",  "so3_prim_mst",    20,   False, False, True),
+    ("prim_40_fps",  "so3_prim_mst",    40,   False, False, True),
+    ("prim_80_fps",  "so3_prim_mst",    80,   False, False, True),
+    ("prim_160_fps", "so3_prim_mst",    160,  False, False, True),
+    ("prim_320_fps", "so3_prim_mst",    320,  False, False, True),
 ]
 
 
@@ -141,25 +147,31 @@ def make_plot(agg_rand, agg_lj, out_path):
     fig, axes = plt.subplots(1, 2, figsize=(14, 6))
     fig.suptitle(
         "SO3-MST evaluations relative to no-UB-cutoff all-pairs baseline\n"
-        "Fixed first-k pivots vs. greedy farthest-point sampling (FPS) — k = 3, 5, 10, 20, 40",
+        "Fixed first-k pivots vs. greedy farthest-point sampling (FPS) — k = 3, 5, 10, 20, 40, 80, 160, 320",
         fontsize=12, fontweight="bold",
     )
 
     styles = {
-        "2pass":      dict(color="#2166ac", ls="-",  marker="o", label="2-pass",                lw=1.5, markersize=5),
-        "kruskal":    dict(color="#d6604d", ls="--", marker="s", label="Kruskal",               lw=1.5, markersize=5),
-        "prim_0":     dict(color="#4dac26", ls=":",  marker="^", label="Prim (n_piv=0)",        lw=2.0, markersize=5),
-        "boruvka":    dict(color="#762a83", ls="-.", marker="D", label="Borůvka",              lw=1.0, markersize=5),
-        "prim_3":     dict(color="#c8e8a0", ls="-",  marker="^", label="Prim fixed k=3",        lw=1.2, markersize=4),
-        "prim_5":     dict(color="#74c476", ls="-",  marker="^", label="Prim fixed k=5",        lw=1.2, markersize=4),
-        "prim_10":    dict(color="#238b45", ls="-",  marker="^", label="Prim fixed k=10",       lw=1.2, markersize=4),
-        "prim_20":    dict(color="#005a24", ls="-",  marker="^", label="Prim fixed k=20",       lw=1.5, markersize=4),
-        "prim_40":    dict(color="#002b12", ls="-",  marker="^", label="Prim fixed k=40",       lw=1.5, markersize=4),
-        "prim_3_fps": dict(color="#fdc179", ls="--", marker="v", label="Prim FPS k=3",          lw=1.2, markersize=4),
-        "prim_5_fps": dict(color="#f47b20", ls="--", marker="v", label="Prim FPS k=5",          lw=1.2, markersize=4),
-        "prim_10_fps":dict(color="#c94800", ls="--", marker="v", label="Prim FPS k=10",         lw=1.2, markersize=4),
-        "prim_20_fps":dict(color="#8b1a00", ls="--", marker="v", label="Prim FPS k=20",         lw=1.5, markersize=4),
-        "prim_40_fps":dict(color="#4a0a00", ls="--", marker="v", label="Prim FPS k=40",         lw=1.5, markersize=4),
+        "2pass":       dict(color="#2166ac", ls="-",  marker="o", label="2-pass",                 lw=1.5, markersize=5),
+        "kruskal":     dict(color="#d6604d", ls="--", marker="s", label="Kruskal",                lw=1.5, markersize=5),
+        "prim_0":      dict(color="#4dac26", ls=":",  marker="^", label="Prim (n_piv=0)",         lw=2.0, markersize=5),
+        "boruvka":     dict(color="#762a83", ls="-.", marker="D", label="Borůvka",               lw=1.0, markersize=5),
+        "prim_3":      dict(color="#d4f0b0", ls="-",  marker="",  label="Prim fixed k=3",         lw=1.0, markersize=3),
+        "prim_5":      dict(color="#93d479", ls="-",  marker="",  label="Prim fixed k=5",         lw=1.0, markersize=3),
+        "prim_10":     dict(color="#41ab5d", ls="-",  marker="",  label="Prim fixed k=10",        lw=1.2, markersize=3),
+        "prim_20":     dict(color="#238b45", ls="-",  marker="",  label="Prim fixed k=20",        lw=1.2, markersize=3),
+        "prim_40":     dict(color="#006d2c", ls="-",  marker="^", label="Prim fixed k=40",        lw=1.5, markersize=4),
+        "prim_80":     dict(color="#00441b", ls="-",  marker="^", label="Prim fixed k=80",        lw=1.5, markersize=4),
+        "prim_160":    dict(color="#001f0d", ls="-",  marker="^", label="Prim fixed k=160",       lw=2.0, markersize=4),
+        "prim_320":    dict(color="#000a05", ls="-",  marker="^", label="Prim fixed k=320",       lw=2.0, markersize=4),
+        "prim_3_fps":  dict(color="#ffe0b0", ls="--", marker="",  label="Prim FPS k=3",           lw=1.0, markersize=3),
+        "prim_5_fps":  dict(color="#ffb347", ls="--", marker="",  label="Prim FPS k=5",           lw=1.0, markersize=3),
+        "prim_10_fps": dict(color="#e07000", ls="--", marker="",  label="Prim FPS k=10",          lw=1.2, markersize=3),
+        "prim_20_fps": dict(color="#b04000", ls="--", marker="",  label="Prim FPS k=20",          lw=1.2, markersize=3),
+        "prim_40_fps": dict(color="#7f1500", ls="--", marker="v", label="Prim FPS k=40",          lw=1.5, markersize=4),
+        "prim_80_fps": dict(color="#550800", ls="--", marker="v", label="Prim FPS k=80",          lw=1.5, markersize=4),
+        "prim_160_fps":dict(color="#2e0300", ls="--", marker="v", label="Prim FPS k=160",         lw=2.0, markersize=4),
+        "prim_320_fps":dict(color="#100000", ls="--", marker="v", label="Prim FPS k=320",         lw=2.0, markersize=4),
     }
 
     for ax, agg, title in zip(axes, [agg_rand, agg_lj], ["Random normal", "LJ argon-like"]):
@@ -195,10 +207,10 @@ def make_plot(agg_rand, agg_lj, out_path):
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    N_VALUES = [4, 6, 8, 10, 12, 15, 20, 25, 30, 40]
+    N_VALUES = [4, 6, 8, 10, 12, 15, 20, 25, 30, 40, 60, 80, 120, 160]
     N_MOL = 4
     N_APM = 3
-    N_SEEDS = 5
+    N_SEEDS = 3
     OUT_PATH = Path(__file__).parent / "bench_mst_normalized.png"
 
     print("=== Random normal structures ===")
