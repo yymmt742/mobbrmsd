@@ -798,6 +798,7 @@ contains
                                  &, n_piv &
                                  &, use_dyn_piv &
                                  &, use_vpt &
+                                 &, use_fps &
                                  &)
     integer(IK), intent(in)              :: n_target
     type(so3_bb), intent(in)             :: so3hdr
@@ -815,6 +816,10 @@ contains
     !! non-tree vertices are split at the median d(v,vp1) where vp1 = structure 1.
     !! Entire near/far groups are skipped when the triangle inequality guarantees
     !! RMSD(u,v) >= key(v) for every member.
+    logical, intent(in), optional        :: use_fps
+    !! When .true., selects k_piv pivots by greedy farthest-point sampling (FPS)
+    !! instead of using the first k_piv structures.  FPS maximises pivot spread,
+    !! giving tighter triangle-inequality lower bounds.
     integer(IK)                          :: n_tri, n_edge, ldw, lds, natm, ldx
     integer(IK)                          :: step, u, v, n_mst, k_piv
     integer(IK)                          :: par_vtx(n_target)
@@ -834,6 +839,8 @@ contains
     real(RK)                             :: mu_vpt, d_u1
     real(RK)                             :: mk_near, mk_far
     real(RK), allocatable                :: d1v(:)
+    ! --- farthest-point sampling ---
+    logical                              :: do_fps
 !
     if (n_target < 2) return
     if (.not. PRESENT(edges) .and. .not. PRESENT(weights) .and. &
@@ -851,8 +858,16 @@ contains
 !
     k_piv = 0_IK
     if (PRESENT(n_piv)) k_piv = MAX(0_IK, MIN(n_piv, n_target))
+    do_fps = .false.
+    if (PRESENT(use_fps)) do_fps = use_fps
     allocate (d_piv(n_target, MAX(1_IK, k_piv)))
-    if (k_piv > 0) call compute_pivot_dists(n_target, k_piv, so3hdr, X, ldx, natm, ldw, lds, d_piv)
+    if (k_piv > 0) then
+      if (do_fps) then
+        call compute_pivot_dists_fps(n_target, k_piv, so3hdr, X, ldx, natm, ldw, lds, d_piv)
+      else
+        call compute_pivot_dists(n_target, k_piv, so3hdr, X, ldx, natm, ldw, lds, d_piv)
+      end if
+    end if
 !
     ! --- dynamic pivot setup ---
     do_dyn = .false.
@@ -860,8 +875,10 @@ contains
     if (do_dyn) then
       allocate (d_dyn(n_target, n_target))
       d_dyn = -ONE
-      if (k_piv > 0) then
-        ! Seed d_dyn from pre-computed pivot distances (confirmed by B&B)
+      if (k_piv > 0 .and. .not. do_fps) then
+        ! Seed d_dyn from pre-computed pivot distances (confirmed by B&B).
+        ! Only valid when fixed pivots (structures 1..k_piv) are used; with FPS
+        ! the column index does not correspond to a structure index.
         block
           integer(IK) :: vv, pp
           do pp = 1, k_piv
@@ -1346,6 +1363,72 @@ contains
       lb = MAX(lb, ABS(dpi(p) - dpj(p)))
     end do
   end function pivot_lb
+!
+  !| Precompute exact RMSD from every structure to k_piv pivots selected by
+  !  greedy farthest-point sampling (FPS).  Pivot 1 is always structure 1;
+  !  each subsequent pivot is the non-pivot structure farthest from the
+  !  current pivot set.  d_piv(v,p) = RMSD(v, pivot_p).
+  subroutine compute_pivot_dists_fps(n_target, k_piv, so3hdr, X, ldx, natm, ldw, lds, d_piv)
+    integer(IK), intent(in)  :: n_target, k_piv, ldx, natm, ldw, lds
+    type(so3_bb), intent(in) :: so3hdr
+    real(RK), intent(in)     :: X(*)
+    real(RK), intent(out)    :: d_piv(n_target, k_piv)
+    real(RK), allocatable    :: Wpiv(:), min_dist(:)
+    integer(IK), allocatable :: Spiv(:)
+    logical, allocatable     :: is_piv(:)
+    integer(IK)              :: p, v, pv, iv, jv, xpnt, ypnt, best_v
+    real(RK)                 :: g_loc, ub_loc, d_vp, best_dist
+    allocate (Wpiv(ldw))
+    allocate (Spiv(lds))
+    allocate (min_dist(n_target))
+    allocate (is_piv(n_target))
+    is_piv   = .false.
+    min_dist = RHUGE
+    ! Pivot 1 = structure 1
+    is_piv(1) = .true.
+    d_piv(1, 1) = ZERO
+    min_dist(1) = ZERO
+    do v = 2, n_target
+      xpnt = (v - 1_IK) * ldx + 1_IK
+      ypnt = 1_IK
+      call so3_bb_setup(so3hdr%q, Wpiv(1), Spiv(1), X(xpnt), X(ypnt))
+      g_loc  = so3_bb_gtotal(so3hdr%q, Wpiv(1))
+      call so3_bb_run_iso(so3hdr%q, Wpiv(1), Spiv(1), X(xpnt), X(ypnt))
+      ub_loc = so3_bb_upperbound(so3hdr%q, Wpiv(1))
+      d_vp = SQRT(MAX(ZERO, (g_loc + 2.0_RK * ub_loc) / real(natm, RK)))
+      d_piv(v, 1) = d_vp
+      min_dist(v) = d_vp
+    end do
+    ! Greedy FPS: select pivots 2..k_piv
+    do p = 2_IK, k_piv
+      best_dist = -ONE
+      best_v    = 1_IK
+      do v = 1, n_target
+        if (is_piv(v)) cycle
+        if (min_dist(v) > best_dist) then
+          best_dist = min_dist(v)
+          best_v    = v
+        end if
+      end do
+      pv = best_v
+      is_piv(pv) = .true.
+      d_piv(pv, p) = ZERO
+      do v = 1, n_target
+        if (v == pv) cycle
+        iv   = MIN(v, pv); jv = MAX(v, pv)
+        xpnt = (jv - 1_IK) * ldx + 1_IK
+        ypnt = (iv - 1_IK) * ldx + 1_IK
+        call so3_bb_setup(so3hdr%q, Wpiv(1), Spiv(1), X(xpnt), X(ypnt))
+        g_loc  = so3_bb_gtotal(so3hdr%q, Wpiv(1))
+        call so3_bb_run_iso(so3hdr%q, Wpiv(1), Spiv(1), X(xpnt), X(ypnt))
+        ub_loc = so3_bb_upperbound(so3hdr%q, Wpiv(1))
+        d_vp = SQRT(MAX(ZERO, (g_loc + 2.0_RK * ub_loc) / real(natm, RK)))
+        d_piv(v, p) = d_vp
+        if (.not. is_piv(v)) min_dist(v) = MIN(min_dist(v), d_vp)
+      end do
+    end do
+    deallocate (Wpiv, Spiv, min_dist, is_piv)
+  end subroutine compute_pivot_dists_fps
 !
   !| Precompute exact RMSD from every structure to each of the first k_piv
   !  structures (used as pivots).  d_piv(v,p) = RMSD(v, p).

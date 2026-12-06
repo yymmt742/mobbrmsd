@@ -58,18 +58,17 @@ def lj_structures(n_target, n_mol, n_apm, seed, sigma=1.0, T_std=0.15):
 # Single benchmark
 # ---------------------------------------------------------------------------
 
-# (name, method_name, n_piv, use_dyn_piv, use_vpt)
+# (name, method_name, n_piv, use_dyn_piv, use_vpt, use_fps)
 ALGOS = [
-    ("no_cutoff", None,              None, False, False),
-    ("2pass",     "min_span_tree",   0,    False, False),
-    ("kruskal",   "so3_kruskal_mst", 0,    False, False),
-    ("prim_0",    "so3_prim_mst",    0,    False, False),
-    ("prim_3",    "so3_prim_mst",    3,    False, False),
-    ("prim_5",    "so3_prim_mst",    5,    False, False),
-    ("boruvka",   "so3_boruvka_mst", 0,    False, False),
-    ("prim_dyn",  "so3_prim_mst",    0,    True,  False),
-    ("prim_3_dyn","so3_prim_mst",    3,    True,  False),
-    ("prim_vpt",  "so3_prim_mst",    3,    True,  True),
+    ("no_cutoff",  None,              None, False, False, False),
+    ("2pass",      "min_span_tree",   0,    False, False, False),
+    ("kruskal",    "so3_kruskal_mst", 0,    False, False, False),
+    ("prim_0",     "so3_prim_mst",    0,    False, False, False),
+    ("prim_3",     "so3_prim_mst",    3,    False, False, False),
+    ("prim_5",     "so3_prim_mst",    5,    False, False, False),
+    ("boruvka",    "so3_boruvka_mst", 0,    False, False, False),
+    ("prim_3_fps", "so3_prim_mst",    3,    False, False, True),
+    ("prim_5_fps", "so3_prim_mst",    5,    False, False, True),
 ]
 
 
@@ -82,7 +81,7 @@ def benchmark_one(m, x):
     m.batch_run(x64, verbose=False)
     results["no_cutoff"] = int(m.n_eval)
 
-    for name, method_name, n_piv, use_dyn_piv, use_vpt in ALGOS[1:]:
+    for name, method_name, n_piv, use_dyn_piv, use_vpt, use_fps in ALGOS[1:]:
         method = getattr(m, method_name)
         kw = {}
         if n_piv:
@@ -91,6 +90,8 @@ def benchmark_one(m, x):
             kw["use_dyn_piv"] = True
         if use_vpt and method_name == "so3_prim_mst":
             kw["use_vpt"] = True
+        if use_fps and method_name == "so3_prim_mst":
+            kw["use_fps"] = True
         method(x64, **kw)
         results[name] = int(m.mst_n_eval_per_pair.sum())
 
@@ -116,11 +117,11 @@ def run_benchmark(n_values, n_mol, n_apm, n_seeds, struct_gen, label):
             for name, *_ in ALGOS:
                 per_seed[name].append(r[name])
         for name, *_ in ALGOS:
-            agg[name].append(np.mean(per_seed[name]))
+            agg[name].append(np.mean(per_seed[name]))  # noqa: E501
 
         base = agg["no_cutoff"][-1]
         parts = [f"no_cut={base:.0f}"] + [
-            f"{name}={agg[name][-1]/base*100:.1f}%"
+            f"{name}={agg[name][-1] / base * 100:.1f}%"
             for name, *_ in ALGOS[1:]
         ]
         print(f"  {label} n={n:3d}: " + "  ".join(parts))
@@ -136,20 +137,19 @@ def make_plot(agg_rand, agg_lj, out_path):
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
     fig.suptitle(
         "SO3-MST evaluations relative to no-UB-cutoff all-pairs baseline\n"
-        "DynPiv: confirmed RMSDs as adaptive pivots | VPT: 1-level group-skip",
+        "FPS: greedy farthest-point pivot sampling vs. fixed first-k pivots",
         fontsize=12, fontweight="bold",
     )
 
     styles = {
-        "2pass":     dict(color="#2166ac", ls="-",  marker="o",  label="2-pass",                    lw=1.5, markersize=5),
-        "kruskal":   dict(color="#d6604d", ls="--", marker="s",  label="Kruskal",                   lw=1.5, markersize=5),
-        "prim_0":    dict(color="#4dac26", ls=":",  marker="^",  label="Prim (n_piv=0)",             lw=2.0, markersize=5),
-        "prim_3":    dict(color="#b8e186", ls="-.", marker="^",  label="Prim (n_piv=3)",             lw=1.5, markersize=5),
-        "prim_5":    dict(color="#1a9641", ls="-",  marker="^",  label="Prim (n_piv=5)",             lw=1.5, markersize=4),
-        "boruvka":   dict(color="#762a83", ls="-.", marker="D",  label="Borůvka",                   lw=1.0, markersize=5),
-        "prim_dyn":  dict(color="#f4a460", ls="--", marker="v",  label="Prim+DynPiv (n_piv=0)",     lw=1.5, markersize=5),
-        "prim_3_dyn":dict(color="#e08000", ls="-",  marker="v",  label="Prim+DynPiv (n_piv=3)",     lw=2.0, markersize=5),
-        "prim_vpt":  dict(color="#c00000", ls="-",  marker="*",  label="Prim+DynPiv+VPT (n_piv=3)", lw=2.0, markersize=7),
+        "2pass":     dict(color="#2166ac", ls="-",  marker="o", label="2-pass",               lw=1.5, markersize=5),
+        "kruskal":   dict(color="#d6604d", ls="--", marker="s", label="Kruskal",              lw=1.5, markersize=5),
+        "prim_0":    dict(color="#4dac26", ls=":",  marker="^", label="Prim (n_piv=0)",       lw=2.0, markersize=5),
+        "prim_3":    dict(color="#b8e186", ls="-.", marker="^", label="Prim fixed (n_piv=3)", lw=1.5, markersize=5),
+        "prim_5":    dict(color="#1a9641", ls="-",  marker="^", label="Prim fixed (n_piv=5)", lw=1.5, markersize=4),
+        "boruvka":   dict(color="#762a83", ls="-.", marker="D", label="Borůvka",             lw=1.0, markersize=5),
+        "prim_3_fps":dict(color="#e08000", ls="-",  marker="v", label="Prim FPS (n_piv=3)",  lw=2.0, markersize=5),
+        "prim_5_fps":dict(color="#c00000", ls="-",  marker="*", label="Prim FPS (n_piv=5)",  lw=2.0, markersize=7),
     }
 
     for ax, agg, title in zip(axes, [agg_rand, agg_lj], ["Random normal", "LJ argon-like"]):

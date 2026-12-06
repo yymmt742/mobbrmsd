@@ -978,6 +978,7 @@ class mobbrmsd:
         n_piv: int = 0,
         use_dyn_piv: bool = False,
         use_vpt: bool = False,
+        use_fps: bool = False,
         *args,
         **kwargs,
     ) -> networkx.Graph:
@@ -1009,7 +1010,8 @@ class mobbrmsd:
             n_tri = n_target * (n_target - 1) // 2
             edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_prim_mst(
                 self.ms_seq, n_target, n_tri, x_, n_piv=n_piv,
-                use_dyn_piv=int(use_dyn_piv), use_vpt=int(use_vpt)
+                use_dyn_piv=int(use_dyn_piv), use_vpt=int(use_vpt),
+                use_fps=int(use_fps)
             )
             self.mst_n_eval_per_pair = n_eval_per_pair
             del driver_so3
