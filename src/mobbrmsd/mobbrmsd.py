@@ -975,7 +975,7 @@ class mobbrmsd:
     def so3_prim_mst(
         self,
         x: numpy.ndarray,
-        n_piv: int = 0,
+        n_piv: int | None = None,
         use_dyn_piv: bool = False,
         use_vpt: bool = False,
         use_fps: bool = False,
@@ -996,14 +996,17 @@ class mobbrmsd:
 
         Args:
             x (npt.NDArray): Reference coordinates, shape [m, n, d].
-            n_piv (int): Number of pivot structures for triangle-inequality
-                pruning. 0 disables (default). Values 3–5 are typical.
+            n_piv (int | None): Number of pivot structures for
+                triangle-inequality pruning. ``None`` (default) uses all n
+                structures as pivots (maximum pruning). ``0`` disables pivots.
 
         Returns:
             ret (networkx.Graph): A minimum spanning tree.
         """
         dt = x.dtype
         n_target, x_ = self._coerce_coords(x, dtype=dt)
+        if n_piv is None:
+            n_piv = n_target
 
         if self.use_so3 and self.d == 3:
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
