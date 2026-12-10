@@ -308,7 +308,7 @@ class mobbrmsd_result:
 
 
 def _select_driver_so3(d: int, dtype=None):
-    """Select SO3 extension driver. Only d=3 is supported."""
+    """Select SO3/SO2 B&B extension driver for d=2 or d=3."""
     dt = numpy.float64 if dtype is None else numpy.dtype(dtype)
     if d == 3:
         if dt == numpy.float64:
@@ -323,8 +323,21 @@ def _select_driver_so3(d: int, dtype=None):
                 return driver
             except ImportError:
                 pass
+    elif d == 2:
+        if dt == numpy.float64:
+            try:
+                from .mobbrmsd_2ddp_so3 import driver_so2 as driver
+                return driver
+            except ImportError:
+                pass
+        elif dt == numpy.float32:
+            try:
+                from .mobbrmsd_2dsp_so3 import driver_so2 as driver
+                return driver
+            except ImportError:
+                pass
     raise ValueError(
-        f"SO3 mode requires d=3 (float64 or float32); got d={d}, dtype={dt}."
+        f"SO3/SO2 B&B mode requires d=2 or d=3 (float64 or float32); got d={d}, dtype={dt}."
     )
 
 
@@ -466,7 +479,7 @@ class mobbrmsd:
         self.njob = att[7]
         self.header = driver.decode_header(ms, self.n_header)
         del driver
-        if self.use_so3 and self.d == 3:
+        if self.use_so3 and self.d in (2, 3):
             self.ms_seq = numpy.array(ms, dtype=self.header.dtype)
 
     def _coerce_coords(self, x: npt.NDArray, dtype=None):
@@ -504,7 +517,7 @@ class mobbrmsd:
             raise ValueError(
                 "rmsd() requires single-frame inputs; use batch_run() for multiple frames."
             )
-        if self.use_so3 and self.d == 3:
+        if self.use_so3 and self.d in (2, 3):
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
             rmsd_val = driver_so3.so3_run_rmsd(self.ms_seq, x_, y_, self.greedy)
             del driver_so3
@@ -598,7 +611,7 @@ class mobbrmsd:
             raise ValueError(
                 "run() requires single-frame inputs; use batch_run() for multiple frames."
             )
-        if self.use_so3 and self.d == 3:
+        if self.use_so3 and self.d in (2, 3):
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
             kw = {}
             if ub_cutoff < float("inf"):
@@ -693,7 +706,7 @@ class mobbrmsd:
 
         if y is None:
             dt = x.dtype
-            if self.use_so3 and self.d == 3:
+            if self.use_so3 and self.d in (2, 3):
                 n_target, x_ = self._coerce_coords(x, dtype=dt)
                 driver_so3 = _select_driver_so3(self.d, dtype=dt)
                 n_tri = (n_target * (n_target - 1)) // 2
@@ -781,7 +794,7 @@ class mobbrmsd:
             ret += ret.T
         else:
             dt = _select_dtype(x, y)
-            if self.use_so3 and self.d == 3:
+            if self.use_so3 and self.d in (2, 3):
                 n_reference, x_ = self._coerce_coords(x, dtype=dt)
                 n_target, y_ = self._coerce_coords(y, dtype=dt)
                 driver_so3 = _select_driver_so3(self.d, dtype=dt)
@@ -908,7 +921,7 @@ class mobbrmsd:
         dt = x.dtype
         n_target, x_ = self._coerce_coords(x, dtype=dt)
 
-        if self.use_so3 and self.d == 3:
+        if self.use_so3 and self.d in (2, 3):
             if n_piv is None:
                 n_piv = n_target
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
@@ -973,7 +986,7 @@ class mobbrmsd:
         dt = x.dtype
         n_target, x_ = self._coerce_coords(x, dtype=dt)
 
-        if self.use_so3 and self.d == 3:
+        if self.use_so3 and self.d in (2, 3):
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
             n_tri = n_target * (n_target - 1) // 2
             edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_kruskal_mst(
@@ -1028,7 +1041,7 @@ class mobbrmsd:
         if n_piv is None:
             n_piv = n_target
 
-        if self.use_so3 and self.d == 3:
+        if self.use_so3 and self.d in (2, 3):
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
             n_tri = n_target * (n_target - 1) // 2
             edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_prim_mst(
@@ -1082,7 +1095,7 @@ class mobbrmsd:
         dt = x.dtype
         n_target, x_ = self._coerce_coords(x, dtype=dt)
 
-        if self.use_so3 and self.d == 3:
+        if self.use_so3 and self.d in (2, 3):
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
             n_tri = n_target * (n_target - 1) // 2
             edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_boruvka_mst(
