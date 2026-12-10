@@ -7,6 +7,7 @@ module mod_mobbrmsd_batch_run
  &      ONE => RONE, &
  &      ZERO => RZERO, &
  &      RHUGE
+  use mod_dimspec_functions, only: D
   use mod_mobbrmsd_state
   use mod_mobbrmsd
   use mod_so3_bb
@@ -224,7 +225,7 @@ contains
     real(RK)                 :: g_local, ub_local
     if (n_reference < 1 .or. n_target < 1) return
     natm = so3_bb_total_natm(so3hdr%q)
-    ldx  = 3_IK * natm
+    ldx  = D * natm
     ldw  = so3_bb_memsize(so3hdr%q)
     lds  = so3_bb_statsize(so3hdr%q)
     nmin = 0_IK
@@ -299,7 +300,7 @@ contains
     real(RK)                 :: g_local, ub_local
     if (n_target < 2) return
     natm = so3_bb_total_natm(so3hdr%q)
-    ldx  = 3_IK * natm
+    ldx  = D * natm
     ldw  = so3_bb_memsize(so3hdr%q)
     lds  = so3_bb_statsize(so3hdr%q)
     nmin = 0_IK

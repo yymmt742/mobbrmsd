@@ -1056,3 +1056,233 @@ class TestSO3DFSCorrectness:
         mobb.rmsd(x2, y2)
         r_after = mobb.rmsd(x, y)
         assert r_before == pytest.approx(r_after, abs=1e-10)
+
+
+# ---------------------------------------------------------------------------
+# TestRunSO2 — SO2 B&B interface: d=2, use_so3=True
+# ---------------------------------------------------------------------------
+
+class TestRunSO2:
+    """SO2 B&B interface: d=2, use_so3=True, greedy={False,True}."""
+
+    @pytest.fixture
+    def setup(self):
+        cog = make_cogen(d=2, seed=7)
+        mols = molecules(n_apm=3, n_mol=3)
+        ms = molecular_system(mols=[mols])
+        x, y = cog.generate_pair(3, 3, alpha=0.8, beta=1.0)
+        return ms, x, y
+
+    def test_rmsd_nonnegative_ao(self, setup):
+        ms, x, y = setup
+        val = mobbrmsd(mols=ms, d=2, use_so3=True, greedy=False).rmsd(x, y)
+        assert val >= 0.0
+
+    def test_rmsd_nonnegative_greedy(self, setup):
+        ms, x, y = setup
+        val = mobbrmsd(mols=ms, d=2, use_so3=True, greedy=True).rmsd(x, y)
+        assert val >= 0.0
+
+    def test_ao_and_greedy_agree(self, setup):
+        ms, x, y = setup
+        ao = mobbrmsd(mols=ms, d=2, use_so3=True, greedy=False).rmsd(x, y)
+        gr = mobbrmsd(mols=ms, d=2, use_so3=True, greedy=True).rmsd(x, y)
+        assert abs(ao - gr) < 1e-9
+
+    def test_same_coords_zero_rmsd(self, setup):
+        ms, x, _ = setup
+        val = mobbrmsd(mols=ms, d=2, use_so3=True).rmsd(x, x)
+        assert val < 1e-6
+
+    def test_rotation_matrix_shape(self, setup):
+        ms, x, y = setup
+        res = mobbrmsd(mols=ms, d=2, use_so3=True).run(x, y, get_rotation=True)
+        assert res.rot.shape == (4,)
+
+    def test_rotation_matrix_is_orthogonal(self, setup):
+        ms, x, y = setup
+        res = mobbrmsd(mols=ms, d=2, use_so3=True).run(x, y, get_rotation=True)
+        R = res.rot.reshape(2, 2)
+        RRt = R @ R.T
+        assert numpy.allclose(RRt, numpy.eye(2), atol=1e-5)
+
+    def test_rotation_matrix_det_positive(self, setup):
+        ms, x, y = setup
+        res = mobbrmsd(mols=ms, d=2, use_so3=True).run(x, y, get_rotation=True)
+        R = res.rot.reshape(2, 2)
+        assert numpy.linalg.det(R) > 0.0
+
+    def test_batch_run_shape_ao(self, setup):
+        ms, _, _ = setup
+        rng = numpy.random.default_rng(99)
+        Xs = rng.standard_normal((5, 9, 2))
+        mat = mobbrmsd(mols=ms, d=2, use_so3=True, greedy=False).batch_run(Xs)
+        assert mat.shape == (5, 5)
+        assert numpy.all(mat >= 0)
+
+    def test_batch_run_shape_greedy(self, setup):
+        ms, _, _ = setup
+        rng = numpy.random.default_rng(99)
+        Xs = rng.standard_normal((5, 9, 2))
+        mat = mobbrmsd(mols=ms, d=2, use_so3=True, greedy=True).batch_run(Xs)
+        assert mat.shape == (5, 5)
+        assert numpy.all(mat >= 0)
+
+    def test_batch_run_xy_shape(self, setup):
+        ms, _, _ = setup
+        rng = numpy.random.default_rng(99)
+        Xs = rng.standard_normal((4, 9, 2))
+        Ys = rng.standard_normal((3, 9, 2))
+        mat = mobbrmsd(mols=ms, d=2, use_so3=True).batch_run(Xs, Ys)
+        assert mat.shape == (3, 4)
+
+
+# ---------------------------------------------------------------------------
+# TestSO2Correctness — SO2 B&B gives exact results and no state leaks
+# ---------------------------------------------------------------------------
+
+class TestSO2Correctness:
+    """Verify SO2 mode gives physically correct results for 2D RMSD.
+
+    Tests:
+      - Self-RMSD is zero.
+      - SO2 RMSD is non-negative for random pairs.
+      - SO2 matches vanilla B&B for small n_mol (2, 3) where both are exact.
+      - Consecutive calls on the same instance return identical RMSDs.
+      - No cross-call state leaks between pairs.
+    """
+
+    @pytest.fixture(params=[2, 3])
+    def small_setup(self, request):
+        n_mol = request.param
+        rng = numpy.random.default_rng(100 + n_mol)
+        ms = molecular_system(mols=[molecules(n_apm=2, n_mol=n_mol)])
+        x = rng.standard_normal((2 * n_mol, 2))
+        y = rng.standard_normal((2 * n_mol, 2))
+        return ms, x, y
+
+    def test_self_rmsd_zero_so2(self, small_setup):
+        ms, x, _ = small_setup
+        val = mobbrmsd(mols=ms, d=2, use_so3=True).rmsd(x, x)
+        assert val == pytest.approx(0.0, abs=1e-6)
+
+    def test_rmsd_nonneg_so2(self, small_setup):
+        ms, x, y = small_setup
+        val = mobbrmsd(mols=ms, d=2, use_so3=True).rmsd(x, y)
+        assert val >= 0.0
+
+    def test_so2_matches_vanilla(self, small_setup):
+        """For small n_mol both solvers are exact; results must agree within tolerance."""
+        ms, x, y = small_setup
+        rmsd_van = mobbrmsd(mols=ms, d=2, use_so3=False).rmsd(x, y)
+        rmsd_so2 = mobbrmsd(mols=ms, d=2, use_so3=True).rmsd(x, y)
+        assert rmsd_so2 == pytest.approx(rmsd_van, rel=1e-5, abs=1e-6)
+
+    def test_consecutive_calls_consistent(self):
+        """Two calls on the same instance with the same inputs must return identical RMSDs."""
+        rng = numpy.random.default_rng(200)
+        ms = molecular_system(mols=[molecules(n_apm=3, n_mol=3)])
+        x = rng.standard_normal((9, 2))
+        y = rng.standard_normal((9, 2))
+        mobb = mobbrmsd(mols=ms, d=2, use_so3=True)
+        r1 = mobb.rmsd(x, y)
+        r2 = mobb.rmsd(x, y)
+        assert r1 == pytest.approx(r2, abs=1e-10)
+
+    def test_no_state_leak_between_pairs(self):
+        """Results for pair (x,y) must not change when another pair is computed first."""
+        rng = numpy.random.default_rng(300)
+        ms = molecular_system(mols=[molecules(n_apm=2, n_mol=3)])
+        x = rng.standard_normal((6, 2))
+        y = rng.standard_normal((6, 2))
+        x2 = rng.standard_normal((6, 2))
+        y2 = rng.standard_normal((6, 2))
+        mobb = mobbrmsd(mols=ms, d=2, use_so3=True)
+        r_before = mobb.rmsd(x, y)
+        mobb.rmsd(x2, y2)
+        r_after = mobb.rmsd(x, y)
+        assert r_before == pytest.approx(r_after, abs=1e-10)
+
+    def test_larger_nmol_correctness(self):
+        """nmol=4 and nmol=5 with napm=2: SO2 B&B must match vanilla brute-force."""
+        for n_mol in (4, 5):
+            rng = numpy.random.default_rng(400 + n_mol)
+            ms = molecular_system(mols=[molecules(n_apm=2, n_mol=n_mol)])
+            x = rng.standard_normal((2 * n_mol, 2))
+            y = rng.standard_normal((2 * n_mol, 2))
+            rmsd_van = mobbrmsd(mols=ms, d=2, use_so3=False).rmsd(x, y)
+            rmsd_so2 = mobbrmsd(mols=ms, d=2, use_so3=True).rmsd(x, y)
+            assert rmsd_so2 == pytest.approx(rmsd_van, rel=1e-4, abs=1e-5), \
+                f"n_mol={n_mol}: SO2={rmsd_so2} vs vanilla={rmsd_van}"
+
+    def test_sp_dtype_correctness(self):
+        """Single-precision 2D SO2 B&B must agree with double-precision result."""
+        rng = numpy.random.default_rng(500)
+        ms = molecular_system(mols=[molecules(n_apm=2, n_mol=3)])
+        x64 = rng.standard_normal((6, 2))
+        y64 = rng.standard_normal((6, 2))
+        x32 = x64.astype(numpy.float32)
+        y32 = y64.astype(numpy.float32)
+        rmsd_dp = mobbrmsd(mols=ms, d=2, use_so3=True).rmsd(x64, y64)
+        rmsd_sp = mobbrmsd(mols=ms, d=2, use_so3=True).rmsd(x32, y32)
+        assert rmsd_sp == pytest.approx(rmsd_dp, rel=1e-3, abs=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# TestSO2MST — minimum spanning tree via SO2 B&B, 2D
+# ---------------------------------------------------------------------------
+
+class TestSO2MST:
+    """Verify SO2-accelerated MST for 2D point clouds."""
+
+    @pytest.fixture
+    def setup(self):
+        rng = numpy.random.default_rng(42)
+        ms = molecular_system(mols=[molecules(n_apm=2, n_mol=3)])
+        Xs = rng.standard_normal((6, 6, 2))
+        return ms, Xs
+
+    def test_min_span_tree_shape(self, setup):
+        ms, Xs = setup
+        g = mobbrmsd(mols=ms, d=2, use_so3=True).min_span_tree(Xs)
+        assert g.number_of_nodes() == 6
+        assert g.number_of_edges() == 5
+
+    def test_min_span_tree_weights_nonneg(self, setup):
+        ms, Xs = setup
+        g = mobbrmsd(mols=ms, d=2, use_so3=True).min_span_tree(Xs)
+        assert all(w >= 0 for _, _, w in g.edges.data("weight"))
+
+    def test_so2_mst_matches_vanilla_mst(self, setup):
+        ms, Xs = setup
+        g_so2 = mobbrmsd(mols=ms, d=2, use_so3=True).min_span_tree(Xs)
+        g_van = mobbrmsd(mols=ms, d=2, use_so3=False).min_span_tree(Xs)
+        w_so2 = sorted(w for _, _, w in g_so2.edges.data("weight"))
+        w_van = sorted(w for _, _, w in g_van.edges.data("weight"))
+        assert w_so2 == pytest.approx(w_van, rel=1e-4, abs=1e-5)
+
+    def test_kruskal_mst_shape(self, setup):
+        ms, Xs = setup
+        g = mobbrmsd(mols=ms, d=2, use_so3=True).so3_kruskal_mst(Xs)
+        assert g.number_of_nodes() == 6
+        assert g.number_of_edges() == 5
+
+    def test_kruskal_mst_matches_vanilla(self, setup):
+        ms, Xs = setup
+        g_k = mobbrmsd(mols=ms, d=2, use_so3=True).so3_kruskal_mst(Xs)
+        g_v = mobbrmsd(mols=ms, d=2, use_so3=False).min_span_tree(Xs)
+        w_k = sorted(w for _, _, w in g_k.edges.data("weight"))
+        w_v = sorted(w for _, _, w in g_v.edges.data("weight"))
+        assert w_k == pytest.approx(w_v, rel=1e-4, abs=1e-5)
+
+    def test_prim_mst_shape(self, setup):
+        ms, Xs = setup
+        g = mobbrmsd(mols=ms, d=2, use_so3=True).so3_prim_mst(Xs)
+        assert g.number_of_nodes() == 6
+        assert g.number_of_edges() == 5
+
+    def test_boruvka_mst_shape(self, setup):
+        ms, Xs = setup
+        g = mobbrmsd(mols=ms, d=2, use_so3=True).so3_boruvka_mst(Xs)
+        assert g.number_of_nodes() == 6
+        assert g.number_of_edges() == 5

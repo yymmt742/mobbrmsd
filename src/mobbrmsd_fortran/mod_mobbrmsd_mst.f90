@@ -10,6 +10,7 @@ module mod_mobbrmsd_mst
  &      ONE => RONE, &
  &      ZERO => RZERO, &
  &      RHUGE
+  use mod_dimspec_functions, only: D
   use mod_mobbrmsd_state
   use mod_mobbrmsd
   use mod_mobbrmsd_batch_run
@@ -596,7 +597,7 @@ contains
     ldw    = so3_bb_memsize(so3hdr%q)
     lds    = so3_bb_statsize(so3hdr%q)
     natm   = so3_bb_total_natm(so3hdr%q)
-    ldx    = 3_IK * natm
+    ldx    = D * natm
 !
     nth = 1_IK
     !$omp parallel
@@ -851,7 +852,7 @@ contains
     ldw    = so3_bb_memsize(so3hdr%q)
     lds    = so3_bb_statsize(so3hdr%q)
     natm   = so3_bb_total_natm(so3hdr%q)
-    ldx    = 3_IK * natm
+    ldx    = D * natm
 !
     allocate (W(ldw))
     allocate (Swrk(lds))
@@ -915,10 +916,14 @@ contains
 !
     do step = 1, n_target
       ! Find non-tree vertex with minimum key
-      u = -1_IK
+      u = 0_IK
       do v = 1, n_target
         if (in_tree(v)) cycle
-        if (u == -1_IK .or. key(v) < key(u)) u = v
+        if (u == 0_IK) then
+          u = v
+        else if (key(v) < key(u)) then
+          u = v
+        end if
       end do
       in_tree(u) = .true.
 !
@@ -1071,7 +1076,7 @@ contains
     ldw    = so3_bb_memsize(so3hdr%q)
     lds    = so3_bb_statsize(so3hdr%q)
     natm   = so3_bb_total_natm(so3hdr%q)
-    ldx    = 3_IK * natm
+    ldx    = D * natm
 !
     allocate (W(ldw))
     allocate (Swrk(lds))
