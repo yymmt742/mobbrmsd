@@ -874,6 +874,10 @@ class mobbrmsd:
         sort_by_g: bool = True,
         verbose: bool = False,
         n_work: int = 0,
+        n_piv: int | None = None,
+        use_dyn_piv: bool = False,
+        use_vpt: bool = False,
+        use_fps: bool = False,
         *args,
         **kwargs,
     ) -> networkx.Graph:
@@ -882,6 +886,8 @@ class mobbrmsd:
            Calculate the minimum spanning tree (MST)
            for a sequence of coordinates.
 
+           In SO3 mode (``use_so3=True``, ``d==3``) uses pivot-based Prim B&B.
+
         Args:
             x (npt.NDArray): Reference coordinates $X\in\mathbb R^{d\times n}$, shape [m, n, d].
             remove_com (bool): Remove the center of mass from the coodinates.
@@ -889,6 +895,11 @@ class mobbrmsd:
                               This affects the computation time required to find an exact solution.
             verbose(bool): If the calculation takes a long time, display a progress bar.
             n_work(int): Maximum working memory size. If <1, then w*n*(n-1)/2.
+            n_piv (int | None): (SO3 mode) Number of pivot structures for triangle-inequality pruning.
+                ``None`` uses all n structures (default). ``0`` disables pivots.
+            use_dyn_piv (bool): (SO3 mode) Enable dynamic pivot selection.
+            use_vpt (bool): (SO3 mode) Enable VP-tree acceleration.
+            use_fps (bool): (SO3 mode) Use farthest-point sampling for pivot selection.
 
         Returns:
             ret (networkx.Graph): A minimum spanning tree.
@@ -898,10 +909,14 @@ class mobbrmsd:
         n_target, x_ = self._coerce_coords(x, dtype=dt)
 
         if self.use_so3 and self.d == 3:
+            if n_piv is None:
+                n_piv = n_target
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
             n_tri = n_target * (n_target - 1) // 2
-            edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_min_span_tree(
-                self.ms_seq, n_target, n_tri, x_
+            edges, weights, log_n_eval, n_eval_per_pair = driver_so3.so3_prim_mst(
+                self.ms_seq, n_target, n_tri, x_, n_piv=n_piv,
+                use_dyn_piv=int(use_dyn_piv), use_vpt=int(use_vpt),
+                use_fps=int(use_fps)
             )
             self.mst_n_eval_per_pair = n_eval_per_pair
             del driver_so3
