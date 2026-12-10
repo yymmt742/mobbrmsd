@@ -38,6 +38,17 @@
   call u%init('so3_bb: setup/run/upperbound dummy contract')
   call test_setup_run_upperbound()
 
+#ifdef USE_DIM2
+  call u%init('so3_bb: so2_interval_max formula')
+  call test_so2_interval_max()
+
+  call u%init('so3_bb_run_iso 2D: correctness vs brute-force (nmol=2..5, napm=1)')
+  call test_so2_correctness_brute_force()
+
+  call u%init('so3_bb_run_iso 2D: 1-kind napm=2 nmol=3 vs brute-force')
+  call test_so2_correctness_napm2()
+#endif
+
 #ifdef USE_DIM3
   call u%init('so3_bb_run_iso: correctness vs brute-force (nmol=3,4,5, napm=1)')
   call test_correctness_vs_brute_force()
@@ -200,6 +211,140 @@ contains
     deallocate (W, S, X_dummy, Y_dummy)
     call so3_bb_destroy(b)
   end subroutine test_setup_run_upperbound
+
+#ifdef USE_DIM2
+  ! -- SO2 interval-max formula test -------------------------------------------------------
+
+  subroutine test_so2_interval_max()
+    real(RK), parameter :: PI = 3.14159265358979323846_RK
+    real(RK) :: A, B, R, got, expected
+    real(RK) :: theta1, theta2
+    integer(IK) :: i
+
+    A = 3.0_RK; B = 4.0_RK; R = 5.0_RK
+    theta1 = 0.0_RK; theta2 = 2.0_RK * PI
+    got = so2_interval_max(theta1, theta2, A, B)
+    call u%assert_almost_equal(R, got, 'full interval = R', place=place)
+
+    ! Interval [2, 4] does NOT contain atan2(4,3) ~ 0.927
+    theta1 = 2.0_RK; theta2 = 4.0_RK
+    got = so2_interval_max(theta1, theta2, A, B)
+    expected = MAX(A*COS(theta1)+B*SIN(theta1), A*COS(theta2)+B*SIN(theta2))
+    call u%assert_almost_equal(expected, got, 'restricted interval: endpoint max', place=place)
+
+    ! [0.5, 1.5] contains atan2(4,3) ~ 0.927
+    theta1 = 0.5_RK; theta2 = 1.5_RK
+    got = so2_interval_max(theta1, theta2, A, B)
+    call u%assert_almost_equal(R, got, 'interval containing theta*: = R', place=place)
+
+    ! A=0, B=0: zero
+    got = so2_interval_max(0.0_RK, PI, 0.0_RK, 0.0_RK)
+    call u%assert_almost_equal(RZERO, got, 'A=B=0 -> 0', place=place)
+
+    ! Scan octant intervals; result >= endpoint max always
+    A = 1.5_RK; B = -2.3_RK
+    do i = 0, 7
+      theta1 = real(i, RK) * PI / 4.0_RK
+      theta2 = theta1 + PI / 4.0_RK
+      got = so2_interval_max(theta1, theta2, A, B)
+      expected = MAX(A*COS(theta1)+B*SIN(theta1), A*COS(theta2)+B*SIN(theta2))
+      call u%assert_true(got >= expected - 1.0E-10_RK, 'so2_interval_max >= endpoint max')
+    end do
+  end subroutine test_so2_interval_max
+
+  ! -- Brute-force helpers for 2D ----------------------------------------------------------
+
+  !| max_{sigma} sqrt((sumA)^2 + (sumB)^2) over all n! permutations
+  subroutine brute_force_2d(nmol, napm, X, Y, bf_val)
+    integer(IK), intent(in) :: nmol, napm
+    real(RK),    intent(in) :: X(*), Y(*)
+    real(RK),    intent(out) :: bf_val
+    integer(IK) :: perm(nmol), i, j, ii, jj, tmp, at
+    real(RK)    :: CX(2), CY(2), A_ij, B_ij, C(4), xi(2), yj(2)
+    real(RK)    :: total_A, total_B, val
+
+    CX = RZERO; CY = RZERO
+    do i = 1, nmol * napm
+      CX(1) = CX(1) + X(1 + 2*(i-1)); CX(2) = CX(2) + X(2 + 2*(i-1))
+      CY(1) = CY(1) + Y(1 + 2*(i-1)); CY(2) = CY(2) + Y(2 + 2*(i-1))
+    end do
+    CX = CX / real(nmol * napm, RK); CY = CY / real(nmol * napm, RK)
+
+    do i = 1, nmol; perm(i) = i; end do
+    bf_val = -RHUGE
+    do
+      total_A = RZERO; total_B = RZERO
+      do i = 1, nmol
+        j = perm(i); C = RZERO
+        do at = 1, napm
+          xi(1) = X(1 + 2*(at-1) + 2*napm*(i-1)) - CX(1)
+          xi(2) = X(2 + 2*(at-1) + 2*napm*(i-1)) - CX(2)
+          yj(1) = Y(1 + 2*(at-1) + 2*napm*(j-1)) - CY(1)
+          yj(2) = Y(2 + 2*(at-1) + 2*napm*(j-1)) - CY(2)
+          C(1) = C(1) + yj(1)*xi(1); C(2) = C(2) + yj(2)*xi(1)
+          C(3) = C(3) + yj(1)*xi(2); C(4) = C(4) + yj(2)*xi(2)
+        end do
+        A_ij = C(1) + C(4); B_ij = C(2) - C(3)
+        total_A = total_A + A_ij; total_B = total_B + B_ij
+      end do
+      val = SQRT(total_A*total_A + total_B*total_B)
+      if (val > bf_val) bf_val = val
+      ii = nmol - 1
+      do while (ii >= 1); if (perm(ii) < perm(ii+1)) exit; ii = ii - 1; end do
+      if (ii < 1) exit
+      jj = nmol
+      do while (perm(jj) <= perm(ii)); jj = jj - 1; end do
+      tmp = perm(ii); perm(ii) = perm(jj); perm(jj) = tmp
+      ii = ii + 1; jj = nmol
+      do while (ii < jj)
+        tmp = perm(ii); perm(ii) = perm(jj); perm(jj) = tmp; ii = ii + 1; jj = jj - 1
+      end do
+    end do
+  end subroutine brute_force_2d
+
+  subroutine test_so2_correctness_brute_force()
+    integer(IK) :: nmol
+    do nmol = 2, 5
+      call test_so2_one_size(nmol, 1_IK)
+    end do
+  end subroutine test_so2_correctness_brute_force
+
+  subroutine test_so2_correctness_napm2()
+    call test_so2_one_size(3_IK, 2_IK)
+    call test_so2_one_size(4_IK, 2_IK)
+  end subroutine test_so2_correctness_napm2
+
+  subroutine test_so2_one_size(nmol, napm)
+    integer(IK), intent(in) :: nmol, napm
+    type(so3_bb)        :: b
+    type(so3_bb_mol_spec) :: spec(1)
+    real(RK), allocatable    :: W(:), X(:), Y(:)
+    integer(IK), allocatable :: S(:)
+    integer(IK) :: i_trial
+    real(RK)    :: bb_val, bf_val
+    character(len=80) :: msg
+
+    spec(1)%nmol = nmol; spec(1)%napm = napm; spec(1)%nsym = 1_IK
+    call so3_bb_init(b, 1_IK, spec)
+    allocate(W(so3_bb_memsize(b%q)), S(so3_bb_statsize(b%q)))
+    allocate(X(2 * nmol * napm), Y(2 * nmol * napm))
+
+    do i_trial = 1, 8
+      call random_number(X); call random_number(Y)
+      X = X - 0.5_RK; Y = Y - 0.5_RK
+      call so3_bb_setup(b%q, W, S, X, Y)
+      call so3_bb_run_iso(b%q, W, S, X, Y)
+      bb_val = -W(so3_bb_INDEX_UPPERBOUND)
+      call brute_force_2d(nmol, napm, X, Y, bf_val)
+      write(msg,'(a,i0,a,i0,a,i0)') 'BB=BF nmol=',nmol,' napm=',napm,' trial=',i_trial
+      call u%assert_almost_equal(bf_val, bb_val, trim(msg), place=place)
+    end do
+
+    deallocate(W, S, X, Y)
+    call so3_bb_destroy(b)
+  end subroutine test_so2_one_size
+
+#endif
 
 #ifdef USE_DIM3
   ! 笏笏 correctness test: compare B&B result to brute-force over all n! perms (3D only) 笏笏

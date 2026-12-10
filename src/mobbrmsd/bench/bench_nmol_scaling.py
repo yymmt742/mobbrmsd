@@ -1,9 +1,10 @@
 """
 nmol scaling benchmark: n=100 fixed, vary nmol 1..15.
-Compares prim (k=n, all pivots), 2pass, and Borůvka.
-Metric: mst_n_eval_per_pair.sum() / no_cutoff_n_eval  (%)
+Tracks prim k=n (all pivots) MST inner-loop node count only.
+Saves intermediate CSV so a partial run can be plotted.
 """
 
+import csv
 import time
 import numpy as np
 import matplotlib
@@ -42,114 +43,121 @@ def lj_structures(n_target, n_mol, n_apm, seed, sigma=1.0, T_std=0.15):
 # Benchmark
 # ---------------------------------------------------------------------------
 
-ALGOS = [
-    # (name, method_name)
-    ("no_cutoff", None),
-    ("2pass",     "min_span_tree"),
-    ("boruvka",   "so3_boruvka_mst"),
-    ("prim_max",  "so3_prim_mst"),   # default n_piv=None → k=n
-]
-
-
-def benchmark_one(m, x):
-    results = {}
+def benchmark_one_so3(m, x):
     x64 = x.astype(np.float64)
-    n = x64.shape[0]
-
-    m.batch_run(x64, verbose=False)
-    results["no_cutoff"] = int(m.n_eval)
-
-    for name, method_name in ALGOS[1:]:
-        method = getattr(m, method_name)
-        kw = {}
-        if method_name == "so3_prim_mst":
-            kw["n_piv"] = n   # explicit max
-        method(x64, **kw)
-        results[name] = int(m.mst_n_eval_per_pair.sum())
-
-    return results
+    m.so3_prim_mst(x64, n_piv=x64.shape[0])
+    return int(m.mst_n_eval_per_pair.sum())
 
 
-def run_benchmark(nmol_values, n_target, n_apm, n_seeds, struct_gen, label):
-    agg = {name: [] for name, _ in ALGOS}
-    agg["n_mol"] = nmol_values
+def benchmark_one_van(m, x):
+    x64 = x.astype(np.float64)
+    m.min_span_tree(x64)
+    return int(m.mst_n_eval_per_pair.sum())
+
+
+def run_benchmark(nmol_values, n_target, n_apm, n_seeds, struct_gen, label, csv_path,
+                  use_so3=True):
+    """Run MST benchmark and save results to CSV.
+
+    label suffix "_van" is appended automatically when use_so3=False.
+    """
+    csv_label = label if use_so3 else label + "_van"
+    col = "prim_max" if use_so3 else "vanilla"
+
+    # Resume: load already-done rows
+    done = {}
+    if csv_path.exists():
+        with open(csv_path, newline="") as f:
+            for row in csv.DictReader(f):
+                if row["label"] == csv_label and col in row:
+                    done[int(row["nmol"])] = float(row[col])
+
+    write_header = not csv_path.exists() or csv_path.stat().st_size == 0
+    fout = open(csv_path, "a", newline="")
+    writer = csv.writer(fout)
+    if write_header:
+        writer.writerow(["label", "nmol", col, "wall_s"])
+
+    agg_nmol, agg_vals = [], []
+    for nmol, val in sorted(done.items()):
+        agg_nmol.append(nmol)
+        agg_vals.append(val)
+
+    bench_fn = benchmark_one_so3 if use_so3 else benchmark_one_van
 
     for nmol in nmol_values:
-        mols = molecules(n_apm=n_apm, n_mol=nmol)
-        m = mobbrmsd(mols=mols, use_so3=True)
+        if nmol in done:
+            continue
 
-        per_seed = {name: [] for name, _ in ALGOS}
+        mols = molecules(n_apm=n_apm, n_mol=nmol)
+        m = mobbrmsd(mols=mols, use_so3=use_so3)
+
+        vals = []
         t0 = time.time()
         for seed in range(n_seeds):
             x = struct_gen(n_target, nmol, n_apm, seed=seed * 100 + nmol)
-            r = benchmark_one(m, x)
-            for name, _ in ALGOS:
-                per_seed[name].append(r[name])
+            vals.append(bench_fn(m, x))
         elapsed = time.time() - t0
 
-        for name, _ in ALGOS:
-            agg[name].append(np.mean(per_seed[name]))
+        mean_val = np.mean(vals)
+        writer.writerow([csv_label, nmol, f"{mean_val:.0f}", f"{elapsed:.1f}"])
+        fout.flush()
 
-        base = agg["no_cutoff"][-1]
-        parts = [f"no_cut={base:.0f}"] + [
-            f"{name}={agg[name][-1]/base*100:.1f}%"
-            for name, _ in ALGOS[1:]
-        ]
-        print(f"  {label} nmol={nmol:2d}: " + "  ".join(parts) + f"  ({elapsed:.1f}s)")
+        agg_nmol.append(nmol)
+        agg_vals.append(mean_val)
 
-    return agg
+        tag = "prim_max(SO3)" if use_so3 else "vanilla"
+        print(f"  {csv_label} nmol={nmol:2d}: {tag}={mean_val:.0f}  ({elapsed:.1f}s)")
+
+    fout.close()
+    order = np.argsort(agg_nmol)
+    return np.array(agg_nmol)[order], np.array(agg_vals)[order]
 
 
 # ---------------------------------------------------------------------------
-# Plot
+# Plot: absolute log scale
 # ---------------------------------------------------------------------------
 
-def make_plot(agg_rand, agg_lj, out_path):
-    fig, axes = plt.subplots(2, 2, figsize=(14, 10))
+def make_plot(rand_so3, lj_so3, rand_van, lj_van, out_path):
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
     fig.suptitle(
-        "SO3-MST evaluations: n=100 fixed, varying nmol  (n_apm=3)\n"
-        "Prim k=n (all pivots) vs 2-pass vs Borůvka",
+        "SO3-MST Prim k=n vs Vanilla MST: inner-loop n_eval  (n=100, n_apm=3)",
         fontsize=12, fontweight="bold",
     )
 
-    styles = {
-        "2pass":    dict(color="#2166ac", ls="-",  marker="o", lw=2.0, markersize=6, label="2-pass"),
-        "boruvka":  dict(color="#762a83", ls="-.", marker="D", lw=2.0, markersize=6, label="Borůvka"),
-        "prim_max": dict(color="#00bcd4", ls="-",  marker="*", lw=2.5, markersize=9, label="Prim k=n (default)"),
-    }
+    st_so3 = dict(color="#00bcd4", ls="-",  lw=2.5, marker="*", markersize=9,
+                  label="Prim k=n / SO3 B&B (nmol=1..15)")
+    st_van = dict(color="#e65100", ls="--", lw=2.0, marker="o", markersize=7,
+                  label="Vanilla 2-pass MST (nmol=1..10)")
 
-    nmol_vals = np.array(agg_rand["n_mol"])
+    for ax, (nmol_so3, prim_so3), van_data, title in zip(
+        axes,
+        [rand_so3, lj_so3],
+        [rand_van,  lj_van],
+        ["Random normal", "LJ argon-like"],
+    ):
+        ax.plot(nmol_so3, prim_so3, **st_so3)
+        if van_data is not None:
+            nmol_van, prim_van = van_data
+            ax.plot(nmol_van, prim_van, **st_van)
 
-    for col, (agg, label) in enumerate([(agg_rand, "Random normal"), (agg_lj, "LJ argon-like")]):
-        base = np.array(agg["no_cutoff"])
+        ax.set_yscale("log")
+        ax.set_title(title, fontsize=11)
+        ax.set_xlabel("nmol")
+        ax.set_ylabel("MST inner-loop n_eval (log)")
+        ax.set_xticks(sorted(set(nmol_so3.tolist())))
+        ax.legend(fontsize=9)
+        ax.grid(True, alpha=0.3, which="both")
 
-        # top row: % plot
-        ax_pct = axes[0, col]
-        for name, st in styles.items():
-            vals = np.array(agg[name]) / base * 100
-            ax_pct.plot(nmol_vals, vals, **st)
-        ax_pct.axhline(100, color="gray", ls="--", lw=1, label="no-cutoff (100%)")
-        ax_pct.set_title(f"{label} — fraction of no-cutoff (%)", fontsize=10)
-        ax_pct.set_xlabel("nmol")
-        ax_pct.set_ylabel("% of no-cutoff n_eval")
-        ax_pct.set_ylim(0, 115)
-        ax_pct.set_xticks(nmol_vals)
-        ax_pct.legend(fontsize=9)
-        ax_pct.grid(True, alpha=0.3)
-
-        # bottom row: absolute log plot
-        ax_abs = axes[1, col]
-        ax_abs.plot(nmol_vals, base, color="gray", ls="--", lw=1.5, marker="", label="no-cutoff")
-        for name, st in styles.items():
-            vals = np.array(agg[name])
-            ax_abs.plot(nmol_vals, vals, **st)
-        ax_abs.set_yscale("log")
-        ax_abs.set_title(f"{label} — absolute B&B node count (log)", fontsize=10)
-        ax_abs.set_xlabel("nmol")
-        ax_abs.set_ylabel("MST inner-loop n_eval")
-        ax_abs.set_xticks(nmol_vals)
-        ax_abs.legend(fontsize=9)
-        ax_abs.grid(True, alpha=0.3, which="both")
+        # annotate SO3 growth ratio
+        for i in range(1, len(nmol_so3)):
+            ratio = prim_so3[i] / prim_so3[i - 1]
+            ax.annotate(
+                f"×{ratio:.1f}",
+                xy=(nmol_so3[i], prim_so3[i]),
+                xytext=(4, 4), textcoords="offset points",
+                fontsize=7, color="#005f6b",
+            )
 
     plt.tight_layout()
     plt.savefig(out_path, dpi=150, bbox_inches="tight")
@@ -161,16 +169,46 @@ def make_plot(agg_rand, agg_lj, out_path):
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    N_TARGET  = 100
-    N_APM     = 3
-    N_SEEDS   = 3
-    NMOL_VALUES = list(range(1, 11))
-    OUT_PATH  = Path(__file__).parent / "bench_nmol_scaling.png"
+    N_TARGET    = 100
+    N_APM       = 3
+    N_SEEDS     = 3
+    NMOL_VALUES = list(range(1, 16))
+    BASE        = Path(__file__).parent
+    CSV_PATH    = BASE / "bench_nmol_scaling.csv"
+    OUT_PATH    = BASE / "bench_nmol_scaling.png"
 
-    print(f"=== Random normal (n={N_TARGET}, n_apm={N_APM}) ===")
-    agg_rand = run_benchmark(NMOL_VALUES, N_TARGET, N_APM, N_SEEDS, random_structures, "rand")
+    # Clear stale CSV (old schema had no_cutoff column)
+    if CSV_PATH.exists():
+        with open(CSV_PATH, newline="") as f:
+            header = next(csv.reader(f), [])
+        if "no_cutoff" in header:
+            CSV_PATH.unlink()
+            print("(removed old CSV with no_cutoff column)")
 
-    print(f"\n=== LJ argon-like (n={N_TARGET}, n_apm={N_APM}) ===")
-    agg_lj = run_benchmark(NMOL_VALUES, N_TARGET, N_APM, N_SEEDS, lj_structures, "LJ")
+    NMOL_VAN = list(range(1, 11))
 
-    make_plot(agg_rand, agg_lj, OUT_PATH)
+    print(f"=== Random normal / SO3 prim k=n (n={N_TARGET}, n_apm={N_APM}) ===")
+    rand_so3 = run_benchmark(
+        NMOL_VALUES, N_TARGET, N_APM, N_SEEDS, random_structures, "rand", CSV_PATH,
+        use_so3=True,
+    )
+
+    print(f"\n=== LJ argon-like / SO3 prim k=n (n={N_TARGET}, n_apm={N_APM}) ===")
+    lj_so3 = run_benchmark(
+        NMOL_VALUES, N_TARGET, N_APM, N_SEEDS, lj_structures, "LJ", CSV_PATH,
+        use_so3=True,
+    )
+
+    print(f"\n=== Random normal / Vanilla 2-pass (n={N_TARGET}, n_apm={N_APM}) ===")
+    rand_van = run_benchmark(
+        NMOL_VAN, N_TARGET, N_APM, N_SEEDS, random_structures, "rand", CSV_PATH,
+        use_so3=False,
+    )
+
+    print(f"\n=== LJ argon-like / Vanilla 2-pass (n={N_TARGET}, n_apm={N_APM}) ===")
+    lj_van = run_benchmark(
+        NMOL_VAN, N_TARGET, N_APM, N_SEEDS, lj_structures, "LJ", CSV_PATH,
+        use_so3=False,
+    )
+
+    make_plot(rand_so3, lj_so3, rand_van, lj_van, OUT_PATH)

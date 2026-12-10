@@ -44,6 +44,10 @@
       ${CMAKE_CURRENT_SOURCE_DIR}/mobbrmsd_3d/mod_so3_ao.f90
       ${CMAKE_CURRENT_SOURCE_DIR}/mod_so3_bb.f90
     )
+  elseif( dims STREQUAL "2d" )
+    target_sources(${target} PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/mobbrmsd_2d/mod_so3_bb.f90
+    )
   endif()
 
   install(

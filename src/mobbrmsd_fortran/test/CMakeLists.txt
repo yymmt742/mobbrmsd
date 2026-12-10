@@ -53,6 +53,8 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_${dims}/mod_dimspec_functions.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_Hungarian.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_rotation.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_so3_bb.f90
         )
     else()
