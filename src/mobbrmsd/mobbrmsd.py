@@ -563,8 +563,10 @@ class mobbrmsd:
             branch-and-bound to global optimality over SO(3) and returns a
             :class:`mobbrmsd_result` whose ``rmsd()``, ``upperbound()``,
             ``lowerbound()``, ``n_eval()``, and ``rotmat()`` are all populated.
-            The ``cutoff``/``ub_cutoff``/``difflim``/``maxeval`` termination
-            options have no effect in SO3 mode (iso_bb always runs to completion).
+            ``ub_cutoff`` is supported in SO3 mode: when the best RMSD found
+            reaches ``ub_cutoff``, the B&B terminates early and
+            ``result.is_finished()`` returns ``False``.
+            ``cutoff``/``difflim``/``maxeval`` have no effect in SO3 mode.
 
         Args:
             x (npt.NDArray): Reference coordinates $X\in\mathbb R^{d\times n}$, shape [n,d].
@@ -598,9 +600,12 @@ class mobbrmsd:
             )
         if self.use_so3 and self.d == 3:
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
+            kw = {}
+            if ub_cutoff < float("inf"):
+                kw["ub_cutoff"] = numpy.array(ub_cutoff, dtype=dt)
             iret, rret, rot = driver_so3.so3_run(
                 self.ms_seq, x_, y_, self.greedy, get_rotation,
-                self.n_int, self.n_float, self.n_rot,
+                self.n_int, self.n_float, self.n_rot, **kw
             )
             ret = mobbrmsd_result(driver_so3, self.d, self.header, iret, rret, rot, use_so3=True)
             del driver_so3

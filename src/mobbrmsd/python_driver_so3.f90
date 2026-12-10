@@ -505,23 +505,24 @@ contains
 !  mobbrmsd_state: RECIPROCAL_OF_N, AUTOCORR, UPPERBOUND, LOWERBOUND, N_EVAL, LOG_RATIO,
 !  ROTMAT.  LB equals UB because iso_bb terminates at proof-of-optimality.
 !  rotation(1:9) is set only when get_rotation is .true. and n_rot >= 9.
-  subroutine so3_run(l, seq, X, Y, greedy, get_rotation, n_int, n_float, n_rot, istate, rstate, rotation)
-    integer(IK), intent(in)  :: l
-    integer(IK), intent(in)  :: seq(l)
-    real(RK),    intent(in)  :: X(*)
-    real(RK),    intent(in)  :: Y(*)
-    logical,     intent(in)  :: greedy
-    logical,     intent(in)  :: get_rotation
-    integer(IK), intent(in)  :: n_int, n_float, n_rot
-    integer(IK), intent(out) :: istate(n_int)
-    real(RK),    intent(out) :: rstate(n_float)
-    real(RK),    intent(out) :: rotation(n_rot)
+  subroutine so3_run(l, seq, X, Y, greedy, get_rotation, n_int, n_float, n_rot, istate, rstate, rotation, ub_cutoff)
+    integer(IK), intent(in)           :: l
+    integer(IK), intent(in)           :: seq(l)
+    real(RK),    intent(in)           :: X(*)
+    real(RK),    intent(in)           :: Y(*)
+    logical,     intent(in)           :: greedy
+    logical,     intent(in)           :: get_rotation
+    integer(IK), intent(in)           :: n_int, n_float, n_rot
+    integer(IK), intent(out)          :: istate(n_int)
+    real(RK),    intent(out)          :: rstate(n_float)
+    real(RK),    intent(out)          :: rotation(n_rot)
+    real(RK),    intent(in), optional :: ub_cutoff
 
     type(so3_bb)                       :: solver
     type(so3_bb_mol_spec), allocatable :: spec(:)
     real(RK),    allocatable                :: W(:)
     integer(IK), allocatable                :: S(:)
-    real(RK)    :: g_total, ub
+    real(RK)    :: g_total, ub, rmsd_val
     integer(IK) :: n_total_atoms, n_kinds, k, i, n, m, s_, ns, RT
 
     n_kinds = 0_IK; i = 1_IK
@@ -557,14 +558,25 @@ contains
     call so3_bb_setup(solver%q, W, S, X, Y)
     g_total       = so3_bb_gtotal(solver%q, W)
     n_total_atoms = so3_bb_total_natm(solver%q)
-    call so3_bb_run_iso(solver%q, W, S, X, Y, greedy=greedy)
+    if (present(ub_cutoff)) then
+      call so3_bb_run_iso(solver%q, W, S, X, Y, greedy=greedy, ub_cutoff=ub_cutoff)
+    else
+      call so3_bb_run_iso(solver%q, W, S, X, Y, greedy=greedy)
+    end if
     ub = so3_bb_upperbound(solver%q, W)
 
     !-- Pack state arrays (mobbrmsd_state layout, 1-indexed)
-    istate = 0_IK   ! last element = IS_FINISHED_FLAG = 0
     rstate = ZERO
-    if (n_total_atoms > 0_IK) &
-      rstate(mobbrmsd_state_RECIPROCAL_OF_N)   = ONE / real(n_total_atoms, RK)
+    if (n_total_atoms > 0_IK) then
+      rstate(mobbrmsd_state_RECIPROCAL_OF_N) = ONE / real(n_total_atoms, RK)
+      rmsd_val = sqrt(max(ZERO, (g_total + 2.0_RK * ub) / real(n_total_atoms, RK)))
+    else
+      rmsd_val = ZERO
+    end if
+    istate = 0_IK   ! IS_FINISHED_FLAG = 0 (finished)
+    if (present(ub_cutoff)) then
+      if (rmsd_val >= ub_cutoff) istate(n_int) = 1_IK  ! pruned: not finished
+    end if
     rstate(mobbrmsd_state_INDEX_TO_AUTOCORR)   = g_total
     rstate(mobbrmsd_state_INDEX_TO_UPPERBOUND) = ub
     rstate(mobbrmsd_state_INDEX_TO_LOWERBOUND) = ub
