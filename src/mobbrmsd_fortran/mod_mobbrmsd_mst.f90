@@ -386,7 +386,7 @@ contains
       if (hcon(sptr(i + 1))%s /= IS_FINISHED) exit
       i = i + 1
       associate (c => hcon(sptr(i)))
-        if (c%lb >= lambda) return
+        if (c%lb > lambda) return
         call unite(n_target, c%p, par, same)
         if (.not. same) then
           n_core = n_core + 1
@@ -398,7 +398,7 @@ contains
     do while (i < n_pack)
       i = i + 1
       associate (c => hcon(sptr(i)))
-        if (c%lb >= lambda) return
+        if (c%lb > lambda) return
         if (is_same(n_target, c%p, par)) cycle
         n_reco = n_reco + 1
         sptr(n_reco) = sptr(i)

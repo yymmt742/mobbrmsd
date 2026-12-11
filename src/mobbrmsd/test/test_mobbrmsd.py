@@ -1286,3 +1286,153 @@ class TestSO2MST:
         g = mobbrmsd(mols=ms, d=2, use_so3=True).so3_boruvka_mst(Xs)
         assert g.number_of_nodes() == 6
         assert g.number_of_edges() == 5
+
+
+# ---------------------------------------------------------------------------
+# Tests for so2_constrained_ub: interval upper bound on the SO2 objective
+#
+# so2_constrained_ub(seq, x, y, theta1, theta2) returns
+#   max_sigma  sum_i F_interval[i, sigma(i)]
+# where F_interval[i,j] = max_{theta in [theta1, theta2]} (A_ij cos + B_ij sin).
+#
+# Key properties verified:
+#  1. Upper bound: for any fixed theta in [theta1, theta2],
+#       constrained_ub(theta1, theta2) >= constrained_ub(theta, theta)
+#     (the point-interval bound equals the LAP at theta)
+#  2. Monotone subinterval: [t1', t2'] subset [t1, t2]
+#       => constrained_ub(t1', t2') <= constrained_ub(t1, t2)
+#  3. Full-circle invariance: [0, 2pi] and [-pi, pi] both cover the circle,
+#       so their bounds should be equal (both = sum of sqrt(A^2+B^2) via LAP).
+#  4. Narrow-interval limit: as theta2 - theta1 -> 0,
+#       constrained_ub(theta1, theta2) -> constrained_ub(theta_mid, theta_mid).
+# ---------------------------------------------------------------------------
+
+class TestSO2ConstrainedUb:
+    """Tests for the interval upper bound so2_constrained_ub."""
+
+    @pytest.fixture
+    def driver(self):
+        from mobbrmsd.mobbrmsd_2ddp_so3 import driver_so2
+        return driver_so2
+
+    def _make_flat_coords(self, n_apm, n_mol, seed):
+        """Return (ms_seq, x_flat, y_flat) in Fortran column-major order."""
+        rng = numpy.random.default_rng(seed)
+        n_atoms = n_apm * n_mol
+        x = rng.standard_normal((n_atoms, 2))
+        y = rng.standard_normal((n_atoms, 2))
+        from mobbrmsd.dataclass import molecules
+        mols = molecules(n_apm=n_apm, n_mol=n_mol)
+        m = mobbrmsd(d=2, mols=mols, use_so3=True)
+        # f2py expects arrays in Fortran (column-major) order
+        x_flat = numpy.asfortranarray(x).ravel(order='F').astype(numpy.float64)
+        y_flat = numpy.asfortranarray(y).ravel(order='F').astype(numpy.float64)
+        return m.ms_seq, x_flat, y_flat
+
+    def test_upper_bound_on_point_samples(self, driver):
+        """constrained_ub(t1,t2) >= constrained_ub(t,t) for sampled t in [t1,t2]."""
+        TWO_PI = 2 * numpy.pi
+        rng = numpy.random.default_rng(0)
+        seq, x, y = self._make_flat_coords(n_apm=2, n_mol=3, seed=42)
+        for _ in range(8):
+            t1 = rng.uniform(0.0, TWO_PI)
+            t2 = t1 + rng.uniform(0.1, 1.5)
+            ub = driver.so2_constrained_ub(seq, x, y, t1, t2)
+            for t in numpy.linspace(t1, t2, 30):
+                pt = driver.so2_constrained_ub(seq, x, y, t, t)
+                assert ub >= pt - 1e-10, (
+                    f"upper bound violated: ub={ub:.8f} < point={pt:.8f} "
+                    f"at theta={t:.4f}, interval=[{t1:.4f},{t2:.4f}]"
+                )
+
+    def test_monotone_subinterval(self, driver):
+        """Halving the interval does not increase the bound."""
+        TWO_PI = 2 * numpy.pi
+        rng = numpy.random.default_rng(1)
+        seq, x, y = self._make_flat_coords(n_apm=2, n_mol=4, seed=5)
+        for _ in range(15):
+            t1 = rng.uniform(0.0, numpy.pi)
+            t2 = t1 + rng.uniform(0.1, numpy.pi)
+            mid = 0.5 * (t1 + t2)
+            ub_full = driver.so2_constrained_ub(seq, x, y, t1, t2)
+            ub_left = driver.so2_constrained_ub(seq, x, y, t1, mid)
+            ub_right = driver.so2_constrained_ub(seq, x, y, mid, t2)
+            assert ub_left <= ub_full + 1e-12, (
+                f"monotone violated: left half={ub_left:.8f} > full={ub_full:.8f}"
+            )
+            assert ub_right <= ub_full + 1e-12, (
+                f"monotone violated: right half={ub_right:.8f} > full={ub_full:.8f}"
+            )
+
+    def test_full_circle_invariant(self, driver):
+        """[0, 2pi] and [-pi, pi] both cover the full circle; bounds must be equal."""
+        TWO_PI = 2 * numpy.pi
+        seq, x, y = self._make_flat_coords(n_apm=3, n_mol=3, seed=11)
+        ub_02pi = driver.so2_constrained_ub(seq, x, y, 0.0, TWO_PI)
+        ub_pipi = driver.so2_constrained_ub(seq, x, y, -numpy.pi, numpy.pi)
+        assert ub_02pi == pytest.approx(ub_pipi, rel=1e-10)
+
+    def test_narrow_interval_limit(self, driver):
+        """constrained_ub(t, t+eps) -> constrained_ub(t, t) as eps -> 0."""
+        rng = numpy.random.default_rng(2)
+        seq, x, y = self._make_flat_coords(n_apm=2, n_mol=3, seed=7)
+        for _ in range(5):
+            t = rng.uniform(0.0, 2 * numpy.pi)
+            ub_pt = driver.so2_constrained_ub(seq, x, y, t, t)
+            ub_narrow = driver.so2_constrained_ub(seq, x, y, t, t + 1e-7)
+            assert ub_narrow >= ub_pt - 1e-10
+            assert ub_narrow == pytest.approx(ub_pt, rel=1e-5, abs=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# TestSO2DFS — σ-DFS B&B (so2_run_dfs, 2D analog of mod_so3_dfs)
+#
+# so2_run_dfs(seq, x, y, greedy=False) runs the σ-permutation DFS B&B using
+# F_max = √(A²+B²) as the per-pair cost upper bound.  The solver is exact
+# and must agree with the angle-bisection B&B (so3_run) for all n_mol.
+# ---------------------------------------------------------------------------
+
+class TestSO2DFS:
+    """Tests for the σ-DFS B&B (so2_run_dfs)."""
+
+    @pytest.fixture
+    def driver(self):
+        from mobbrmsd.mobbrmsd_2ddp_so3 import driver_so2
+        return driver_so2
+
+    def _seq(self, n_apm, n_mol):
+        return numpy.array([n_apm, n_mol, 1], dtype=numpy.int32)
+
+    def test_self_rmsd_zero(self, driver):
+        """σ-DFS RMSD of a structure with itself must be zero."""
+        rng = numpy.random.default_rng(10)
+        for n_mol in (2, 3, 4):
+            seq = self._seq(2, n_mol)
+            x = rng.standard_normal((2 * n_mol, 2)).astype(numpy.float64)
+            x_flat = x.ravel(order="F")
+            rmsd = driver.so2_run_dfs(seq, x_flat, x_flat, greedy=False)
+            assert rmsd == pytest.approx(0.0, abs=1e-6), f"n_mol={n_mol}: self-RMSD={rmsd}"
+
+    def test_rmsd_nonneg(self, driver):
+        """σ-DFS RMSD must be non-negative."""
+        rng = numpy.random.default_rng(20)
+        for n_mol in (2, 3, 4, 5):
+            seq = self._seq(2, n_mol)
+            x = rng.standard_normal((2 * n_mol, 2)).astype(numpy.float64)
+            y = rng.standard_normal((2 * n_mol, 2)).astype(numpy.float64)
+            rmsd = driver.so2_run_dfs(seq, x.ravel(order="F"), y.ravel(order="F"), greedy=False)
+            assert rmsd >= 0.0, f"n_mol={n_mol}: RMSD={rmsd}"
+
+    def test_dfs_matches_angle_bisection(self, driver):
+        """σ-DFS and angle-bisection B&B must agree (both are exact solvers)."""
+        rng = numpy.random.default_rng(30)
+        for n_mol in (2, 3, 4, 5):
+            seq = self._seq(2, n_mol)
+            x = rng.standard_normal((2 * n_mol, 2)).astype(numpy.float64)
+            y = rng.standard_normal((2 * n_mol, 2)).astype(numpy.float64)
+            x_flat = x.ravel(order="F")
+            y_flat = y.ravel(order="F")
+            rmsd_dfs  = driver.so2_run_dfs(seq, x_flat, y_flat, greedy=False)
+            rmsd_iso  = driver.so3_run_rmsd(seq, x_flat, y_flat, greedy=False)
+            assert rmsd_dfs == pytest.approx(rmsd_iso, rel=1e-5, abs=1e-6), \
+                f"n_mol={n_mol}: DFS={rmsd_dfs} iso={rmsd_iso}"

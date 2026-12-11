@@ -40,6 +40,7 @@ module mod_so3_bb
   public :: so3_bb_setup
   public :: so3_bb_run
   public :: so3_bb_run_iso
+  public :: so3_bb_run_dfs
   public :: so3_bb_run_joint
   public :: so3_bb_step
   public :: so3_bb_is_done
@@ -53,8 +54,9 @@ module mod_so3_bb
   public :: iso_debug_last_nodes
   public :: iso_best_rot
   public :: so2_interval_max
+  public :: so3_bb_constrained_ub
 
-  ! DFS stack bounds
+  ! DFS stack bounds (σ-DFS stored in W/S arrays)
   integer(IK), parameter :: SO2_MAX_STK = 512_IK
   integer(IK), parameter :: SO2_MAX_NM  = 20_IK
   integer(IK), parameter :: SO2_RFRAME  = 1_IK
@@ -71,6 +73,15 @@ module mod_so3_bb
   integer(IK), parameter :: W_XCOV_BASE  = 2_IK
   integer(IK), parameter :: so3_bb_INDEX_UPPERBOUND = W_UPPERBOUND
   integer(IK), parameter :: MAX_NMOL = 20_IK
+
+  ! σ-DFS stack layout (used by so3_bb_run_dfs with LOCAL stack arrays).
+  ! Frame: n_rem(1) | padding(3) | rem_m(MAX_NMOL) | rem_p(MAX_NMOL) | perm(MAX_NMOL)
+  integer(IK), parameter :: SO2_DFS_MAX_STK = 256_IK
+  integer(IK), parameter :: SO2_DFS_IFRAME  = 4_IK + 3_IK * MAX_NMOL  ! = 64
+  integer(IK), parameter :: SO2_DFS_IO_NREM = 0_IK
+  integer(IK), parameter :: SO2_DFS_IO_REMM = 4_IK
+  integer(IK), parameter :: SO2_DFS_IO_REMP = 4_IK + MAX_NMOL          ! = 24
+  integer(IK), parameter :: SO2_DFS_IO_PERM = 4_IK + 2_IK * MAX_NMOL  ! = 44
 
   ! Q header layout
   integer(IK), parameter :: QI_NKIND  = 1_IK
@@ -493,6 +504,55 @@ contains
     end do
   end subroutine pair_fab_global
 
+  !| Build the n×n interval-max F-matrix for all (mol, pos) pairs.
+  !  F_neg_out(i,j) = -max_{θ ∈ [θ1,θ2]} (A_ij cosθ + B_ij sinθ).
+  pure subroutine build_fa_interval(q, W, nmol, theta_L, theta_R, F_neg_out)
+    integer(IK), intent(in) :: q(*), nmol
+    real(RK),    intent(in) :: W(*), theta_L, theta_R
+    real(RK),    intent(out) :: F_neg_out(nmol, nmol)
+    integer(IK) :: i, j
+    real(RK)    :: F_ij, A_ij, B_ij
+    do i = 1, nmol
+      do j = 1, nmol
+        call pair_fab_global(q, W, i, j, F_ij, A_ij, B_ij)
+        F_neg_out(i, j) = -so2_interval_max(theta_L, theta_R, A_ij, B_ij)
+      end do
+    end do
+  end subroutine build_fa_interval
+
+  !| Upper bound on max_{θ ∈ [θ1,θ2], σ} Σ_i (A cosθ + B sinθ) via LAP on F_interval.
+  subroutine so3_bb_constrained_ub(q, W, nmol, theta1, theta2, ub_out)
+    integer(IK), intent(in)  :: q(*), nmol
+    real(RK),    intent(in)  :: W(*)
+    real(RK),    intent(in)  :: theta1, theta2
+    real(RK),    intent(out) :: ub_out
+    real(RK) :: F_neg(MAX_NMOL, MAX_NMOL)
+    real(RK) :: H_work(MAX_NMOL * 2 + 5)
+    if (nmol < 1 .or. nmol > MAX_NMOL) then; ub_out = RZERO; return; end if
+    call build_fa_interval(q, W, nmol, theta1, theta2, F_neg(1:nmol, 1:nmol))
+    call Hungarian(nmol, nmol, F_neg(1:nmol, 1:nmol), H_work)
+    ub_out = -H_work(1)
+  end subroutine so3_bb_constrained_ub
+
+  !| Choose the row (molecule) in the remaining cost matrix with max (max-min) spread.
+  !  Accepts the NEGATED cost matrix fa_neg[i,j] = -F[i,j]; spread is sign-invariant.
+  !  Ties broken by lowest row index.
+  pure subroutine dfs_select_mol(n, n_ld, fa_neg, mol_idx)
+    integer(IK), intent(in)  :: n, n_ld
+    real(RK),    intent(in)  :: fa_neg(n_ld, *)
+    integer(IK), intent(out) :: mol_idx
+    integer(IK) :: ia
+    real(RK)    :: sprd, max_sprd
+    mol_idx  = 1_IK
+    max_sprd = -RHUGE
+    do ia = 1, n
+      sprd = MAXVAL(fa_neg(ia, 1:n)) - MINVAL(fa_neg(ia, 1:n))
+      if (sprd > max_sprd) then
+        max_sprd = sprd; mol_idx = ia
+      end if
+    end do
+  end subroutine dfs_select_mol
+
   ! ===========================================================================
   !  Main B&B: so3_bb_run_iso
   !
@@ -660,6 +720,141 @@ contains
     iso_best_rot(1, 1) =  c;  iso_best_rot(1, 2) = -s
     iso_best_rot(2, 1) =  s;  iso_best_rot(2, 2) =  c
   end subroutine store_best_rot
+
+  ! ===========================================================================
+  !  so3_bb_run_dfs: σ-DFS B&B with LOCAL stack arrays (2D analog of mod_so3_dfs)
+  !
+  !  Unlike so3_bb_run_iso, the DFS stack is allocated on the local stack
+  !  (dfs_S / dfs_W arrays), so W/S memory layout is unchanged.
+  !
+  !  Algorithm:
+  !  1. Greedy init: Hungarian on global-max F → perm0, val0 = √(ΣA²+ΣB²).
+  !  2. Push root DFS frame (all mols/pos remaining, partial_F_sum=0).
+  !  3. DFS loop:
+  !     a. Pop frame (n_rem, rem_m, rem_p, perm, partial_F_sum).
+  !     b. If n_rem == 0: exact val = √(ΣA²+ΣB²); update best if better.
+  !     c. Else: LAP UB = partial_F_sum + LAP(-F_max_rem). Prune if ≤ best_val.
+  !        Branch: pick mol with max row-spread; push one child per pos.
+  !
+  !  Stack is allocated locally (SO2_DFS_MAX_STK frames × SO2_DFS_IFRAME ints
+  !  + 1 real per frame), so no changes to W/S memory layout are required.
+  !
+  !  UB validity: by triangle inequality √(ΣA)²+(ΣB)² ≤ Σ√(A²+B²) = Σ F_max.
+  ! ===========================================================================
+
+  subroutine so3_bb_run_dfs(q, W, S, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    logical,     intent(in), optional :: greedy
+    integer(IK), intent(in), optional :: max_iter
+    real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
+    logical,     intent(in), optional :: difflim_absolute
+
+    integer(IK) :: nmol, i, k
+    integer(IK) :: n_rem, mol_i, pos_j, j_idx, dfs_stkp, fib, mol_local
+    real(RK)    :: best_val, val, partial_F_sum, lap_ub
+    real(RK)    :: total_A, total_B, A_ij, B_ij, F_ij
+    integer(IK) :: perm(MAX_NMOL), rem_m(MAX_NMOL), rem_p(MAX_NMOL), perm_wk(MAX_NMOL)
+    integer(IK) :: n_nodes
+    real(RK)    :: F_neg(MAX_NMOL, MAX_NMOL), H_work(MAX_NMOL * 2 + 5)
+    integer(IK) :: dfs_S(SO2_DFS_MAX_STK * SO2_DFS_IFRAME)
+    real(RK)    :: dfs_W(SO2_DFS_MAX_STK)
+
+    nmol = q(QI_TNMOL)
+    if (nmol < 1 .or. nmol > MAX_NMOL) return
+    n_nodes = 0_IK
+
+    ! Step 1: Greedy init via LAP on global-max F
+    call build_fa(q, W, nmol, [(i, i=1,nmol)], [(i, i=1,nmol)], F_neg(1:nmol, 1:nmol))
+    call Hungarian_perm(nmol, nmol, F_neg(1:nmol, 1:nmol), H_work, perm_wk(1:nmol))
+    total_A = RZERO; total_B = RZERO
+    do i = 1, nmol
+      call pair_fab_global(q, W, i, perm_wk(i), F_ij, A_ij, B_ij)
+      total_A = total_A + A_ij; total_B = total_B + B_ij
+    end do
+    best_val = SQRT(total_A*total_A + total_B*total_B)
+    W(W_UPPERBOUND) = -best_val
+    S(1:nmol) = perm_wk(1:nmol)
+    call store_best_rot(total_A, total_B)
+
+    ! Step 2: Push root frame
+    dfs_stkp = 1_IK
+    fib = (dfs_stkp - 1_IK) * SO2_DFS_IFRAME + 1_IK
+    dfs_S(fib + SO2_DFS_IO_NREM) = nmol
+    do i = 1, nmol
+      dfs_S(fib + SO2_DFS_IO_REMM + i - 1) = i
+      dfs_S(fib + SO2_DFS_IO_REMP + i - 1) = i
+      dfs_S(fib + SO2_DFS_IO_PERM + i - 1) = perm_wk(i)
+    end do
+    dfs_W(dfs_stkp) = RZERO
+
+    ! Step 3: DFS loop
+    do while (dfs_stkp > 0 .and. dfs_stkp <= SO2_DFS_MAX_STK)
+      fib           = (dfs_stkp - 1_IK) * SO2_DFS_IFRAME + 1_IK
+      n_rem         = dfs_S(fib + SO2_DFS_IO_NREM)
+      partial_F_sum = dfs_W(dfs_stkp)
+      do i = 1, nmol; perm(i) = dfs_S(fib + SO2_DFS_IO_PERM + i - 1); end do
+      do i = 1, n_rem
+        rem_m(i) = dfs_S(fib + SO2_DFS_IO_REMM + i - 1)
+        rem_p(i) = dfs_S(fib + SO2_DFS_IO_REMP + i - 1)
+      end do
+      dfs_stkp = dfs_stkp - 1_IK
+      n_nodes  = n_nodes  + 1_IK
+      best_val = -W(W_UPPERBOUND)
+
+      if (n_rem == 0_IK) then
+        ! Leaf: compute exact val = √((ΣA)²+(ΣB)²) for complete permutation
+        total_A = RZERO; total_B = RZERO
+        do i = 1, nmol
+          call pair_fab_global(q, W, i, perm(i), F_ij, A_ij, B_ij)
+          total_A = total_A + A_ij; total_B = total_B + B_ij
+        end do
+        val = SQRT(total_A*total_A + total_B*total_B)
+        if (val > best_val) then
+          W(W_UPPERBOUND) = -val
+          S(1:nmol) = perm(1:nmol)
+          call store_best_rot(total_A, total_B)
+        end if
+      else
+        ! Internal node: LAP UB on remaining pairs, prune if not promising
+        call build_fa(q, W, n_rem, rem_m(1:n_rem), rem_p(1:n_rem), F_neg(1:n_rem, 1:n_rem))
+        call Hungarian(n_rem, n_rem, F_neg(1:n_rem, 1:n_rem), H_work)
+        lap_ub = -H_work(1)
+        if (partial_F_sum + lap_ub <= best_val) cycle  ! prune
+
+        ! Select molecule with max row-spread for most informative branching
+        call dfs_select_mol(n_rem, MAX_NMOL, F_neg, mol_local)
+        mol_i = rem_m(mol_local)
+
+        ! Push one child per unassigned position
+        do j_idx = 1, n_rem
+          pos_j = rem_p(j_idx)
+          call pair_fab_global(q, W, mol_i, pos_j, F_ij, A_ij, B_ij)
+          if (dfs_stkp >= SO2_DFS_MAX_STK) cycle
+          dfs_stkp = dfs_stkp + 1_IK
+          fib = (dfs_stkp - 1_IK) * SO2_DFS_IFRAME + 1_IK
+          dfs_S(fib + SO2_DFS_IO_NREM) = n_rem - 1_IK
+          k = 0_IK
+          do i = 1, n_rem
+            if (i == mol_local) cycle
+            k = k + 1_IK; dfs_S(fib + SO2_DFS_IO_REMM + k - 1) = rem_m(i)
+          end do
+          k = 0_IK
+          do i = 1, n_rem
+            if (i == j_idx) cycle
+            k = k + 1_IK; dfs_S(fib + SO2_DFS_IO_REMP + k - 1) = rem_p(i)
+          end do
+          do i = 1, nmol; dfs_S(fib + SO2_DFS_IO_PERM + i - 1) = perm(i); end do
+          dfs_S(fib + SO2_DFS_IO_PERM + mol_i - 1) = pos_j
+          dfs_W(dfs_stkp) = partial_F_sum + F_ij
+        end do
+      end if
+    end do
+
+    iso_debug_last_nodes = n_nodes
+    S(so3_bb_statsize(q)) = n_nodes
+  end subroutine so3_bb_run_dfs
 
   ! ===========================================================================
   !  Stubs for the joint/step variants (σ-DFS covers all use cases for 2D)

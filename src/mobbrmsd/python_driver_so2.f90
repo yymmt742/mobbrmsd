@@ -28,6 +28,8 @@ module driver_so2
   public so3_kruskal_mst
   public so3_prim_mst
   public so3_boruvka_mst
+  public so2_constrained_ub
+  public so2_run_dfs
 
 contains
 !   return attributes
@@ -912,5 +914,125 @@ contains
     n_iso = iso_debug_last_nodes
     n_dfs = 0_IK
   end subroutine so3_get_last_node_counts
+
+!| Compute the interval upper bound: max_{θ ∈ [theta1,theta2], σ} Σ_i (A_iσ(i) cosθ + B_iσ(i) sinθ).
+!  Returns the LAP(F_interval) value: max_σ Σ_i F_interval[i,σ(i)],
+!  where F_interval[i,j] = max_{θ ∈ [theta1,theta2]} (A_ij cosθ + B_ij sinθ).
+  subroutine so2_constrained_ub(l, seq, X, Y, theta1, theta2, ub_out)
+    integer(IK), intent(in)  :: l
+    integer(IK), intent(in)  :: seq(l)
+    real(RK),    intent(in)  :: X(*), Y(*)
+    real(RK),    intent(in)  :: theta1, theta2
+    real(RK),    intent(out) :: ub_out
+
+    type(so3_bb)                      :: solver
+    type(so3_bb_mol_spec), allocatable :: spec(:)
+    real(RK),    allocatable          :: W(:)
+    integer(IK), allocatable          :: S(:)
+    integer(IK) :: n_kinds, k, i, n, m, s_, ns
+
+    n_kinds = 0_IK; i = 1_IK
+    do while (i < l)
+      n  = max(seq(i),         1_IK)
+      s_ = max(seq(i + 2_IK),  1_IK)
+      ns = n * (s_ - 1_IK)
+      n_kinds = n_kinds + 1_IK
+      i = i + 3_IK + ns
+    end do
+
+    allocate(spec(n_kinds))
+    k = 0_IK; i = 1_IK
+    do while (i < l)
+      k  = k + 1_IK
+      n  = max(seq(i),         1_IK)
+      m  = max(seq(i + 1_IK),  1_IK)
+      s_ = max(seq(i + 2_IK),  1_IK)
+      ns = n * (s_ - 1_IK)
+      spec(k)%napm = n; spec(k)%nmol = m; spec(k)%nsym = s_
+      if (s_ > 1_IK .and. ns > 0_IK) then
+        allocate(spec(k)%sym(n, s_ - 1_IK))
+        spec(k)%sym = RESHAPE(seq(i + 3_IK:i + 2_IK + ns), [n, s_ - 1_IK])
+      end if
+      i = i + 3_IK + ns
+    end do
+
+    call so3_bb_init(solver, n_kinds, spec)
+    deallocate(spec)
+
+    allocate(W(so3_bb_memsize(solver%q)))
+    allocate(S(so3_bb_statsize(solver%q)))
+
+    call so3_bb_setup(solver%q, W, S, X, Y)
+    call so3_bb_constrained_ub(solver%q, W, so3_bb_total_nmol(solver%q), theta1, theta2, ub_out)
+
+    deallocate(W, S)
+    call so3_bb_destroy(solver)
+  end subroutine so2_constrained_ub
+
+!| Run σ-DFS B&B (so3_bb_run_dfs) for one structural pair; return RMSD.
+!  Equivalent to so3_run_rmsd but branches on permutations (σ-DFS) rather
+!  than angle intervals.  Uses F_max = √(A²+B²) as UB cost per pair.
+  subroutine so2_run_dfs(l, seq, X, Y, greedy, rmsd)
+    integer(IK), intent(in)  :: l
+    integer(IK), intent(in)  :: seq(l)
+    real(RK),    intent(in)  :: X(*)
+    real(RK),    intent(in)  :: Y(*)
+    logical,     intent(in)  :: greedy
+    real(RK),    intent(out) :: rmsd
+
+    type(so3_bb)                        :: solver
+    type(so3_bb_mol_spec), allocatable  :: spec(:)
+    real(RK),    allocatable            :: W(:)
+    integer(IK), allocatable            :: S(:)
+    real(RK)    :: g_total
+    integer(IK) :: n_total_atoms, n_kinds, k, i, n, m, s_, ns
+
+    n_kinds = 0_IK; i = 1_IK
+    do while (i < l)
+      n  = max(seq(i),        1_IK)
+      s_ = max(seq(i + 2_IK), 1_IK)
+      ns = n * (s_ - 1_IK)
+      n_kinds = n_kinds + 1_IK
+      i = i + 3_IK + ns
+    end do
+
+    allocate(spec(n_kinds))
+    k = 0_IK; i = 1_IK
+    do while (i < l)
+      k  = k + 1_IK
+      n  = max(seq(i),        1_IK)
+      m  = max(seq(i + 1_IK), 1_IK)
+      s_ = max(seq(i + 2_IK), 1_IK)
+      ns = n * (s_ - 1_IK)
+      spec(k)%napm = n; spec(k)%nmol = m; spec(k)%nsym = s_
+      if (s_ > 1_IK .and. ns > 0_IK) then
+        allocate(spec(k)%sym(n, s_ - 1_IK))
+        spec(k)%sym = RESHAPE(seq(i + 3_IK:i + 2_IK + ns), [n, s_ - 1_IK])
+      end if
+      i = i + 3_IK + ns
+    end do
+
+    call so3_bb_init(solver, n_kinds, spec)
+    deallocate(spec)
+
+    allocate(W(so3_bb_memsize(solver%q)))
+    allocate(S(so3_bb_statsize(solver%q)))
+
+    call so3_bb_setup(solver%q, W, S, X, Y)
+    g_total       = so3_bb_gtotal(solver%q, W)
+    n_total_atoms = so3_bb_total_natm(solver%q)
+
+    call so3_bb_run_dfs(solver%q, W, S)
+
+    if (n_total_atoms > 0_IK) then
+      rmsd = sqrt(max(ZERO, (g_total + 2.0_RK * so3_bb_upperbound(solver%q, W)) &
+                           & / real(n_total_atoms, RK)))
+    else
+      rmsd = ZERO
+    end if
+
+    deallocate(W, S)
+    call so3_bb_destroy(solver)
+  end subroutine so2_run_dfs
 
 end module driver_so2
