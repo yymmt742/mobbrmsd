@@ -29,8 +29,12 @@
 module mod_so3_bb
   use mod_so2_dfs, only: &
       SO2_DFS_MAX_STK, SO2_DFS_MAX_NM, SO2_DFS_RFRAME, SO2_DFS_IFRAME, &
-      SO2_DFS_IO_NREM, SO2_DFS_IO_REMM, SO2_DFS_IO_REMP, SO2_DFS_IO_PERM, &
-      so2_dfs_memsize_r, so2_dfs_memsize_i, dfs_select_mol
+      SO2_DFS_RO_THETA_LO, SO2_DFS_RO_THETA_HI, SO2_DFS_RO_APREF, SO2_DFS_RO_BPREF, &
+      SO2_DFS_RO_FA, &
+      SO2_DFS_IO_NREM, SO2_DFS_IO_SLVL, SO2_DFS_IO_FAOK, SO2_DFS_IO_THDP, &
+      SO2_DFS_IO_REMM, SO2_DFS_IO_REMP, SO2_DFS_IO_PERM, &
+      so2_dfs_memsize_r, so2_dfs_memsize_i, so2_interval_max, &
+      dfs_select_mol, dfs_delete_row, dfs_delete_col
   use mod_dimspec_functions, only: D, DD, compute_com
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_rotation, only: estimate_rotation, rotation_worksize
@@ -69,7 +73,9 @@ module mod_so3_bb
   integer(IK), parameter :: W_UPPERBOUND = 1_IK
   integer(IK), parameter :: W_XCOV_BASE  = 2_IK
   integer(IK), parameter :: so3_bb_INDEX_UPPERBOUND = W_UPPERBOUND
-  integer(IK), parameter :: MAX_NMOL = SO2_DFS_MAX_NM   ! = 20
+  integer(IK), parameter :: MAX_NMOL    = SO2_DFS_MAX_NM  ! = 20
+  ! θ-bisection depth before switching to σ-branching (mirror of D_INIT=4 in 3D)
+  integer(IK), parameter :: THDEP_INIT  = 4_IK
 
   ! Q header layout
   integer(IK), parameter :: QI_NKIND  = 1_IK
@@ -396,28 +402,6 @@ contains
   end function so3_bb_is_done
 
   ! ===========================================================================
-  !  Interval upper bound (exposed for testing / future θ-bisection extension)
-  ! ===========================================================================
-
-  pure function so2_interval_max(theta1, theta2, A, B) result(res)
-    real(RK), intent(in) :: theta1, theta2, A, B
-    real(RK) :: res, R, phi, phi_n, f1, f2
-    real(RK), parameter :: TWO_PI = 6.283185307179586476925286766559_RK
-    R = SQRT(A*A + B*B)
-    if (R < TINY(R)) then; res = RZERO; return; end if
-    phi = ATAN2(B, A)
-    phi_n = phi
-    if (phi_n < theta1) phi_n = phi_n + TWO_PI
-    if (phi_n <= theta2) then
-      res = R
-    else
-      f1 = A*COS(theta1) + B*SIN(theta1)
-      f2 = A*COS(theta2) + B*SIN(theta2)
-      res = MAX(f1, f2)
-    end if
-  end function so2_interval_max
-
-  ! ===========================================================================
   !  Build the n×n F-matrix (global θ-max) for a set of (mol, pos) pairs.
   ! ===========================================================================
 
@@ -491,6 +475,22 @@ contains
     end do
   end subroutine build_fa_interval
 
+  !| Build Fa(i,j) = so2_interval_max(tlo, thi, A_ij, B_ij) for specific rem lists.
+  pure subroutine build_fa_interval_rem(q, W, n_rem, rem_m, rem_p, tlo, thi, Fa_out)
+    integer(IK), intent(in) :: q(*), n_rem
+    integer(IK), intent(in) :: rem_m(n_rem), rem_p(n_rem)
+    real(RK),    intent(in) :: W(*), tlo, thi
+    real(RK),    intent(out) :: Fa_out(MAX_NMOL, MAX_NMOL)
+    integer(IK) :: i, j
+    real(RK)    :: F_ij, A_ij, B_ij
+    do j = 1, n_rem
+      do i = 1, n_rem
+        call pair_fab_global(q, W, rem_m(i), rem_p(j), F_ij, A_ij, B_ij)
+        Fa_out(i, j) = so2_interval_max(tlo, thi, A_ij, B_ij)
+      end do
+    end do
+  end subroutine build_fa_interval_rem
+
   !| Upper bound on max_{θ ∈ [θ1,θ2], σ} Σ_i (A cosθ + B sinθ) via LAP on F_interval.
   subroutine so3_bb_constrained_ub(q, W, nmol, theta1, theta2, ub_out)
     integer(IK), intent(in)  :: q(*), nmol
@@ -525,133 +525,15 @@ contains
     integer(IK), intent(in)           :: q(*)
     real(RK),    intent(inout)        :: W(*)
     integer(IK), intent(inout)        :: S(*)
-    real(RK),    intent(in)           :: X(*), Y(*)
+    real(RK),    intent(in)           :: X(*), Y(*)   ! unused; kept for interface compat
     logical,     intent(in), optional :: greedy
     integer(IK), intent(in), optional :: max_iter
     real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
     logical,     intent(in), optional :: difflim_absolute
-    integer(IK) :: nmol, i, j, k
-    integer(IK) :: n_rem, mol_i, pos_j, j_idx
-    integer(IK) :: stkp, s_stkp_pos, s_dfs_pos, w_dfs_pos
-    integer(IK) :: frame_i_base, frame_r_base
-    real(RK)    :: best_val, val, partial_F_sum, lap_ub
-    real(RK)    :: total_A, total_B, A_ij, B_ij, F_ij
-    integer(IK) :: perm(MAX_NMOL), rem_m(MAX_NMOL), rem_p(MAX_NMOL), perm_wk(MAX_NMOL)
-    integer(IK) :: n_nodes, iter_limit
-    real(RK)    :: F_neg(MAX_NMOL, MAX_NMOL), H_work(MAX_NMOL * 2 + 5)
-
-    nmol = q(QI_TNMOL)
-    if (nmol < 1 .or. nmol > MAX_NMOL) return
-
-    iter_limit = HUGE(0_IK)
-    if (PRESENT(max_iter)) iter_limit = max_iter
-
-    s_stkp_pos = s_stkp(q)
-    s_dfs_pos  = s_dfs_base(q)
-    w_dfs_pos  = w_dfs_base(q)
-    n_nodes    = 0_IK
-
-    ! ---- Step 1: Greedy initialization via Hungarian on full F ----
-    call build_fa(q, W, nmol, [(i, i=1,nmol)], [(i, i=1,nmol)], F_neg(1:nmol,1:nmol))
-    call Hungarian_perm(nmol, nmol, F_neg(1:nmol,1:nmol), H_work, perm_wk(1:nmol))
-    total_A = RZERO; total_B = RZERO
-    do i = 1, nmol
-      j = perm_wk(i)
-      call pair_fab_global(q, W, i, j, F_ij, A_ij, B_ij)
-      total_A = total_A + A_ij; total_B = total_B + B_ij
-    end do
-    best_val = SQRT(total_A*total_A + total_B*total_B)
-    W(W_UPPERBOUND) = -best_val
-    S(1:nmol) = perm_wk(1:nmol)
-    call store_best_rot(total_A, total_B)
-
-    ! ---- Step 2: Push root frame ----
-    stkp = 1_IK
-    S(s_stkp_pos) = stkp
-    frame_i_base = s_dfs_pos + (stkp-1)*SO2_DFS_IFRAME
-    frame_r_base = w_dfs_pos + (stkp-1)*SO2_DFS_RFRAME
-
-    S(frame_i_base + SO2_DFS_IO_NREM) = nmol
-    do i = 1, nmol
-      S(frame_i_base + SO2_DFS_IO_REMM + i - 1) = i
-      S(frame_i_base + SO2_DFS_IO_REMP + i - 1) = i
-      S(frame_i_base + SO2_DFS_IO_PERM + i - 1) = perm_wk(i)
-    end do
-    W(frame_r_base) = RZERO
-
-    ! ---- Step 3: DFS loop ----
-    do while (stkp > 0 .and. stkp <= SO2_DFS_MAX_STK .and. n_nodes < iter_limit)
-      frame_i_base  = s_dfs_pos + (stkp-1)*SO2_DFS_IFRAME
-      frame_r_base  = w_dfs_pos + (stkp-1)*SO2_DFS_RFRAME
-      n_rem         = S(frame_i_base + SO2_DFS_IO_NREM)
-      partial_F_sum = W(frame_r_base)
-      do i = 1, nmol
-        perm(i)  = S(frame_i_base + SO2_DFS_IO_PERM + i - 1)
-      end do
-      do i = 1, n_rem
-        rem_m(i) = S(frame_i_base + SO2_DFS_IO_REMM + i - 1)
-        rem_p(i) = S(frame_i_base + SO2_DFS_IO_REMP + i - 1)
-      end do
-      stkp = stkp - 1_IK
-      S(s_stkp_pos) = stkp
-      n_nodes = n_nodes + 1_IK
-      best_val = -W(W_UPPERBOUND)
-
-      if (n_rem == 0_IK) then
-        total_A = RZERO; total_B = RZERO
-        do i = 1, nmol
-          call pair_fab_global(q, W, i, perm(i), F_ij, A_ij, B_ij)
-          total_A = total_A + A_ij; total_B = total_B + B_ij
-        end do
-        val = SQRT(total_A*total_A + total_B*total_B)
-        if (val > best_val) then
-          W(W_UPPERBOUND) = -val
-          S(1:nmol) = perm(1:nmol)
-          call store_best_rot(total_A, total_B)
-        end if
-      else
-        call build_fa(q, W, n_rem, rem_m(1:n_rem), rem_p(1:n_rem), F_neg(1:n_rem, 1:n_rem))
-        call Hungarian(n_rem, n_rem, F_neg(1:n_rem, 1:n_rem), H_work)
-        lap_ub = -H_work(1)
-        if (partial_F_sum + lap_ub <= best_val) cycle
-
-        mol_i = rem_m(1)
-        do j_idx = 1, n_rem
-          pos_j = rem_p(j_idx)
-          call pair_fab_global(q, W, mol_i, pos_j, F_ij, A_ij, B_ij)
-          if (partial_F_sum + F_ij + lap_ub - F_neg(1, j_idx) <= best_val) cycle
-
-          if (stkp >= SO2_DFS_MAX_STK) cycle
-          stkp = stkp + 1_IK
-          S(s_stkp_pos) = stkp
-          frame_i_base = s_dfs_pos + (stkp-1)*SO2_DFS_IFRAME
-          frame_r_base = w_dfs_pos + (stkp-1)*SO2_DFS_RFRAME
-
-          S(frame_i_base + SO2_DFS_IO_NREM) = n_rem - 1_IK
-          do i = 1, n_rem - 1
-            S(frame_i_base + SO2_DFS_IO_REMM + i - 1) = rem_m(i + 1)
-          end do
-          k = 0_IK
-          do i = 1, n_rem
-            if (i == j_idx) cycle
-            k = k + 1_IK
-            S(frame_i_base + SO2_DFS_IO_REMP + k - 1) = rem_p(i)
-          end do
-          do i = 1, nmol
-            S(frame_i_base + SO2_DFS_IO_PERM + i - 1) = perm(i)
-          end do
-          S(frame_i_base + SO2_DFS_IO_PERM + mol_i - 1) = pos_j
-          W(frame_r_base) = partial_F_sum + F_ij
-        end do
-      end if
-    end do
-
-    S(so3_bb_statsize(q)) = S(so3_bb_statsize(q)) + n_nodes
-    iso_debug_last_nodes  = S(so3_bb_statsize(q))
-
+    call dfs_so2_joint(q, W, S, max_iter=max_iter)
   end subroutine so3_bb_run_iso
 
-  !| Store the best 2×2 rotation matrix for A cosθ + B sinθ, θ* = atan2(B,A).
+  !| Store R(θ*) where θ* = atan2(B, A).
   subroutine store_best_rot(A, B)
     real(RK), intent(in) :: A, B
     real(RK) :: R, c, s
@@ -665,11 +547,299 @@ contains
     iso_best_rot(2, 1) =  s;  iso_best_rot(2, 2) =  c
   end subroutine store_best_rot
 
+  !| Store R(theta) where theta is the optimal angle found within [tlo, thi] for A cosθ + B sinθ.
+  subroutine update_best_rot_interval(A, B, tlo, thi)
+    real(RK), intent(in) :: A, B, tlo, thi
+    real(RK), parameter :: TWO_PI = 6.283185307179586476925286766559_RK
+    real(RK) :: R, phi, phi_n, f1, f2, theta_act, c, s
+    R = SQRT(A*A + B*B)
+    if (R < TINY(R)) then
+      iso_best_rot = RESHAPE([RONE, RZERO, RZERO, RONE], [2, 2])
+      return
+    end if
+    phi   = ATAN2(B, A)
+    phi_n = phi
+    if (phi_n < tlo) phi_n = phi_n + TWO_PI
+    if (phi_n <= thi) then
+      theta_act = phi
+    else
+      f1 = A*COS(tlo) + B*SIN(tlo)
+      f2 = A*COS(thi) + B*SIN(thi)
+      if (f1 >= f2) then; theta_act = tlo; else; theta_act = thi; end if
+    end if
+    c = COS(theta_act); s = SIN(theta_act)
+    iso_best_rot(1, 1) =  c;  iso_best_rot(1, 2) = -s
+    iso_best_rot(2, 1) =  s;  iso_best_rot(2, 2) =  c
+  end subroutine update_best_rot_interval
+
   ! ===========================================================================
-  !  dfs_so2_resume: continue a paused DFS from saved W/S state.
+  !  dfs_so2_joint: joint σ+θ DFS — called by so3_bb_run_iso.
   !
-  !  Called by so3_bb_step.  Runs at most `max_iter` nodes from the current
-  !  stkp saved in S, then saves state back.  No-op if stkp == 0 (done).
+  !  W/S memory is initialized from scratch.  Uses the frame layout from
+  !  mod_so2_dfs:  real header (θ_lo,θ_hi,A_pref,B_pref) + Fa matrix;
+  !  integer header (n_rem,slvl,fa_ok,thdp) + rem_m,rem_p,perm arrays.
+  !
+  !  At each node:
+  !    UB = so2_interval_max(θ, A_pref, B_pref) + LAP_max(Fa_rem)
+  !    If thdp < THDEP_INIT and n_rem > 0  → θ-bisect (thdp+1, fa_ok=0)
+  !    Elif n_rem > 0                        → σ-branch  (thdp=0, fa_ok=1)
+  !    Else (leaf)                           → update if val_leaf > best_val
+  ! ===========================================================================
+
+  subroutine dfs_so2_joint(q, W, S, max_iter)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    integer(IK), intent(in), optional :: max_iter
+
+    real(RK),    parameter :: PI    = 3.14159265358979323846_RK
+    real(RK),    parameter :: TOL   = 1.0E-10_RK
+
+    integer(IK) :: ntot, i, j, ia, ia_l, ib, ib_l, jj
+    integer(IK) :: n_nodes, iter_limit, stkp
+    integer(IK) :: s_stkp_pos, s_dfs_pos, w_dfs_pos
+    integer(IK) :: fr_i, fr_r, ch_i, ch_r
+    integer(IK) :: fr_nr, fr_slvl, fr_faok, fr_thdp
+    integer(IK) :: fr_rm(MAX_NMOL), fr_rp(MAX_NMOL), fr_pm(MAX_NMOL)
+    real(RK)    :: fr_tlo, fr_thi, fr_ap, fr_bp
+    real(RK)    :: fr_Fa(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: Fa_neg(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: Fa_no_mol(MAX_NMOL, MAX_NMOL), Fa_ch(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: H_work(MAX_NMOL * 2 + 5)
+    integer(IK) :: lap_perm(MAX_NMOL)
+    real(RK)    :: cu_pref, xl_rem, ub, val_leaf, best_val
+    real(RK)    :: A_ij, B_ij, F_ij, theta_mid
+    integer(IK) :: mol_idx, mol_g
+    integer(IK) :: rm_nx(MAX_NMOL), rp_nx(MAX_NMOL), pm_nx(MAX_NMOL)
+    real(RK)    :: total_A, total_B
+
+    ntot = q(QI_TNMOL)
+    if (ntot < 1 .or. ntot > MAX_NMOL) return
+
+    iter_limit = HUGE(0_IK)
+    if (PRESENT(max_iter)) iter_limit = max_iter
+
+    s_stkp_pos = s_stkp(q)
+    s_dfs_pos  = s_dfs_base(q)
+    w_dfs_pos  = w_dfs_base(q)
+
+    n_nodes = 0_IK
+    S(so3_bb_statsize(q)) = 0_IK
+
+    ! Greedy warmstart: Hungarian on global-max F
+    call build_fa(q, W, ntot, [(i, i=1,ntot)], [(i, i=1,ntot)], Fa_neg(1:ntot, 1:ntot))
+    ! Fa_neg currently holds -F_max; call Hungarian to get greedy perm
+    call Hungarian_perm(ntot, ntot, Fa_neg(1:ntot, 1:ntot), H_work, lap_perm(1:ntot))
+    ! Fa_neg(i,j) = -F_max[i,j]; convert to Fa = F_max for the root frame
+    fr_Fa(1:ntot, 1:ntot) = -Fa_neg(1:ntot, 1:ntot)
+    total_A = RZERO; total_B = RZERO
+    do i = 1, ntot
+      call pair_fab_global(q, W, i, lap_perm(i), F_ij, A_ij, B_ij)
+      total_A = total_A + A_ij; total_B = total_B + B_ij
+    end do
+    best_val = SQRT(total_A*total_A + total_B*total_B)
+    W(W_UPPERBOUND) = -best_val
+    S(1:ntot) = lap_perm(1:ntot)
+    call store_best_rot(total_A, total_B)
+
+    ! Push root frame
+    stkp = 1_IK
+    S(s_stkp_pos) = stkp
+    fr_i = s_dfs_pos + (stkp - 1_IK) * SO2_DFS_IFRAME
+    fr_r = w_dfs_pos + (stkp - 1_IK) * SO2_DFS_RFRAME
+    W(fr_r + SO2_DFS_RO_THETA_LO) = -PI
+    W(fr_r + SO2_DFS_RO_THETA_HI) =  PI
+    W(fr_r + SO2_DFS_RO_APREF)    = RZERO
+    W(fr_r + SO2_DFS_RO_BPREF)    = RZERO
+    do j = 1, ntot
+      do i = 1, ntot
+        W(fr_r + SO2_DFS_RO_FA + (j-1)*MAX_NMOL + (i-1)) = fr_Fa(i, j)
+      end do
+    end do
+    S(fr_i + SO2_DFS_IO_NREM) = ntot
+    S(fr_i + SO2_DFS_IO_SLVL) = 0_IK
+    S(fr_i + SO2_DFS_IO_FAOK) = 1_IK
+    S(fr_i + SO2_DFS_IO_THDP) = 0_IK
+    do i = 1, ntot
+      S(fr_i + SO2_DFS_IO_REMM + (i-1)) = i
+      S(fr_i + SO2_DFS_IO_REMP + (i-1)) = i
+      S(fr_i + SO2_DFS_IO_PERM + (i-1)) = lap_perm(i)
+    end do
+
+    ! Main DFS loop
+    do while (stkp > 0 .and. stkp <= SO2_DFS_MAX_STK .and. n_nodes < iter_limit)
+
+      fr_i = s_dfs_pos + (stkp - 1_IK) * SO2_DFS_IFRAME
+      fr_r = w_dfs_pos + (stkp - 1_IK) * SO2_DFS_RFRAME
+
+      fr_tlo  = W(fr_r + SO2_DFS_RO_THETA_LO)
+      fr_thi  = W(fr_r + SO2_DFS_RO_THETA_HI)
+      fr_ap   = W(fr_r + SO2_DFS_RO_APREF)
+      fr_bp   = W(fr_r + SO2_DFS_RO_BPREF)
+      fr_nr   = S(fr_i + SO2_DFS_IO_NREM)
+      fr_slvl = S(fr_i + SO2_DFS_IO_SLVL)
+      fr_faok = S(fr_i + SO2_DFS_IO_FAOK)
+      fr_thdp = S(fr_i + SO2_DFS_IO_THDP)
+      do i = 1, fr_nr
+        fr_rm(i) = S(fr_i + SO2_DFS_IO_REMM + (i-1))
+        fr_rp(i) = S(fr_i + SO2_DFS_IO_REMP + (i-1))
+      end do
+      do i = 1, ntot
+        fr_pm(i) = S(fr_i + SO2_DFS_IO_PERM + (i-1))
+      end do
+      if (fr_nr > 0 .and. fr_faok /= 0) then
+        do j = 1, fr_nr
+          do i = 1, fr_nr
+            fr_Fa(i, j) = W(fr_r + SO2_DFS_RO_FA + (j-1)*MAX_NMOL + (i-1))
+          end do
+        end do
+      end if
+      stkp = stkp - 1_IK
+      S(s_stkp_pos) = stkp
+      n_nodes = n_nodes + 1_IK
+
+      ! Lazy Fa rebuild after θ-bisect
+      if (fr_nr > 0 .and. fr_faok == 0) then
+        call build_fa_interval_rem(q, W, fr_nr, fr_rm(1:fr_nr), fr_rp(1:fr_nr), &
+                                   fr_tlo, fr_thi, fr_Fa)
+      end if
+
+      ! UB = cu_pref + xL_rem
+      cu_pref = so2_interval_max(fr_tlo, fr_thi, fr_ap, fr_bp)
+      best_val = -W(W_UPPERBOUND)
+      if (fr_nr > 0) then
+        do j = 1, fr_nr
+          do i = 1, fr_nr
+            Fa_neg(i, j) = -fr_Fa(i, j)
+          end do
+        end do
+        call Hungarian(fr_nr, fr_nr, Fa_neg(1:fr_nr, 1:fr_nr), H_work)
+        xl_rem = -H_work(1)
+        ub = cu_pref + xl_rem
+      else
+        ub = cu_pref
+      end if
+      if (ub <= best_val + TOL) cycle  ! prune
+
+      if (fr_thdp < THDEP_INIT .and. fr_nr > 0) then
+        ! θ-bisect: push [lo,mid] and [mid,hi] children; fa_ok=0 (lazy rebuild)
+        theta_mid = (fr_tlo + fr_thi) * 0.5_RK
+        if (stkp <= SO2_DFS_MAX_STK - 2) then
+          ! Push [mid,hi] first (LIFO → explored second)
+          call push_th_child(theta_mid, fr_thi)
+          ! Push [lo,mid] on top (explored first)
+          call push_th_child(fr_tlo, theta_mid)
+        end if
+
+      else if (fr_nr > 0) then
+        ! σ-branch: pick molecule with max row-spread in Fa
+        call dfs_select_mol(fr_nr, MAX_NMOL, fr_Fa, mol_idx)
+        mol_g = fr_rm(mol_idx)
+
+        ! Fa_no_mol = fr_Fa with row mol_idx deleted
+        call dfs_delete_row(fr_nr, MAX_NMOL, fr_Fa, mol_idx, Fa_no_mol)
+
+        ! rm_nx = fr_rm without entry mol_idx
+        ia_l = 0_IK
+        do ia = 1, fr_nr
+          if (ia == mol_idx) cycle
+          ia_l = ia_l + 1_IK; rm_nx(ia_l) = fr_rm(ia)
+        end do
+
+        ! Push one child per remaining position
+        do ib = 1, fr_nr
+          call pair_fab_global(q, W, mol_g, fr_rp(ib), F_ij, A_ij, B_ij)
+          ! rp_nx = fr_rp without entry ib
+          ib_l = 0_IK
+          do jj = 1, fr_nr
+            if (jj == ib) cycle
+            ib_l = ib_l + 1_IK; rp_nx(ib_l) = fr_rp(jj)
+          end do
+          ! Fa_ch = Fa_no_mol with column ib deleted
+          call dfs_delete_col(fr_nr - 1_IK, fr_nr, MAX_NMOL, Fa_no_mol, ib, Fa_ch)
+          pm_nx(1:ntot) = fr_pm(1:ntot); pm_nx(mol_g) = fr_rp(ib)
+          if (stkp >= SO2_DFS_MAX_STK) exit
+          call push_sigma_child(fr_nr - 1_IK, fr_slvl + 1_IK, rm_nx, rp_nx, pm_nx, &
+                                fr_ap + A_ij, fr_bp + B_ij, Fa_ch)
+        end do
+
+      else
+        ! Leaf (n_rem=0): cu_pref is the exact val for this σ+interval
+        val_leaf = cu_pref
+        best_val = -W(W_UPPERBOUND)
+        if (val_leaf > best_val) then
+          W(W_UPPERBOUND) = -val_leaf
+          S(1:ntot) = fr_pm(1:ntot)
+          call update_best_rot_interval(fr_ap, fr_bp, fr_tlo, fr_thi)
+        end if
+      end if
+
+    end do
+
+    S(so3_bb_statsize(q)) = S(so3_bb_statsize(q)) + n_nodes
+    iso_debug_last_nodes  = S(so3_bb_statsize(q))
+
+  contains
+
+    subroutine push_th_child(tlo_c, thi_c)
+      real(RK), intent(in) :: tlo_c, thi_c
+      stkp = stkp + 1_IK
+      S(s_stkp_pos) = stkp
+      ch_i = s_dfs_pos + (stkp - 1_IK) * SO2_DFS_IFRAME
+      ch_r = w_dfs_pos + (stkp - 1_IK) * SO2_DFS_RFRAME
+      W(ch_r + SO2_DFS_RO_THETA_LO) = tlo_c
+      W(ch_r + SO2_DFS_RO_THETA_HI) = thi_c
+      W(ch_r + SO2_DFS_RO_APREF)    = fr_ap
+      W(ch_r + SO2_DFS_RO_BPREF)    = fr_bp
+      ! fa_ok=0: Fa not stored (lazy rebuild on pop)
+      S(ch_i + SO2_DFS_IO_NREM) = fr_nr
+      S(ch_i + SO2_DFS_IO_SLVL) = fr_slvl
+      S(ch_i + SO2_DFS_IO_FAOK) = 0_IK
+      S(ch_i + SO2_DFS_IO_THDP) = fr_thdp + 1_IK
+      do i = 1, fr_nr
+        S(ch_i + SO2_DFS_IO_REMM + (i-1)) = fr_rm(i)
+        S(ch_i + SO2_DFS_IO_REMP + (i-1)) = fr_rp(i)
+      end do
+      do i = 1, ntot
+        S(ch_i + SO2_DFS_IO_PERM + (i-1)) = fr_pm(i)
+      end do
+    end subroutine push_th_child
+
+    subroutine push_sigma_child(nr_c, slvl_c, rm_c, rp_c, pm_c, ap_c, bp_c, Fa_c)
+      integer(IK), intent(in) :: nr_c, slvl_c
+      integer(IK), intent(in) :: rm_c(*), rp_c(*), pm_c(*)
+      real(RK),    intent(in) :: ap_c, bp_c
+      real(RK),    intent(in) :: Fa_c(MAX_NMOL, *)
+      stkp = stkp + 1_IK
+      S(s_stkp_pos) = stkp
+      ch_i = s_dfs_pos + (stkp - 1_IK) * SO2_DFS_IFRAME
+      ch_r = w_dfs_pos + (stkp - 1_IK) * SO2_DFS_RFRAME
+      W(ch_r + SO2_DFS_RO_THETA_LO) = fr_tlo
+      W(ch_r + SO2_DFS_RO_THETA_HI) = fr_thi
+      W(ch_r + SO2_DFS_RO_APREF)    = ap_c
+      W(ch_r + SO2_DFS_RO_BPREF)    = bp_c
+      do j = 1, nr_c
+        do i = 1, nr_c
+          W(ch_r + SO2_DFS_RO_FA + (j-1)*MAX_NMOL + (i-1)) = Fa_c(i, j)
+        end do
+      end do
+      S(ch_i + SO2_DFS_IO_NREM) = nr_c
+      S(ch_i + SO2_DFS_IO_SLVL) = slvl_c
+      S(ch_i + SO2_DFS_IO_FAOK) = 1_IK
+      S(ch_i + SO2_DFS_IO_THDP) = 0_IK     ! restart θ-bisection at new σ-level
+      do i = 1, nr_c
+        S(ch_i + SO2_DFS_IO_REMM + (i-1)) = rm_c(i)
+        S(ch_i + SO2_DFS_IO_REMP + (i-1)) = rp_c(i)
+      end do
+      do i = 1, ntot
+        S(ch_i + SO2_DFS_IO_PERM + (i-1)) = pm_c(i)
+      end do
+    end subroutine push_sigma_child
+
+  end subroutine dfs_so2_joint
+
+  ! ===========================================================================
+  !  dfs_so2_resume: continue a paused joint DFS from saved W/S state.
   ! ===========================================================================
 
   subroutine dfs_so2_resume(q, W, S, max_iter)
@@ -678,92 +848,167 @@ contains
     integer(IK), intent(inout) :: S(*)
     integer(IK), intent(in)    :: max_iter
 
-    integer(IK) :: nmol, i, k
-    integer(IK) :: n_rem, mol_i, pos_j, j_idx
-    integer(IK) :: stkp, s_stkp_pos, s_dfs_pos, w_dfs_pos
-    integer(IK) :: frame_i_base, frame_r_base
-    real(RK)    :: best_val, val, partial_F_sum, lap_ub
-    real(RK)    :: total_A, total_B, A_ij, B_ij, F_ij
-    integer(IK) :: perm(MAX_NMOL), rem_m(MAX_NMOL), rem_p(MAX_NMOL)
-    integer(IK) :: n_nodes
-    real(RK)    :: F_neg(MAX_NMOL, MAX_NMOL), H_work(MAX_NMOL * 2 + 5)
+    real(RK),    parameter :: TOL = 1.0E-10_RK
 
-    nmol = q(QI_TNMOL)
-    if (nmol < 1 .or. nmol > MAX_NMOL) return
+    integer(IK) :: ntot, i, j, ia, ia_l, ib, ib_l, jj
+    integer(IK) :: n_nodes, stkp
+    integer(IK) :: s_stkp_pos, s_dfs_pos, w_dfs_pos
+    integer(IK) :: fr_i, fr_r, ch_i, ch_r
+    integer(IK) :: fr_nr, fr_slvl, fr_faok, fr_thdp
+    integer(IK) :: fr_rm(MAX_NMOL), fr_rp(MAX_NMOL), fr_pm(MAX_NMOL)
+    real(RK)    :: fr_tlo, fr_thi, fr_ap, fr_bp
+    real(RK)    :: fr_Fa(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: Fa_neg(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: Fa_no_mol(MAX_NMOL, MAX_NMOL), Fa_ch(MAX_NMOL, MAX_NMOL)
+    real(RK)    :: H_work(MAX_NMOL * 2 + 5)
+    real(RK)    :: cu_pref, xl_rem, ub, val_leaf, best_val
+    real(RK)    :: A_ij, B_ij, F_ij, theta_mid
+    integer(IK) :: mol_idx, mol_g
+    integer(IK) :: rm_nx(MAX_NMOL), rp_nx(MAX_NMOL), pm_nx(MAX_NMOL)
+
+    ntot = q(QI_TNMOL)
+    if (ntot < 1 .or. ntot > MAX_NMOL) return
 
     s_stkp_pos = s_stkp(q)
     s_dfs_pos  = s_dfs_base(q)
     w_dfs_pos  = w_dfs_base(q)
-
-    stkp = S(s_stkp_pos)
-    if (stkp == 0) return  ! already done
+    stkp       = S(s_stkp_pos)
+    if (stkp == 0) return
 
     n_nodes = 0_IK
 
     do while (stkp > 0 .and. stkp <= SO2_DFS_MAX_STK .and. n_nodes < max_iter)
-      frame_i_base  = s_dfs_pos + (stkp-1)*SO2_DFS_IFRAME
-      frame_r_base  = w_dfs_pos + (stkp-1)*SO2_DFS_RFRAME
-      n_rem         = S(frame_i_base + SO2_DFS_IO_NREM)
-      partial_F_sum = W(frame_r_base)
-      do i = 1, nmol
-        perm(i)  = S(frame_i_base + SO2_DFS_IO_PERM + i - 1)
+
+      fr_i = s_dfs_pos + (stkp - 1_IK) * SO2_DFS_IFRAME
+      fr_r = w_dfs_pos + (stkp - 1_IK) * SO2_DFS_RFRAME
+
+      fr_tlo  = W(fr_r + SO2_DFS_RO_THETA_LO)
+      fr_thi  = W(fr_r + SO2_DFS_RO_THETA_HI)
+      fr_ap   = W(fr_r + SO2_DFS_RO_APREF)
+      fr_bp   = W(fr_r + SO2_DFS_RO_BPREF)
+      fr_nr   = S(fr_i + SO2_DFS_IO_NREM)
+      fr_slvl = S(fr_i + SO2_DFS_IO_SLVL)
+      fr_faok = S(fr_i + SO2_DFS_IO_FAOK)
+      fr_thdp = S(fr_i + SO2_DFS_IO_THDP)
+      do i = 1, fr_nr
+        fr_rm(i) = S(fr_i + SO2_DFS_IO_REMM + (i-1))
+        fr_rp(i) = S(fr_i + SO2_DFS_IO_REMP + (i-1))
       end do
-      do i = 1, n_rem
-        rem_m(i) = S(frame_i_base + SO2_DFS_IO_REMM + i - 1)
-        rem_p(i) = S(frame_i_base + SO2_DFS_IO_REMP + i - 1)
+      do i = 1, ntot
+        fr_pm(i) = S(fr_i + SO2_DFS_IO_PERM + (i-1))
       end do
+      if (fr_nr > 0 .and. fr_faok /= 0) then
+        do j = 1, fr_nr
+          do i = 1, fr_nr
+            fr_Fa(i, j) = W(fr_r + SO2_DFS_RO_FA + (j-1)*MAX_NMOL + (i-1))
+          end do
+        end do
+      end if
       stkp = stkp - 1_IK
       S(s_stkp_pos) = stkp
       n_nodes = n_nodes + 1_IK
-      best_val = -W(W_UPPERBOUND)
 
-      if (n_rem == 0_IK) then
-        total_A = RZERO; total_B = RZERO
-        do i = 1, nmol
-          call pair_fab_global(q, W, i, perm(i), F_ij, A_ij, B_ij)
-          total_A = total_A + A_ij; total_B = total_B + B_ij
-        end do
-        val = SQRT(total_A*total_A + total_B*total_B)
-        if (val > best_val) then
-          W(W_UPPERBOUND) = -val
-          S(1:nmol) = perm(1:nmol)
-          call store_best_rot(total_A, total_B)
-        end if
-      else
-        call build_fa(q, W, n_rem, rem_m(1:n_rem), rem_p(1:n_rem), F_neg(1:n_rem, 1:n_rem))
-        call Hungarian(n_rem, n_rem, F_neg(1:n_rem, 1:n_rem), H_work)
-        lap_ub = -H_work(1)
-        if (partial_F_sum + lap_ub <= best_val) cycle
-
-        mol_i = rem_m(1)
-        do j_idx = 1, n_rem
-          pos_j = rem_p(j_idx)
-          call pair_fab_global(q, W, mol_i, pos_j, F_ij, A_ij, B_ij)
-          if (partial_F_sum + F_ij + lap_ub - F_neg(1, j_idx) <= best_val) cycle
-
-          if (stkp >= SO2_DFS_MAX_STK) cycle
-          stkp = stkp + 1_IK
-          S(s_stkp_pos) = stkp
-          frame_i_base = s_dfs_pos + (stkp-1)*SO2_DFS_IFRAME
-          frame_r_base = w_dfs_pos + (stkp-1)*SO2_DFS_RFRAME
-
-          S(frame_i_base + SO2_DFS_IO_NREM) = n_rem - 1_IK
-          do i = 1, n_rem - 1
-            S(frame_i_base + SO2_DFS_IO_REMM + i - 1) = rem_m(i + 1)
-          end do
-          k = 0_IK
-          do i = 1, n_rem
-            if (i == j_idx) cycle
-            k = k + 1_IK
-            S(frame_i_base + SO2_DFS_IO_REMP + k - 1) = rem_p(i)
-          end do
-          do i = 1, nmol
-            S(frame_i_base + SO2_DFS_IO_PERM + i - 1) = perm(i)
-          end do
-          S(frame_i_base + SO2_DFS_IO_PERM + mol_i - 1) = pos_j
-          W(frame_r_base) = partial_F_sum + F_ij
-        end do
+      if (fr_nr > 0 .and. fr_faok == 0) then
+        call build_fa_interval_rem(q, W, fr_nr, fr_rm(1:fr_nr), fr_rp(1:fr_nr), &
+                                   fr_tlo, fr_thi, fr_Fa)
       end if
+
+      cu_pref = so2_interval_max(fr_tlo, fr_thi, fr_ap, fr_bp)
+      best_val = -W(W_UPPERBOUND)
+      if (fr_nr > 0) then
+        do j = 1, fr_nr
+          do i = 1, fr_nr; Fa_neg(i, j) = -fr_Fa(i, j); end do
+        end do
+        call Hungarian(fr_nr, fr_nr, Fa_neg(1:fr_nr, 1:fr_nr), H_work)
+        xl_rem = -H_work(1)
+        ub = cu_pref + xl_rem
+      else
+        ub = cu_pref
+      end if
+      if (ub <= best_val + TOL) cycle
+
+      if (fr_thdp < THDEP_INIT .and. fr_nr > 0) then
+        theta_mid = (fr_tlo + fr_thi) * 0.5_RK
+        if (stkp <= SO2_DFS_MAX_STK - 2) then
+          ! Push [mid,hi] first (LIFO), then [lo,mid]
+          stkp = stkp + 1_IK; S(s_stkp_pos) = stkp
+          ch_i = s_dfs_pos + (stkp-1)*SO2_DFS_IFRAME
+          ch_r = w_dfs_pos + (stkp-1)*SO2_DFS_RFRAME
+          W(ch_r + SO2_DFS_RO_THETA_LO) = theta_mid; W(ch_r + SO2_DFS_RO_THETA_HI) = fr_thi
+          W(ch_r + SO2_DFS_RO_APREF) = fr_ap; W(ch_r + SO2_DFS_RO_BPREF) = fr_bp
+          S(ch_i + SO2_DFS_IO_NREM) = fr_nr; S(ch_i + SO2_DFS_IO_SLVL) = fr_slvl
+          S(ch_i + SO2_DFS_IO_FAOK) = 0_IK; S(ch_i + SO2_DFS_IO_THDP) = fr_thdp + 1_IK
+          do i = 1, fr_nr
+            S(ch_i + SO2_DFS_IO_REMM+(i-1)) = fr_rm(i)
+            S(ch_i + SO2_DFS_IO_REMP+(i-1)) = fr_rp(i)
+          end do
+          do i = 1, ntot; S(ch_i + SO2_DFS_IO_PERM+(i-1)) = fr_pm(i); end do
+
+          stkp = stkp + 1_IK; S(s_stkp_pos) = stkp
+          ch_i = s_dfs_pos + (stkp-1)*SO2_DFS_IFRAME
+          ch_r = w_dfs_pos + (stkp-1)*SO2_DFS_RFRAME
+          W(ch_r + SO2_DFS_RO_THETA_LO) = fr_tlo; W(ch_r + SO2_DFS_RO_THETA_HI) = theta_mid
+          W(ch_r + SO2_DFS_RO_APREF) = fr_ap; W(ch_r + SO2_DFS_RO_BPREF) = fr_bp
+          S(ch_i + SO2_DFS_IO_NREM) = fr_nr; S(ch_i + SO2_DFS_IO_SLVL) = fr_slvl
+          S(ch_i + SO2_DFS_IO_FAOK) = 0_IK; S(ch_i + SO2_DFS_IO_THDP) = fr_thdp + 1_IK
+          do i = 1, fr_nr
+            S(ch_i + SO2_DFS_IO_REMM+(i-1)) = fr_rm(i)
+            S(ch_i + SO2_DFS_IO_REMP+(i-1)) = fr_rp(i)
+          end do
+          do i = 1, ntot; S(ch_i + SO2_DFS_IO_PERM+(i-1)) = fr_pm(i); end do
+        end if
+
+      else if (fr_nr > 0) then
+        call dfs_select_mol(fr_nr, MAX_NMOL, fr_Fa, mol_idx)
+        mol_g = fr_rm(mol_idx)
+        call dfs_delete_row(fr_nr, MAX_NMOL, fr_Fa, mol_idx, Fa_no_mol)
+        ia_l = 0_IK
+        do ia = 1, fr_nr
+          if (ia == mol_idx) cycle
+          ia_l = ia_l + 1_IK; rm_nx(ia_l) = fr_rm(ia)
+        end do
+        do ib = 1, fr_nr
+          call pair_fab_global(q, W, mol_g, fr_rp(ib), F_ij, A_ij, B_ij)
+          ib_l = 0_IK
+          do jj = 1, fr_nr
+            if (jj == ib) cycle
+            ib_l = ib_l + 1_IK; rp_nx(ib_l) = fr_rp(jj)
+          end do
+          call dfs_delete_col(fr_nr - 1_IK, fr_nr, MAX_NMOL, Fa_no_mol, ib, Fa_ch)
+          pm_nx(1:ntot) = fr_pm(1:ntot); pm_nx(mol_g) = fr_rp(ib)
+          if (stkp >= SO2_DFS_MAX_STK) exit
+          stkp = stkp + 1_IK; S(s_stkp_pos) = stkp
+          ch_i = s_dfs_pos + (stkp-1)*SO2_DFS_IFRAME
+          ch_r = w_dfs_pos + (stkp-1)*SO2_DFS_RFRAME
+          W(ch_r + SO2_DFS_RO_THETA_LO) = fr_tlo; W(ch_r + SO2_DFS_RO_THETA_HI) = fr_thi
+          W(ch_r + SO2_DFS_RO_APREF) = fr_ap + A_ij
+          W(ch_r + SO2_DFS_RO_BPREF) = fr_bp + B_ij
+          do jj = 1, fr_nr - 1
+            do i = 1, fr_nr - 1
+              W(ch_r + SO2_DFS_RO_FA + (jj-1)*MAX_NMOL + (i-1)) = Fa_ch(i, jj)
+            end do
+          end do
+          S(ch_i + SO2_DFS_IO_NREM) = fr_nr - 1_IK
+          S(ch_i + SO2_DFS_IO_SLVL) = fr_slvl + 1_IK
+          S(ch_i + SO2_DFS_IO_FAOK) = 1_IK
+          S(ch_i + SO2_DFS_IO_THDP) = 0_IK
+          do i = 1, fr_nr - 1
+            S(ch_i + SO2_DFS_IO_REMM+(i-1)) = rm_nx(i)
+            S(ch_i + SO2_DFS_IO_REMP+(i-1)) = rp_nx(i)
+          end do
+          do i = 1, ntot; S(ch_i + SO2_DFS_IO_PERM+(i-1)) = pm_nx(i); end do
+        end do
+
+      else
+        val_leaf = cu_pref
+        best_val = -W(W_UPPERBOUND)
+        if (val_leaf > best_val) then
+          W(W_UPPERBOUND) = -val_leaf
+          S(1:ntot) = fr_pm(1:ntot)
+          call update_best_rot_interval(fr_ap, fr_bp, fr_tlo, fr_thi)
+        end if
+      end if
+
     end do
 
     S(so3_bb_statsize(q)) = S(so3_bb_statsize(q)) + n_nodes
