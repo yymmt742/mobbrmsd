@@ -27,7 +27,7 @@ program test_constrained_rotation
 
   ! timing
   real(RK) :: K(4, 4), lam(4), V(4, 4), C(3, 3)
-  real(RK) :: constraints(4, 11)
+  real(RK) :: constraints(4, 6), cs_pad(4, 6)
   real(RK) :: ub, dt_ns, W_cu(71)
   real     :: cpu0, cpu1
 
@@ -83,14 +83,18 @@ program test_constrained_rotation
 
   call random_number(constraints)
   constraints = constraints * 2.0_RK - 1.0_RK
-  do j = 1, 11
+  do j = 1, 6
     constraints(:, j) = constraints(:, j) / sqrt(sum(constraints(:, j)**2))
   end do
 
-  do ncs = 0, 11
+  do ncs = 0, 6
+    cs_pad = 0.0_RK
+    cs_pad(:, 1:ncs) = constraints(:, 1:ncs)
     call cpu_time(cpu0)
     do trial = 1, NREP
-      call constrained_upper_flat(K, lam, V, constraints, int(ncs, IK), 1.0e-10_RK, ub, W_cu)
+      call constrained_upper_flat(K, lam, V, &
+          cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
+          0.0_RK, 1.0_RK, 1.0e-10_RK, ub, W_cu)
     end do
     call cpu_time(cpu1)
     dt_ns = real(cpu1 - cpu0, RK) / real(NREP, RK) * 1.0e9_RK

@@ -389,7 +389,12 @@ contains
     end do
   end subroutine feasible
 
-!| Upper bound on max_{q∈A} q^T K q subject to half-space constraints.
+!| Upper bound on max_{q∈A} q^T K q subject to half-space and radial constraints.
+!
+!  A is defined by six halfplane normals (each vi·q ≥ 0; zero vector = inactive)
+!  and radial bounds r1 ≤ |q| ≤ r2.  With r1=0, r2=1 all unit quaternions satisfy
+!  the radial constraint.  Only the first six halfplane normals are stored; callers
+!  with more than six constraints should pass the six most informative ones.
 !
 !  Checks (i) the unconstrained maximiser V(:,4), (ii) the restricted eigenproblem
 !  on each constraint face, (iii) sinusoidal maxima along each pair of constraint
@@ -404,35 +409,49 @@ contains
 !    W(38)    = face_max
 !    W(39)    = tol2  (= tol*tol, precomputed once)
 !    W(40:71) = callee scratch (max 32 elements)
-  pure subroutine constrained_upper_flat(K, lam, V, constraints, n_cs, tol, ub, W, q_out)
-    real(RK), intent(in)     :: K(4, 4), lam(4), V(4, 4)
+  pure subroutine constrained_upper_flat(K, lam, V, a1, a2, b1, b2, c1, c2, r1, r2, tol, ub, W, q_out)
+    real(RK), intent(in) :: K(4, 4), lam(4), V(4, 4)
     !! K matrix, its eigenvalues and eigenvectors (from eigh4).
-    real(RK), intent(in)     :: constraints(4, *), tol
-    !! Half-space constraint normals (column-major) and numerical tolerance.
-    integer(IK), intent(in)  :: n_cs
-    !! Number of active constraints.
-    real(RK), intent(out)    :: ub
+    real(RK), intent(in) :: a1(4), a2(4), b1(4), b2(4), c1(4), c2(4)
+    !! Halfplane normals defining A: each vi·q ≥ 0.  Zero vector = inactive.
+    real(RK), intent(in) :: r1, r2
+    !! Radial bounds: r1 ≤ |q| ≤ r2.  Placeholder: r1=0, r2=1.
+    real(RK), intent(in) :: tol
+    !! Numerical tolerance.
+    real(RK), intent(out) :: ub
     !! Upper bound on max_{q∈A} q^T K q.
-    real(RK), intent(inout)  :: W(*)
+    real(RK), intent(inout) :: W(*)
     !! Working memory; at least 71 elements required (see W layout in doc comment).
     real(RK), intent(out), optional :: q_out(4)
     !! Optional: on exit, the feasible quaternion achieving ub.
-    integer(IK) :: i, j, jj, kk, ii
+    real(RK) :: cs_loc(4, 6)
+    integer(IK) :: i, j, jj, kk, ii, n_cs
     logical :: ok
+
+    ! Pack active halfplane constraints; skip zero-norm vectors.
+    n_cs = 0_IK; cs_loc = ZERO
+    if (any(a1 /= ZERO)) then; n_cs = n_cs + 1_IK; cs_loc(:, n_cs) = a1; end if
+    if (any(a2 /= ZERO)) then; n_cs = n_cs + 1_IK; cs_loc(:, n_cs) = a2; end if
+    if (any(b1 /= ZERO)) then; n_cs = n_cs + 1_IK; cs_loc(:, n_cs) = b1; end if
+    if (any(b2 /= ZERO)) then; n_cs = n_cs + 1_IK; cs_loc(:, n_cs) = b2; end if
+    if (any(c1 /= ZERO)) then; n_cs = n_cs + 1_IK; cs_loc(:, n_cs) = c1; end if
+    if (any(c2 /= ZERO)) then; n_cs = n_cs + 1_IK; cs_loc(:, n_cs) = c2; end if
 
     ub = -HUGE(ub)
     if (present(q_out)) q_out = V(:, 4)
     if (n_cs == 0_IK) then
-      ub = lam(4)
-      return
+      ub = lam(4); return
     end if
-    call try_q(V(:, 4), K, constraints, n_cs, tol, ub, W(40), q_out)
-    if (ub >= lam(4) - tol) return
+    ! Unconstrained maximizer: |V(:,4)|=1; radial check r1 <= 1 <= r2.
+    if (r1 <= ONE .and. ONE <= r2) then
+      call try_q(V(:, 4), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+      if (ub >= lam(4) - tol) return
+    end if
 
     W(39) = tol * tol
     W(38) = -HUGE(ub)
     do j = 1, n_cs
-      call constraint_null_basis(constraints(:, j), W(39), W(1), ok)
+      call constraint_null_basis(cs_loc(:, j), W(39), W(1), ok)
       if (.not. ok) cycle
       ! Compute KU(4,3) into W(40:51): KU(ii,jj) = K(ii,:) . U(:,jj)
       do jj = 1, 3
@@ -451,28 +470,28 @@ contains
         end do
       end do
       call eigh3(W(13), W(22), W(25), W(40))
-      ! evals(3) = W(24); face_max = max(face_max, evals(3))
       if (W(24) > W(38)) W(38) = W(24)
-      ! q = U * evecs(:,i) stored in W(34:37)
+      ! q = U * evecs(:,i) → W(34:37); face candidates have |q|=1.
       do i = 1, 3
         do ii = 1, 4
           W(33 + ii) = W(ii) * W(24 + 3 * (i - 1) + 1) + W(4 + ii) * W(24 + 3 * (i - 1) + 2) &
                        + W(8 + ii) * W(24 + 3 * (i - 1) + 3)
         end do
-        call try_q(W(34), K, constraints, n_cs, tol, ub, W(40), q_out)
-        if (ub >= lam(4) - tol) return
+        if (r1 <= ONE .and. ONE <= r2) then
+          call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+          if (ub >= lam(4) - tol) return
+        end if
       end do
     end do
-    ! edge_max <= face_max and vertex_max <= face_max by geometry
     if (W(38) > -HUGE(ub) * HALF .and. ub >= W(38) - tol) return
 
     if (n_cs >= 2) then
       do j = 1, n_cs - 1
         do kk = j + 1, n_cs
-          call edge_candidate(K, constraints(:, j), constraints(:, kk), W(39), W(34), W(40))
-          call dot_product_4(W(34), W(34), W(40))
-          if (W(40) > HALF) then
-            call try_q(W(34), K, constraints, n_cs, tol, ub, W(40), q_out)
+          call edge_candidate(K, cs_loc(:, j), cs_loc(:, kk), W(39), W(34), W(40))
+          call dot_product_4(W(34), W(34), W(40))  ! W(40) = |q|^2
+          if (W(40) > HALF .and. W(40) >= r1 * r1 .and. W(40) <= r2 * r2) then
+            call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40), q_out)
             if (ub >= lam(4) - tol) return
           end if
         end do
@@ -483,11 +502,11 @@ contains
       do j = 1, n_cs - 2
         do jj = j + 1, n_cs - 1
           do kk = jj + 1, n_cs
-            call vertex_candidate(constraints(:, j), constraints(:, jj), &
-                &                  constraints(:, kk), W(39), W(34), W(40))
-            call dot_product_4(W(34), W(34), W(40))
-            if (W(40) > HALF) then
-              call try_q(W(34), K, constraints, n_cs, tol, ub, W(40), q_out)
+            call vertex_candidate(cs_loc(:, j), cs_loc(:, jj), &
+                &                  cs_loc(:, kk), W(39), W(34), W(40))
+            call dot_product_4(W(34), W(34), W(40))  ! W(40) = |q|^2
+            if (W(40) > HALF .and. W(40) >= r1 * r1 .and. W(40) <= r2 * r2) then
+              call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40), q_out)
               if (ub >= lam(4) - tol) return
             end if
           end do

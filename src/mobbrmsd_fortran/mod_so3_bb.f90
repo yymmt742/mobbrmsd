@@ -1410,7 +1410,7 @@ contains
     real(RK)    :: q_cur(4), q_new(4), lam4_ws(4), V4_ws(4, 4)
     real(RK)    :: K_tot(4, 4), val_new, val_best
     integer(IK) :: perm_tmp(MAX_NMOL), perm_best(MAX_NMOL), perm_prev(MAX_NMOL)
-    real(RK)    :: q_cjg(4), Cij_ws(3, 3), Kij_ws(4, 4), W_e4(40), W_cu(71)
+    real(RK)    :: q_cjg(4), Cij_ws(3, 3), Kij_ws(4, 4), W_e4(40), W_cu(71), cs_pad(4, 6)
 
     ! DFS stack frame locals
     integer(IK) :: stkp
@@ -1577,6 +1577,8 @@ contains
       stkp = stkp - 1_IK
       S(s_dfs + 1) = stkp
       n_nodes = n_nodes + 1_IK
+      cs_pad = RZERO
+      cs_pad(:, 1:min(fr_ncs, 6_IK)) = fr_norm(:, 1:min(fr_ncs, 6_IK))
 
       ! Lazy Fa rebuild after SO3 split
       if (.not. fr_faok .and. fr_nr > 0) then
@@ -1589,7 +1591,9 @@ contains
       ! Compute upper bound: UB = cu_prefix + xL_rem
       if (fr_slvl > 0) then
         call eigh4(fr_Kp, lam4, V4, W_e4)
-        call constrained_upper_flat(fr_Kp, lam4, V4, fr_norm(1, 1), fr_ncs, TOL, cu_pref, W_cu)
+        call constrained_upper_flat(fr_Kp, lam4, V4, &
+            cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
+            RZERO, RONE, TOL, cu_pref, W_cu)
       else
         cu_pref = RZERO
       end if
@@ -1718,7 +1722,9 @@ contains
         end if
 
         ! constrained_ub of K_pref in this CS
-        call constrained_upper_flat(fr_Kp, lam4, V4, fr_norm(1, 1), fr_ncs, TOL, cu_leaf, W_cu)
+        call constrained_upper_flat(fr_Kp, lam4, V4, &
+            cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
+            RZERO, RONE, TOL, cu_leaf, W_cu)
 
         if (fr_sd >= D_CONV) cycle
         if (ABS(cu_leaf - val_leaf) < TCONV) cycle
@@ -1809,7 +1815,7 @@ contains
     integer(IK) :: n_nodes
     integer(IK) :: mol_idx, mol, pos, ia, ib, ia_l, ib_l, it, jj
     integer(IK) :: f_ax, nr_next
-    real(RK)    :: nnrm(4), lam4(4), V4(4, 4), W_e4(40), W_cu(71)
+    real(RK)    :: nnrm(4), lam4(4), V4(4, 4), W_e4(40), W_cu(71), cs_pad(4, 6)
     real(RK)    :: q_best(4)
     integer(IK) :: rm_nx(MAX_NMOL), rp_nx(MAX_NMOL), pm_nx(MAX_NMOL)
     real(RK)    :: Fa_no_mol(MAX_NMOL, MAX_NMOL), Fa_ch(MAX_NMOL, MAX_NMOL)
@@ -1884,6 +1890,8 @@ contains
       stkp = stkp - 1_IK
       S(s_dfs + 1) = stkp
       n_nodes = n_nodes + 1_IK
+      cs_pad = RZERO
+      cs_pad(:, 1:min(fr_ncs, 6_IK)) = fr_norm(:, 1:min(fr_ncs, 6_IK))
 
       if (.not. fr_faok .and. fr_nr > 0) then
         call so3_cs_build_fa(fr_nr, MAX_NMOL, fr_rm(1:fr_nr), fr_rp(1:fr_nr), &
@@ -1894,7 +1902,9 @@ contains
 
       if (fr_slvl > 0) then
         call eigh4(fr_Kp, lam4, V4, W_e4)
-        call constrained_upper_flat(fr_Kp, lam4, V4, fr_norm(1, 1), fr_ncs, TOL, cu_pref, W_cu)
+        call constrained_upper_flat(fr_Kp, lam4, V4, &
+            cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
+            RZERO, RONE, TOL, cu_pref, W_cu)
       else
         cu_pref = RZERO
       end if
@@ -1995,7 +2005,9 @@ contains
           S(s_dfs + 1) = 0_IK; exit
         end if
 
-        call constrained_upper_flat(fr_Kp, lam4, V4, fr_norm(1, 1), fr_ncs, TOL, cu_leaf, W_cu)
+        call constrained_upper_flat(fr_Kp, lam4, V4, &
+            cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
+            RZERO, RONE, TOL, cu_leaf, W_cu)
 
         if (fr_sd >= D_CONV) cycle
         if (ABS(cu_leaf - val_leaf) < TCONV) cycle

@@ -511,7 +511,11 @@ contains
     call build_K(Cmat, Kmat)
     call eigh4(Kmat, lam, V, W_e4)
     root_CS(:,1) = [1.0_RK, 0.0_RK, 0.0_RK, 0.0_RK]
-    call constrained_upper_flat(Kmat, lam, V, root_CS, 1_IK, 1.0E-8_RK, ub_root, W_cu)
+    call constrained_upper_flat(Kmat, lam, V, root_CS(:,1), &
+        [0.0_RK,0.0_RK,0.0_RK,0.0_RK], [0.0_RK,0.0_RK,0.0_RK,0.0_RK], &
+        [0.0_RK,0.0_RK,0.0_RK,0.0_RK], [0.0_RK,0.0_RK,0.0_RK,0.0_RK], &
+        [0.0_RK,0.0_RK,0.0_RK,0.0_RK], &
+        0.0_RK, 1.0_RK, 1.0E-8_RK, ub_root, W_cu)
     write(*,'(a,*(i3))') '  Best perm (bf)=', (best_perm(i), i=1,nmol)
     write(*,'(a,f12.8)') '  lam_max(K_best)=', lam(4)
     write(*,'(a,f12.8)') '  constrained_upper_flat(K_best, root_CS)=', ub_root
