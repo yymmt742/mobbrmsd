@@ -7,7 +7,7 @@
 !    n_pruned   : nodes skipped by UB pruning
 program count_so3_nodes
   use mod_params,              only: IK, RK, RZERO, RONE, RHUGE
-  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper
+  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper => constrained_upper_flat
   use mod_Hungarian,            only: Hungarian
   implicit none
 

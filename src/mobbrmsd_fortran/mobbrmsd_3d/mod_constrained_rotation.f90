@@ -10,15 +10,7 @@ module mod_constrained_rotation
 
   public :: build_K
   public :: eigh4
-  public :: eigh3
-  public :: subregion_upper
-  public :: constrained_upper
   public :: constrained_upper_flat
-  public :: constrained_upper_rad
-  public :: constrained_upper_rad_full
-  public :: find_lam_uncons
-  public :: find_lam_lower
-  public :: feasible
 
   real(RK), parameter :: ZERO = 0.0_RK
   real(RK), parameter :: HALF = 0.5_RK
@@ -370,25 +362,6 @@ contains
     end do
   end subroutine eigh3
 
-  pure subroutine sort_eig3(lam, V)
-    real(RK), intent(inout) :: lam(3), V(3, 3)
-    real(RK) :: tmp_lam, tmp_col(3)
-    integer(IK) :: i, j
-    do i = 2, 3
-      tmp_lam = lam(i)
-      tmp_col = V(:, i)
-      j = i - 1
-      do while (j >= 1)
-        if (lam(j) <= tmp_lam) exit
-        lam(j + 1) = lam(j)
-        V(:, j + 1) = V(:, j)
-        j = j - 1
-      end do
-      lam(j + 1) = tmp_lam
-      V(:, j + 1) = tmp_col
-    end do
-  end subroutine sort_eig3
-
 !| Check that quaternion q satisfies all half-space constraints c_k^T q ≥ −tol.
 !
 !  Returns ok=.true. if q is feasible (lies in or near the intersection of all
@@ -507,36 +480,6 @@ contains
       end do
     end if
   end subroutine constrained_upper_flat
-
-!| Structured-API upper bound: accepts three half-plane pairs [u1,u2],[v1,v2],[w1,w2]
-!  and a radial interval [r1,r2]. A zero vector (norm < tol) means "inactive".
-!  Equivalent to constrained_upper_rad_full with cs formed from the non-zero vectors.
-  pure subroutine constrained_upper(K, lam, V, u1, u2, v1, v2, w1, w2, r1, r2, tol, ub, q_out)
-    real(RK), intent(in)           :: K(4, 4), lam(4), V(4, 4)
-    real(RK), intent(in)           :: u1(4), u2(4), v1(4), v2(4), w1(4), w2(4)
-    real(RK), intent(in)           :: r1, r2, tol
-    real(RK), intent(out)          :: ub
-    real(RK), intent(out), optional :: q_out(4)
-    real(RK) :: cs(4, 6), tol2, nrm
-    integer(IK) :: ncs
-
-    tol2 = tol * tol
-    ncs = 0_IK
-    nrm = u1(1)**2 + u1(2)**2 + u1(3)**2 + u1(4)**2
-    if (nrm > tol2) then; ncs = ncs + 1_IK; cs(:, ncs) = u1; end if
-    nrm = u2(1)**2 + u2(2)**2 + u2(3)**2 + u2(4)**2
-    if (nrm > tol2) then; ncs = ncs + 1_IK; cs(:, ncs) = u2; end if
-    nrm = v1(1)**2 + v1(2)**2 + v1(3)**2 + v1(4)**2
-    if (nrm > tol2) then; ncs = ncs + 1_IK; cs(:, ncs) = v1; end if
-    nrm = v2(1)**2 + v2(2)**2 + v2(3)**2 + v2(4)**2
-    if (nrm > tol2) then; ncs = ncs + 1_IK; cs(:, ncs) = v2; end if
-    nrm = w1(1)**2 + w1(2)**2 + w1(3)**2 + w1(4)**2
-    if (nrm > tol2) then; ncs = ncs + 1_IK; cs(:, ncs) = w1; end if
-    nrm = w2(1)**2 + w2(2)**2 + w2(3)**2 + w2(4)**2
-    if (nrm > tol2) then; ncs = ncs + 1_IK; cs(:, ncs) = w2; end if
-
-    call constrained_upper_rad_full(K, lam, V, cs, ncs, tol, r1, r2, ub, q_out)
-  end subroutine constrained_upper
 
   pure subroutine constraint_null_basis(c, tol2, U, ok)
     real(RK), intent(in)  :: c(4), tol2
@@ -738,21 +681,6 @@ contains
     end do
   end subroutine null3
 
-!| Compute max_{R ∈ A} tr[RC] for a convex SO(3) subregion A.
-!
-!  A is described by n_cs half-space constraints: A = {q∈S³ : A(:,k)^T q ≥ 0, k=1..n_cs}.
-!  With n_cs=0 the full SO(3) group is searched and ret = λ_max(K).
-!  Internally calls build_K, eigh4, and constrained_upper.
-  pure subroutine subregion_upper(C, A, n_cs, tol, ret)
-    real(RK), intent(in)    :: C(3, 3), A(4, *), tol
-    integer(IK), intent(in) :: n_cs
-    real(RK), intent(out)   :: ret
-    real(RK) :: K(4, 4), lam(4), V(4, 4)
-    call build_K(C, K)
-    call eigh4(K, lam, V)
-    call constrained_upper_flat(K, lam, V, A, n_cs, tol, ret)
-  end subroutine subregion_upper
-
 !| Compute B = A
   pure subroutine assign_4(A, B)
     real(RK), intent(in)    :: A(4)
@@ -781,239 +709,5 @@ contains
   end subroutine dot_product_4
 
 #include "cos_acos.f90"
-
-!| Radial-constraint-aware constrained upper bound via S-procedure.
-!
-!  Computes min_{λ≥0} CU(K + λ(P − r*·I), CS) where P = diag(0,1,1,1)
-!  and r* = r_star is the vector-part norm |x|² of the global CS argmax q*.
-!
-!  By the S-procedure:
-!    CU(K, CS ∩ V_r) ≤ min_{λ≥0} CU(K + λ(P − r*·I), CS)
-!  where V_r = {q : |x|² ≥ r*} = {q : q^T(P − r*I)q ≥ 0}.
-!
-!  Algorithm:
-!  1. Evaluate CU(K, CS) → ub0, q0.  Derivative at λ=0: d = |x0|² − r*.
-!  2. If d ≥ 0: return ub0 (no radial improvement).
-!  3. Else find λ_approx via unconstrained bisection (eigh4 only),
-!     then evaluate one exact CU(K + λ_approx·Δ_r, CS).
-!  4. Return min(ub0, ub_lam).
-!
-!  Result satisfies: CU_rad ≤ CU(K, CS), hence F_r ≥ F_cur (sound).
-  pure subroutine constrained_upper_rad(K, lam, V, constraints, n_cs, tol, r_star, ub, q_out)
-    real(RK), intent(in)  :: K(4, 4), lam(4), V(4, 4)
-    real(RK), intent(in)  :: constraints(4, *), tol, r_star
-    integer(IK), intent(in) :: n_cs
-    real(RK), intent(out) :: ub
-    real(RK), intent(out), optional :: q_out(4)
-    real(RK) :: q0(4), ub0, r0, lam_opt, Keff(4, 4), leff(4), Veff(4, 4), ub_lam, q_lam(4)
-
-    ! Step 1: standard CU (valid upper bound for all q in CS, including V_r)
-    call constrained_upper_flat(K, lam, V, constraints, n_cs, tol, ub0, q0)
-
-    ! Step 2: check if CS argmax already lies in V_r = {|x|^2 <= r_star}.
-    !  If yes, the radial constraint is not binding: ub0 is tight, return early.
-    !  If no (r0 > r_star), the argmax is outside V_r; apply radial S-procedure.
-    r0 = q0(2)**2 + q0(3)**2 + q0(4)**2
-    if (r0 <= r_star + tol) then
-      ub = ub0
-      if (present(q_out)) q_out = q0
-      return
-    end if
-
-    ! Step 3: find lambda* s.t. top eigenvec of K - lambda*P has |x|^2 = r_star.
-    !  S-procedure: for any lambda >= 0,
-    !    max_{CS cap V_r} q^T K q  <=  CU(K - lambda*(P - r_star*I), CS)
-    !  because for q in V_r:  q^T(K - lambda*(P-r_star*I))q = q^T K q + lambda*(r_star-|x|^2) >= q^T K q.
-    call find_lam_uncons(K, r_star, lam_opt)
-
-    if (lam_opt <= ZERO) then
-      ub = ub0
-      if (present(q_out)) q_out = q0
-      return
-    end if
-
-    ! Build K_eff = K - lam_opt*(P - r_star*I) = K + lam_opt*(r_star*I - P)
-    ! diagonal: (+r_star, r_star-1, r_star-1, r_star-1) * lam_opt
-    Keff = K
-    Keff(1, 1) = Keff(1, 1) + lam_opt * r_star
-    Keff(2, 2) = Keff(2, 2) + lam_opt * (r_star - ONE)
-    Keff(3, 3) = Keff(3, 3) + lam_opt * (r_star - ONE)
-    Keff(4, 4) = Keff(4, 4) + lam_opt * (r_star - ONE)
-
-    call eigh4(Keff, leff, Veff)
-    call constrained_upper_flat(Keff, leff, Veff, constraints, n_cs, tol, ub_lam, q_lam)
-
-    ! Step 4: take minimum of two valid upper bounds
-    if (ub_lam < ub0) then
-      ub = ub_lam
-      if (present(q_out)) q_out = q_lam
-    else
-      ub = ub0
-      if (present(q_out)) q_out = q0
-    end if
-  end subroutine constrained_upper_rad
-
-!| Find lambda* s.t. top eigenvector of K - lambda*P has |x*(lambda)|^2 = r_star.
-!  As lambda increases, K - lambda*P penalises the x-components (entries 2,3,4),
-!  so |x|^2 of the top eigenvec DECREASES monotonically from r0 (at lambda=0).
-!  Bracket: double lam_hi until |x|^2 <= r_star, then bisect.
-  pure subroutine find_lam_uncons(K, r_star, lam_opt)
-    real(RK), intent(in)  :: K(4, 4), r_star
-    real(RK), intent(out) :: lam_opt
-    real(RK)    :: Ktmp(4, 4), ltmp(4), Vtmp(4, 4), r_top
-    real(RK)    :: lam_lo, lam_hi, lam_mid
-    integer(IK) :: iter
-
-    ! Evaluate at lambda=0: if |x|^2 <= r_star already, no penalty needed.
-    call eigh4(K, ltmp, Vtmp)
-    r_top = Vtmp(2, 4)**2 + Vtmp(3, 4)**2 + Vtmp(4, 4)**2
-    if (r_top <= r_star) then
-      lam_opt = ZERO
-      return
-    end if
-
-    ! Find upper bracket: double lam_hi until |x|^2 of top eigenvec of K-lam_hi*P <= r_star.
-    lam_hi = ONE
-    do iter = 1, 32
-      Ktmp = K
-      Ktmp(2, 2) = Ktmp(2, 2) - lam_hi
-      Ktmp(3, 3) = Ktmp(3, 3) - lam_hi
-      Ktmp(4, 4) = Ktmp(4, 4) - lam_hi
-      call eigh4(Ktmp, ltmp, Vtmp)
-      r_top = Vtmp(2, 4)**2 + Vtmp(3, 4)**2 + Vtmp(4, 4)**2
-      if (r_top <= r_star) exit
-      lam_hi = lam_hi * TWO
-    end do
-
-    ! Binary search: 20 iterations gives ~1e-6 relative precision, sufficient.
-    lam_lo = ZERO
-    do iter = 1, 20
-      lam_mid = HALF * (lam_lo + lam_hi)
-      Ktmp = K
-      Ktmp(2, 2) = Ktmp(2, 2) - lam_mid
-      Ktmp(3, 3) = Ktmp(3, 3) - lam_mid
-      Ktmp(4, 4) = Ktmp(4, 4) - lam_mid
-      call eigh4(Ktmp, ltmp, Vtmp)
-      r_top = Vtmp(2, 4)**2 + Vtmp(3, 4)**2 + Vtmp(4, 4)**2
-      if (ABS(r_top - r_star) < 1.0E-6_RK) exit
-      if (r_top > r_star) then
-        lam_lo = lam_mid
-      else
-        lam_hi = lam_mid
-      end if
-    end do
-    lam_opt = lam_mid
-  end subroutine find_lam_uncons
-
-!| Find mu* >= 0 s.t. top eigenvec of K + mu*P has |x|^2 = r1 (P = diag(0,1,1,1)).
-!  As mu increases, vector components are upweighted => |x|^2 increases from r0.
-!  If r0 >= r1 at mu=0, return 0 (lower bound not active).
-  pure subroutine find_lam_lower(K, r1, lam_opt)
-    real(RK), intent(in)  :: K(4, 4), r1
-    real(RK), intent(out) :: lam_opt
-    real(RK) :: Ktmp(4, 4), ltmp(4), Vtmp(4, 4), r_top
-    real(RK) :: lam_lo, lam_hi, lam_mid
-    integer(IK) :: iter
-
-    call eigh4(K, ltmp, Vtmp)
-    r_top = Vtmp(2, 4)**2 + Vtmp(3, 4)**2 + Vtmp(4, 4)**2
-    if (r_top >= r1) then
-      lam_opt = ZERO
-      return
-    end if
-
-    lam_hi = ONE
-    do iter = 1, 32
-      Ktmp = K
-      Ktmp(2, 2) = Ktmp(2, 2) + lam_hi
-      Ktmp(3, 3) = Ktmp(3, 3) + lam_hi
-      Ktmp(4, 4) = Ktmp(4, 4) + lam_hi
-      call eigh4(Ktmp, ltmp, Vtmp)
-      r_top = Vtmp(2, 4)**2 + Vtmp(3, 4)**2 + Vtmp(4, 4)**2
-      if (r_top >= r1) exit
-      lam_hi = lam_hi * TWO
-    end do
-
-    lam_lo = ZERO
-    do iter = 1, 20
-      lam_mid = HALF * (lam_lo + lam_hi)
-      Ktmp = K
-      Ktmp(2, 2) = Ktmp(2, 2) + lam_mid
-      Ktmp(3, 3) = Ktmp(3, 3) + lam_mid
-      Ktmp(4, 4) = Ktmp(4, 4) + lam_mid
-      call eigh4(Ktmp, ltmp, Vtmp)
-      r_top = Vtmp(2, 4)**2 + Vtmp(3, 4)**2 + Vtmp(4, 4)**2
-      if (ABS(r_top - r1) < 1.0E-6_RK) exit
-      if (r_top < r1) then
-        lam_lo = lam_mid
-      else
-        lam_hi = lam_mid
-      end if
-    end do
-    lam_opt = lam_mid
-  end subroutine find_lam_lower
-
-!| Radial-interval constrained upper bound via S-procedure for both [r1, r2] bounds.
-!
-!  Computes min over S-procedure parameters of CU(K_eff, CS) where K_eff accounts
-!  for both the upper bound |x|^2 <= r2 and the lower bound |x|^2 >= r1.
-!
-!  Three valid upper bounds are computed and the minimum is returned:
-!   ub0:   CU(K, CS)                            (halfplane only)
-!   ub_up: CU(K - lam_up*(P-r2*I), CS)          (upper radial S-procedure)
-!   ub_lo: CU(K + lam_lo*(P-r1*I), CS)          (lower radial S-procedure)
-!
-!  When r1=0 and r2=1 this reduces to constrained_upper (no radial improvement).
-  pure subroutine constrained_upper_rad_full(K, lam, V, constraints, n_cs, tol, r1, r2, ub, q_out)
-    real(RK), intent(in)  :: K(4, 4), lam(4), V(4, 4)
-    real(RK), intent(in)  :: constraints(4, *), tol, r1, r2
-    integer(IK), intent(in) :: n_cs
-    real(RK), intent(out) :: ub
-    real(RK), intent(out), optional :: q_out(4)
-    real(RK) :: q0(4), ub0, r0, Keff(4, 4), leff(4), Veff(4, 4), ub_tmp, lam_r
-
-    call constrained_upper_flat(K, lam, V, constraints, n_cs, tol, ub0, q0)
-    r0 = q0(2)**2 + q0(3)**2 + q0(4)**2
-    ub = ub0
-    if (present(q_out)) q_out = q0
-
-    ! Upper-bound S-procedure: CU(K - lam*(P-r2*I), CS) for |x|^2 <= r2.
-    ! Skip when r2 = 1 (no upper constraint) or the halfplane optimum already satisfies it.
-    if (r2 < ONE - tol .and. r0 > r2 + tol) then
-      call find_lam_uncons(K, r2, lam_r)
-      if (lam_r > ZERO) then
-        Keff = K
-        Keff(1, 1) = Keff(1, 1) + lam_r * r2
-        Keff(2, 2) = Keff(2, 2) + lam_r * (r2 - ONE)
-        Keff(3, 3) = Keff(3, 3) + lam_r * (r2 - ONE)
-        Keff(4, 4) = Keff(4, 4) + lam_r * (r2 - ONE)
-        call eigh4(Keff, leff, Veff)
-        call constrained_upper_flat(Keff, leff, Veff, constraints, n_cs, tol, ub_tmp)
-        if (ub_tmp < ub) then
-          ub = ub_tmp
-          if (present(q_out)) q_out = q0
-        end if
-      end if
-    end if
-
-    ! Lower-bound S-procedure: CU(K + lam*(P-r1*I), CS) for |x|^2 >= r1.
-    ! Skip when r1 = 0 (no lower constraint) or the halfplane optimum already satisfies it.
-    if (r1 > tol .and. r0 < r1 - tol) then
-      call find_lam_lower(K, r1, lam_r)
-      if (lam_r > ZERO) then
-        Keff = K
-        Keff(1, 1) = Keff(1, 1) - lam_r * r1
-        Keff(2, 2) = Keff(2, 2) + lam_r * (ONE - r1)
-        Keff(3, 3) = Keff(3, 3) + lam_r * (ONE - r1)
-        Keff(4, 4) = Keff(4, 4) + lam_r * (ONE - r1)
-        call eigh4(Keff, leff, Veff)
-        call constrained_upper_flat(Keff, leff, Veff, constraints, n_cs, tol, ub_tmp)
-        if (ub_tmp < ub) then
-          ub = ub_tmp
-          if (present(q_out)) q_out = q0
-        end if
-      end if
-    end if
-  end subroutine constrained_upper_rad_full
 
 end module mod_constrained_rotation

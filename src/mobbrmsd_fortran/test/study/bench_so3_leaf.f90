@@ -1,9 +1,9 @@
 !| Benchmark: timing of SO3-BB leaf-node routines
-!  build_K, eigh4, constrained_upper (ncs=0..11), Hungarian (n=2..15)
+!  build_K, eigh4, constrained_upper_flat (ncs=0..11), Hungarian (n=2..15)
 !  Output: CSV lines  routine,param,n_calls,time_ns_per_call
 program bench_so3_leaf
   use mod_params, only: IK, RK, RZERO, RONE
-  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper, subregion_upper
+  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat
   use mod_Hungarian, only: Hungarian
   implicit none
 
@@ -53,43 +53,45 @@ program bench_so3_leaf
   dt = (t1 - t0) * 1.0e9_RK / real(NREP, RK)
   write(*, '(a,",",a,",",i0,",",f12.3)') "eigh4", "1", NREP, dt
 
-  ! ── constrained_upper (ncs = 0..11) ─────────────────────────────────────────
+  ! ── constrained_upper_flat (ncs = 0..11) ─────────────────────────────────────
   do ncs = 0, MAX_NCS
     call cpu_time(t0)
     do i = 1, NREP
-      call constrained_upper(K, lam, V, CS, ncs, SO3_TOL, ub)
+      call constrained_upper_flat(K, lam, V, CS, ncs, SO3_TOL, ub)
     end do
     call cpu_time(t1)
     dt = (t1 - t0) * 1.0e9_RK / real(NREP, RK)
-    write(*, '(a,",",i0,",",i0,",",f12.3)') "constrained_upper", ncs, NREP, dt
+    write(*, '(a,",",i0,",",i0,",",f12.3)') "constrained_upper_flat", ncs, NREP, dt
   end do
 
-  ! ── build_K + eigh4 + constrained_upper  (= one mol-pair cost) ──────────────
+  ! ── build_K + eigh4 + constrained_upper_flat  (= one mol-pair cost) ─────────
   do ncs = 0, MAX_NCS
     call cpu_time(t0)
     do i = 1, NREP
       call build_K(C, K)
       call eigh4(K, lam, V)
-      call constrained_upper(K, lam, V, CS, ncs, SO3_TOL, ub)
+      call constrained_upper_flat(K, lam, V, CS, ncs, SO3_TOL, ub)
     end do
     call cpu_time(t1)
     dt = (t1 - t0) * 1.0e9_RK / real(NREP, RK)
-    write(*, '(a,",",i0,",",i0,",",f12.3)') "K_eigh_cu", ncs, NREP, dt
+    write(*, '(a,",",i0,",",i0,",",f12.3)') "K_eigh_cu_flat", ncs, NREP, dt
   end do
 
-  ! ── subregion_upper (= build_K + eigh4 + constrained_upper bundled) ─────────
+  ! ── build_K + eigh4 + constrained_upper_flat (ncs=1, single axis) ───────────
   block
-    real(RK) :: axis(4, 1)
+    real(RK) :: axis(4, 1), Ktmp(4, 4), ltmp(4), Vtmp(4, 4)
     integer(IK) :: ncs_ik
     axis = RZERO; axis(2, 1) = RONE
     ncs_ik = 1_IK
     call cpu_time(t0)
     do i = 1, NREP
-      call subregion_upper(C, axis, ncs_ik, SO3_TOL, ub)
+      call build_K(C, Ktmp)
+      call eigh4(Ktmp, ltmp, Vtmp)
+      call constrained_upper_flat(Ktmp, ltmp, Vtmp, axis, ncs_ik, SO3_TOL, ub)
     end do
     call cpu_time(t1)
     dt = (t1 - t0) * 1.0e9_RK / real(NREP, RK)
-    write(*, '(a,",",a,",",i0,",",f12.3)') "subregion_upper", "1", NREP, dt
+    write(*, '(a,",",a,",",i0,",",f12.3)') "K_eigh_cu_flat_bundled", "1", NREP, dt
   end block
 
   ! ── Hungarian (n x n) for n = 2..15 ─────────────────────────────────────────
