@@ -1,5 +1,5 @@
 [build-system]
-requires = ["scikit-build-core", "meson", "numpy"]
+requires = ["scikit-build-core", "meson", "ninja", "numpy"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -12,9 +12,10 @@ dependencies = [
     "tqdm",
     "pick",
     "mdtraj",
+    "prompt_toolkit",
 ]
 
-version = "0.0.27"
+version = "0.1.0"
 
 description = "Molecular-Oriented RMSD with Branch-and-Bound"
 
@@ -47,6 +48,12 @@ docs = [
     "mkdocs-material",
     "mkdocstrings[python]",
 ]
+test = [
+    "pytest",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.scikit-build]
 ninja.version = ">=1.10"

@@ -54,3 +54,7 @@ site/
 .venv*
 __pycache__/
 MANIFEST.in
+uv.lock
+.claude
+__cmake_systeminformation/
+

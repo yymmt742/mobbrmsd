@@ -97,9 +97,9 @@ class __demo(_demo._demo):
         for i in range(n_target_ - 1):
             x[i + 1] = (1.0 - r_) * x[i + 1] + r_ * x[i]
 
-        mols = molecules(n_apm=n_apm_, n_mol=n_mol_, sym=sym)
+        mols = molecular_system([molecules(n_apm=n_apm_, n_mol=n_mol_, sym=sym)])
         _demo.print_system(
-            molecular_system([mols]),
+            mols,
             title="Demonstration of batch mobbrmsd triangle run (with OpenMP)",
         )
 
@@ -117,15 +117,14 @@ class __demo(_demo._demo):
         print(sep1)
         return {"mat": rmsds}
 
-    def after(self, mat=[[0.0]], path=None, **kwargs):
-        if self.yes_or_no("Show graph ? (Open matplotlib window)"):
+    def after(self, mat=[[0.0]], output=None, **kwargs):
+        if output is not None or self.yes_or_no("Show graph ? (Open matplotlib window)"):
             plt.imshow(mat)
             plt.colorbar()
             plt.xlabel("target")
             plt.ylabel("reference")
-            if path is None:
+            if output is None:
                 plt.show()
             else:
-                for p in path.split(","):
-                    plt.savefig(p)
+                _demo._save_figure(output, plt.gcf())
             plt.clf()

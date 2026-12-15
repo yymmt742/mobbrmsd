@@ -4,7 +4,7 @@
 import numpy
 import numpy.typing as npt
 import networkx
-from typing import Union, Optional, List
+from typing import Union, Optional, List, Any
 from tqdm import trange
 from .dataclass import molecules, molecular_system
 
@@ -284,34 +284,34 @@ def _select_driver(d: int, dtype=None):
         if dt == numpy.float64:
             try:
                 from .mobbrmsd_2ddp import driver
-            except ModuleNotFoundError:
+            except ImportError:
                 error = True
         elif dt == numpy.float32:
             try:
                 from .mobbrmsd_2dsp import driver
-            except ModuleNotFoundError:
+            except ImportError:
                 error = True
     elif d == 3:
         if dt == numpy.float64:
             try:
                 from .mobbrmsd_3ddp import driver
-            except ModuleNotFoundError:
+            except ImportError:
                 error = True
         elif dt == numpy.float32:
             try:
                 from .mobbrmsd_3dsp import driver
-            except ModuleNotFoundError:
+            except ImportError:
                 error = True
     elif d == 1 or d > 3:
         if dt == numpy.float64:
             try:
                 from .mobbrmsd_xddp import driver
-            except ModuleNotFoundError:
+            except ImportError:
                 error = True
         elif dt == numpy.float32:
             try:
                 from .mobbrmsd_xdsp import driver
-            except ModuleNotFoundError:
+            except ImportError:
                 error = True
         driver.setup_dimension_(d)
     if error:
@@ -350,19 +350,26 @@ class mobbrmsd:
 
     def __init__(
         self,
-        mols: Union[molecules, molecular_system],
-        # mols: Union[molecules, molecular_system] = molecules(1, 1),
+        mols: molecular_system,
         d: int = 3,
     ) -> None:
 
+        if type(mols) is molecules:
+            mols = molecular_system([mols])
         self.mols = mols
+
+        # Extract atom_order for transparent coordinate reordering
+        if mols.atom_order is not None:
+            self._atom_order = numpy.asarray(mols.atom_order, dtype=numpy.intp)
+        else:
+            self._atom_order = None
 
         def add_molecule(m: molecules):
             ret = [m.n_apm, m.n_mol]
             if m.sym is None:
                 ret += [1]
             else:
-                sym = numpy.array(m.sym, dtype=numpy.int32) + 1
+                sym = numpy.array(m.sym, dtype=numpy.int32) + 1  # 0-based → 1-based for Fortran
                 if sym.ndim == 1:
                     if sym.shape[0] != 0 and sym.shape[0] != m.n_apm:
                         raise ValueError
@@ -372,14 +379,11 @@ class mobbrmsd:
                 ret += [sym.shape[0] + 1] + sym.flatten().tolist()
             return ret
 
+        if not isinstance(mols, molecular_system):
+            raise ValueError(f"mols must be molecular_system, got {type(mols)}")
         ms = []
-        if type(mols) is molecular_system:
-            for m in mols.mols:
-                ms += add_molecule(m)
-        elif type(mols) is molecules:
-            ms += add_molecule(mols)
-        else:
-            raise ValueError
+        for m in mols.mols:
+            ms += add_molecule(m)
 
         driver = _select_driver(d, dtype=None)
         att = driver.decode_attributes(ms)
@@ -394,6 +398,19 @@ class mobbrmsd:
         self.header = driver.decode_header(ms, self.n_header)
         del driver
 
+    def _coerce_coords(self, x: npt.NDArray, dtype=None):
+        """Accept [natom, d] or [nframe, natom, d]. Returns (nframe, flat Fortran array)."""
+        if x.ndim == 2:
+            x = x[numpy.newaxis]
+        if x.ndim != 3 or x.shape[1] != self.natom or x.shape[2] != self.d:
+            raise ValueError(
+                f"Expected shape [{self.natom}, {self.d}] or "
+                f"[nframe, {self.natom}, {self.d}], got {x.shape}"
+            )
+        if self._atom_order is not None:
+            x = x[:, self._atom_order, :]
+        return x.shape[0], numpy.asfortranarray(x, dtype=dtype).flatten()
+
     def rmsd(
         self,
         x: npt.NDArray,
@@ -403,32 +420,38 @@ class mobbrmsd:
         Calculate mobbRMSD of a structural pair. (Simplified interface)
 
         Args:
-           x (npt.NDArray): Reference coordinates $X\in\mathbb R^{d\times n}$, shape [n,d].
-           y (npt.NDArray): Target coordinates $Y\in\mathbb R^{d\times n}$, shape [n,d].
+           x (npt.NDArray): Reference coordinates $X\in\mathbb R^{d\times n}$, shape [n,d] or [1,n,d].
+           y (npt.NDArray): Target coordinates $Y\in\mathbb R^{d\times n}$, shape [n,d] or [1,n,d].
 
         Returns:
            ret (float): rmsd value.
         """
         dt = _select_dtype(x, y)
+        nxf, x_ = self._coerce_coords(x, dtype=dt)
+        nyf, y_ = self._coerce_coords(y, dtype=dt)
+        if nxf != 1 or nyf != 1:
+            raise ValueError(
+                "rmsd() requires single-frame inputs; use batch_run() for multiple frames."
+            )
         driver = _select_driver(self.d, dtype=dt)
         w = numpy.empty(self.memsize, dtype=dt)
 
         _, rret, _ = driver.run(
-            self.n_int,  # n_int
-            self.n_float,  # n_float
-            self.n_rot,  # n_rot
-            self.header,  # header
-            self.to_rank2_coordinates(x, dtype=dt),  # X
-            self.to_rank2_coordinates(y, dtype=dt),  # Y
-            w,  # W
-            numpy.array([float("inf"), float("inf"), 0.0], dtype=dt),  # ropts
-            numpy.array([-1], dtype=numpy.int32),  # iopts
-            True,  # remove_com
-            True,  # sort_by_g
-            False,  # difflim_absolute
-            False,  # rotate_y
-            False,  # get_rotation
-        )  # returns (int_states, float_states, rotation)
+            self.n_int,
+            self.n_float,
+            self.n_rot,
+            self.header,
+            x_,
+            y_,
+            w,
+            numpy.array([float("inf"), float("inf"), 0.0], dtype=dt),
+            numpy.array([-1], dtype=numpy.int32),
+            True,
+            True,
+            False,
+            False,
+            False,
+        )
 
         ret = rret["""INDEX_TO_AUTOCORR"""] + 2 * rret["""INDEX_TO_UPPERBOUND"""]
         if ret < 0.0:
@@ -484,8 +507,12 @@ class mobbrmsd:
         """
 
         dt = _select_dtype(x, y)
-        x_ = self.to_rank2_coordinates(x, dtype=dt)
-        y_ = self.to_rank2_coordinates(y, dtype=dt)
+        nxf, x_ = self._coerce_coords(x, dtype=dt)
+        nyf, y_ = self._coerce_coords(y, dtype=dt)
+        if nxf != 1 or nyf != 1:
+            raise ValueError(
+                "run() requires single-frame inputs; use batch_run() for multiple frames."
+            )
         driver = _select_driver(self.d, dtype=dt)
         w = numpy.empty(self.memsize, dtype=dt)
         ropts = numpy.array([cutoff, ub_cutoff, difflim], dtype=dt)
@@ -521,17 +548,9 @@ class mobbrmsd:
         self,
         x: npt.NDArray,
         y: Optional[npt.NDArray] = None,
-        cutoff: float = float("inf"),
-        ub_cutoff: float = float("inf"),
-        difflim: float = 0.0,
-        maxeval: int = -1,
-        remove_com: bool = True,
-        sort_by_g: bool = True,
-        difflim_absolute: bool = False,
         verbose: bool = True,
         n_chunk: int = 0,
-        *args,
-        **kwargs,
+        **run_kwargs: Any,
     ) -> npt.NDArray:
         r"""
            Batch RMSD runnner for multiple structures.
@@ -544,33 +563,37 @@ class mobbrmsd:
         Args:
             x (npt.NDArray): Reference coordinates $X\in\mathbb R^{d\times n}$, shape [n,d] or [m_X, n, d].
             y (npt.NDArray): Target coordinates $Y\in\mathbb R^{d\times n}$, shape [n,d] or [m_Y, n, d].
-            cutoff (float): Terminate the calculation as soon as the lowerbound reaches `cutoff` or greater (RMSD-based).
-            ub_cutoff (float): Terminate the calculation as soon as the upperbound reaches `ub_cutoff` or greater (RMSD-based).
-            difflim (float): Terminate the calculation as soon as the difference between the upper and lowerbounds becomes `difflim` or less.
-            maxeval (int): Terminate the calculation when the number of evaluated nodes exceeds `maxeval`.
-                           At least one pruning cycle will be excuted.
-                           When maxeval < 0, the calculation continues until an exact solution is found.
-            remove_com (bool): Remove the center of mass from the coodinates.
-            sort_by_g (bool): Sort the reference structures in descending order of self-dispersion and perform the calculation.
-                              This affects the computation time required to find an exact solution.
-            difflim_absolute (bool): Use `difflim` in terms of RMSD (multiply the evaluation function by 1/n and take the square root).
-                                     Scheduled for Discontinuation
             verbose(bool): If the calculation takes a long time, display a progress bar.
             n_chunk (int): The maximum batch size for calculations performed in a single batch.
                            If set to <1, calculations are performed all at once.
-
+            **run_kwargs: Options forwarded to the underlying run. Accepted keys:
+                cutoff (float): Terminate as soon as the lowerbound reaches `cutoff` (RMSD-based). Default inf.
+                ub_cutoff (float): Terminate as soon as the upperbound reaches `ub_cutoff` (RMSD-based). Default inf.
+                difflim (float): Terminate when upper−lower bound gap ≤ `difflim`. Default 0.0.
+                maxeval (int): Max nodes to evaluate (exact solution when < 0). Default -1.
+                remove_com (bool): Remove centre of mass before calculation. Default True.
+                sort_by_g (bool): Sort references by self-dispersion for better pruning. Default True.
+                difflim_absolute (bool): Interpret `difflim` in RMSD units. Scheduled for discontinuation. Default False.
+                Any remaining keyword arguments are passed to tqdm.trange for progress-bar customisation.
 
         Returns:
             ret (npt.NDArray): A mobbRMSD matrix, shape[$n_X$, $n_X$] if $Y$ is None, else shape[$n_X$, $n_Y$].
         """
 
+        cutoff = run_kwargs.pop("cutoff", float("inf"))
+        ub_cutoff = run_kwargs.pop("ub_cutoff", float("inf"))
+        difflim = run_kwargs.pop("difflim", 0.0)
+        maxeval = run_kwargs.pop("maxeval", -1)
+        remove_com = run_kwargs.pop("remove_com", True)
+        sort_by_g = run_kwargs.pop("sort_by_g", True)
+        difflim_absolute = run_kwargs.pop("difflim_absolute", False)
+
         n_eval = 0
 
         if y is None:
             dt = x.dtype
-            x_ = self.to_rank3_coordinates(x)
+            n_target, x_ = self._coerce_coords(x, dtype=dt)
             driver = _select_driver(self.d, dtype=dt)
-            n_target = 1 if x.ndim == 2 else x.shape[0]
             n_tri = (n_target * (n_target - 1)) // 2
             n_chunk_ = n_tri if n_chunk < 1 else self.njob * n_chunk
             ww = numpy.empty((self.njob * self.memsize), dtype=dt)
@@ -597,7 +620,7 @@ class mobbrmsd:
                 n_lower = 1
                 nrep = (n_tri + n_chunk_ - 1) // n_chunk_
                 r_tri = numpy.empty(n_tri, dtype=dt)
-                for i in trange(nrep, *args, **kwargs):
+                for i in trange(nrep, **run_kwargs):
                     l = n_lower - 1
                     u = min([l + n_chunk_, n_tri])
                     r_tri[l:u], log_n_eval = driver.batch_run_tri(
@@ -624,11 +647,9 @@ class mobbrmsd:
             ret += ret.T
         else:
             dt = _select_dtype(x, y)
-            x_ = self.to_rank3_coordinates(x, dtype=dt)
-            y_ = self.to_rank3_coordinates(y, dtype=dt)
+            n_reference, x_ = self._coerce_coords(x, dtype=dt)
+            n_target, y_ = self._coerce_coords(y, dtype=dt)
             driver = _select_driver(self.d, dtype=dt)
-            n_reference = 1 if x.ndim == 2 else x.shape[0]
-            n_target = 1 if y.ndim == 2 else y.shape[0]
             n_tri = n_reference * n_target
             n_chunk_ = n_tri if n_chunk < 1 else self.njob * n_chunk
             ww = numpy.empty((self.njob * self.memsize), dtype=dt)
@@ -657,7 +678,7 @@ class mobbrmsd:
                 n_lower = 1
                 nrep = (n_tri + n_chunk_ - 1) // n_chunk_
                 ret = numpy.empty(n_tri, dtype=dt)
-                for i in trange(nrep, *args, **kwargs):
+                for i in trange(nrep, **run_kwargs):
                     l = n_lower - 1
                     u = min([l + n_chunk_, n_tri])
                     ret[l:u], log_n_eval = driver.batch_run(
@@ -712,8 +733,7 @@ class mobbrmsd:
         """
 
         dt = x.dtype
-        x_ = self.to_rank3_coordinates(x)
-        n_target = 1 if x.ndim == 2 else x.shape[0]
+        n_target, x_ = self._coerce_coords(x, dtype=dt)
 
         driver = _select_driver(self.d, dtype=dt)
         ropts = numpy.array([0.0, 0.0, 0.0], dtype=dt)
@@ -738,66 +758,6 @@ class mobbrmsd:
         self.n_eval = int(numpy.exp(log_n_eval))
 
         return g
-
-    def to_rank2_coordinates(self, x: npt.NDArray, dtype=None) -> npt.NDArray:
-        """座標が Rank2 であるかのバリデーションを行います.
-           Rank2 座標は [self.n_atom, self.d] の次元を持ち, 単一の構造を意味します.
-
-
-        Args:
-           x: reference coordinates for test.
-           dtype: Any object that can be interpreted as a numpy data type.
-            x: reference coordinates for test.
-            dtype: Any object that can be interpreted as a numpy data type.
-                   See `numpy.org <https://numpy.org/doc/2.1/reference/arrays.dtypes.html>`__ for detail.
-                   default = None.
-                  See `numpy.org <https://numpy.org/doc/2.1/reference/arrays.dtypes.html>`__ for detail.
-                  default = None.
-
-        Returns:
-            Rank2 座標.
-
-        Raises:
-            ValueError: Shape が合わない場合。
-        """
-
-        if x.ndim != 2:
-            raise ValueError
-
-        if x.shape[1] != self.d or x.shape[0] != self.natom:
-            raise ValueError
-
-        return numpy.asfortranarray(x, dtype=dtype).flatten()
-
-    def to_rank3_coordinates(self, x: npt.NDArray, dtype=None) -> npt.NDArray:
-        """座標が Rank3 であるかのバリデーションを行います.
-           Rank3 座標は [nframe, self.n_atom, self.d] の次元を持ち, 構造の系列を意味します.
-
-        Args:
-           x: reference coordinates for test.
-           dtype: Any object that can be interpreted as a numpy data type.
-                  See `numpy.org <https://numpy.org/doc/2.1/reference/arrays.dtypes.html>`__ for detail.
-                  default = None.
-
-        Returns:
-            Rank3 座標.
-
-        Raises:
-            ValueError: Shape が合わない場合。
-        """
-
-        if x.ndim == 2:
-            pass
-            # x_ = x.transpose().reshape((x.shape[1], x.shape[0], 1))
-        elif x.ndim == 3:
-            pass
-            # x_ = x.transpose([2, 1, 0])
-        else:
-            raise ValueError
-        if x.shape[-1] != self.d or x.shape[-2] != self.natom:
-            raise ValueError
-
-        return numpy.asfortranarray(x, dtype=dtype).flatten()
 
     def __del__(self):
         if hasattr(self, "mols"):
