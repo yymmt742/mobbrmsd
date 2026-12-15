@@ -508,17 +508,14 @@ contains
   ! ===========================================================================
   !  Main B&B: so3_bb_run_iso
   !
-  !  Algorithm:
-  !  1. Greedy init: Hungarian on full F-matrix → perm_greedy and val_greedy.
-  !  2. Push root DFS frame (all mols/pos remaining, partial_F_sum=0).
-  !  3. DFS loop (at most `max_iter` nodes if given):
-  !     a. Pop frame (n_rem, rem_m, rem_p, perm, partial_F_sum).
-  !     b. If n_rem == 0: evaluate exact val = √(ΣA²+ΣB²); update best if better.
-  !     c. Else: compute LAP UB = partial_F_sum + Hungarian_max(remaining F).
-  !        Prune if UB ≤ best_val.  Otherwise branch on rem_m(1).
+  !  Delegates to dfs_so2_joint: joint θ-bisection + σ-branching DFS.
+  !  Mirrors dfs_so3_joint: THDEP_INIT levels of θ-bisect first, then
+  !  σ-branch within the narrow interval (thdp is NOT reset at σ-branch,
+  !  matching the 3D analogue where fr_sd is kept across σ-branch children).
+  !  UB = so2_interval_max(partial_A, partial_B) + LAP(Fa_interval_rem).
   !
-  !  The DFS stack state is saved in W/S between calls.  After an early-termination
-  !  (max_iter reached with stkp > 0), use so3_bb_step to continue.
+  !  so3_bb_run_dfs (pure σ-DFS with global F_max bound) is kept for
+  !  reference / testing but is NOT used by the production path.
   ! ===========================================================================
 
   subroutine so3_bb_run_iso(q, W, S, X, Y, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
@@ -826,7 +823,7 @@ contains
       S(ch_i + SO2_DFS_IO_NREM) = nr_c
       S(ch_i + SO2_DFS_IO_SLVL) = slvl_c
       S(ch_i + SO2_DFS_IO_FAOK) = 1_IK
-      S(ch_i + SO2_DFS_IO_THDP) = 0_IK     ! restart θ-bisection at new σ-level
+      S(ch_i + SO2_DFS_IO_THDP) = fr_thdp  ! keep θ-depth (mirror 3D: fr_sd unchanged at σ-branch)
       do i = 1, nr_c
         S(ch_i + SO2_DFS_IO_REMM + (i-1)) = rm_c(i)
         S(ch_i + SO2_DFS_IO_REMP + (i-1)) = rp_c(i)
@@ -991,7 +988,7 @@ contains
           S(ch_i + SO2_DFS_IO_NREM) = fr_nr - 1_IK
           S(ch_i + SO2_DFS_IO_SLVL) = fr_slvl + 1_IK
           S(ch_i + SO2_DFS_IO_FAOK) = 1_IK
-          S(ch_i + SO2_DFS_IO_THDP) = 0_IK
+          S(ch_i + SO2_DFS_IO_THDP) = fr_thdp  ! keep θ-depth (mirror 3D: fr_sd unchanged at σ-branch)
           do i = 1, fr_nr - 1
             S(ch_i + SO2_DFS_IO_REMM+(i-1)) = rm_nx(i)
             S(ch_i + SO2_DFS_IO_REMP+(i-1)) = rp_nx(i)
@@ -1130,6 +1127,7 @@ contains
       end if
     end do
 
+    S(s_stkp(q))          = 0_IK   ! mark as done so is_done/step work correctly
     S(so3_bb_statsize(q)) = S(so3_bb_statsize(q)) + n_nodes
     iso_debug_last_nodes  = S(so3_bb_statsize(q))
   end subroutine so3_bb_run_dfs
@@ -1146,9 +1144,7 @@ contains
     integer(IK), intent(in), optional :: max_iter
     real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
     logical,     intent(in), optional :: difflim_absolute
-    real(RK) :: dummy_X(1), dummy_Y(1)
-    call so3_bb_run_iso(q, W, S, dummy_X, dummy_Y, greedy=greedy, max_iter=max_iter, &
-                        cutoff=cutoff, ub_cutoff=ub_cutoff)
+    call dfs_so2_joint(q, W, S, max_iter=max_iter)
   end subroutine so3_bb_run_joint
 
   subroutine so3_bb_run(q, W, S, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
