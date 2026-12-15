@@ -395,21 +395,28 @@ contains
 !  on each constraint face, (iii) sinusoidal maxima along each pair of constraint
 !  face normals (edges), and (iv) intersection points of three faces (vertices).
 !  Returns the tightest upper bound found over all candidates.
-  pure subroutine constrained_upper_flat(K, lam, V, constraints, n_cs, tol, ub, q_out)
+!  W layout (70 elements):
+!    W(1:12)  = U(4,3) col-major: U(:,k) = W(4k-3:4k)
+!    W(13:21) = B(3,3) col-major: B(i,j) = W(12+3*(j-1)+i)
+!    W(22:24) = evals(3)
+!    W(25:33) = evecs(3,3) col-major: evecs(i,j) = W(24+3*(j-1)+i)
+!    W(34:37) = q(4)
+!    W(38)    = face_max
+!    W(39:70) = callee scratch (max 32 elements)
+  pure subroutine constrained_upper_flat(K, lam, V, constraints, n_cs, tol, ub, W, q_out)
     real(RK), intent(in)     :: K(4, 4), lam(4), V(4, 4)
+    !! K matrix, its eigenvalues and eigenvectors (from eigh4).
     real(RK), intent(in)     :: constraints(4, *), tol
+    !! Half-space constraint normals (column-major) and numerical tolerance.
     integer(IK), intent(in)  :: n_cs
+    !! Number of active constraints.
     real(RK), intent(out)    :: ub
+    !! Upper bound on max_{q∈A} q^T K q.
+    real(RK), intent(inout)  :: W(*)
+    !! Working memory; at least 70 elements required (see W layout in doc comment).
     real(RK), intent(out), optional :: q_out(4)
-    ! W layout (70 elements):
-    !   W(1:12)  = U(4,3) col-major: U(:,k) = W(4k-3:4k)
-    !   W(13:21) = B(3,3) col-major: B(i,j) = W(12+3*(j-1)+i)
-    !   W(22:24) = evals(3)
-    !   W(25:33) = evecs(3,3) col-major: evecs(i,j) = W(24+3*(j-1)+i)
-    !   W(34:37) = q(4)
-    !   W(38)    = face_max
-    !   W(39:70) = callee scratch (max 32 elements)
-    real(RK) :: W(70), tol2
+    !! Optional: on exit, the feasible quaternion achieving ub.
+    real(RK) :: tol2
     integer(IK) :: i, j, jj, kk, ii
     logical :: ok
 

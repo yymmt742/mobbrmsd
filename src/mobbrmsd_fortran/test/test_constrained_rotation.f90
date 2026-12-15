@@ -28,7 +28,7 @@ program test_constrained_rotation
   ! timing
   real(RK) :: K(4, 4), lam(4), V(4, 4), C(3, 3)
   real(RK) :: constraints(4, 11)
-  real(RK) :: ub, dt_ns
+  real(RK) :: ub, dt_ns, W_cu(70)
   real     :: cpu0, cpu1
 
   ! ── 1. eigh4 correctness ────────────────────────────────────────────────
@@ -90,7 +90,7 @@ program test_constrained_rotation
   do ncs = 0, 11
     call cpu_time(cpu0)
     do trial = 1, NREP
-      call constrained_upper_flat(K, lam, V, constraints, int(ncs, IK), 1.0e-10_RK, ub)
+      call constrained_upper_flat(K, lam, V, constraints, int(ncs, IK), 1.0e-10_RK, ub, W_cu)
     end do
     call cpu_time(cpu1)
     dt_ns = real(cpu1 - cpu0, RK) / real(NREP, RK) * 1.0e9_RK

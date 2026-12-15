@@ -398,7 +398,7 @@ contains
     real(RK),    intent(in) :: X(*), Y(*), bb_ub, bf_ub
     integer(IK) :: perm(nmol), i, tmp, ii, jj
     real(RK)    :: CX(3), CY(3), Kmat(4,4), lam(4), V(4,4), val, lam_S
-    real(RK)    :: Cmat(3,3), xi(3), yj(3), W_e4(40)
+    real(RK)    :: Cmat(3,3), xi(3), yj(3), W_e4(40), W_cu(70)
     integer(IK) :: a, b, j
     real(RK)    :: root_CS(4,1), ub_root, best_lam_overall
     integer(IK) :: best_perm(nmol)
@@ -511,7 +511,7 @@ contains
     call build_K(Cmat, Kmat)
     call eigh4(Kmat, lam, V, W_e4)
     root_CS(:,1) = [1.0_RK, 0.0_RK, 0.0_RK, 0.0_RK]
-    call constrained_upper_flat(Kmat, lam, V, root_CS, 1_IK, 1.0E-8_RK, ub_root)
+    call constrained_upper_flat(Kmat, lam, V, root_CS, 1_IK, 1.0E-8_RK, ub_root, W_cu)
     write(*,'(a,*(i3))') '  Best perm (bf)=', (best_perm(i), i=1,nmol)
     write(*,'(a,f12.8)') '  lam_max(K_best)=', lam(4)
     write(*,'(a,f12.8)') '  constrained_upper_flat(K_best, root_CS)=', ub_root

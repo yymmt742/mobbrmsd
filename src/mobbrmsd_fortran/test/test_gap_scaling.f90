@@ -44,7 +44,7 @@ program test_gap_scaling
   integer(IK) :: oct(3)
 
   real(RK) :: delta_proxy, gap, lap_bound, local_ub, best_cu_i
-  real(RK) :: cu_ij, ub_cs
+  real(RK) :: cu_ij, ub_cs, W_cu(70)
   integer  :: i, j, ip, k
   integer(IK) :: pair_k
   real(RK) :: axis_new(4), ax_nrm, q2star_tmp(4)
@@ -178,14 +178,14 @@ program test_gap_scaling
       best_cu_i = -HUGE(RZERO)
       do j = 1, NMOL
         call constrained_upper(K_pair(:,:,i,j), lam_pair(:,i,j), V_pair(:,:,i,j), &
-                               CS(:,1:ncs), ncs, SO3_TOL, cu_ij)
+                               CS(:,1:ncs), ncs, SO3_TOL, cu_ij, W_cu)
         if (cu_ij > best_cu_i) best_cu_i = cu_ij
       end do
       lap_bound = lap_bound + best_cu_i
     end do
 
     ! Compute local_ub = CU(K_{σ*,tot}, CS).
-    call constrained_upper(K_tot, lam_tot, V_tot, CS(:,1:ncs), ncs, SO3_TOL, ub_cs)
+    call constrained_upper(K_tot, lam_tot, V_tot, CS(:,1:ncs), ncs, SO3_TOL, ub_cs, W_cu)
     local_ub = ub_cs
 
     gap = lap_bound - local_ub
@@ -200,7 +200,7 @@ program test_gap_scaling
           write(*,'(A,I0,A)', advance='no') '    pair i=', i, '  CU(K_{i,j},CS): '
           do jp = 1, NMOL
             call constrained_upper(K_pair(:,:,i,jp), lam_pair(:,i,jp), V_pair(:,:,i,jp), &
-                                   CS(:,1:ncs), ncs, SO3_TOL, cu_ij)
+                                   CS(:,1:ncs), ncs, SO3_TOL, cu_ij, W_cu)
             write(*,'(ES10.3,A)', advance='no') cu_ij, '  '
           end do
           cu_star_i = dot_product(qstar, matmul(K_pair(:,:,i,sigma_star(i)), qstar))
