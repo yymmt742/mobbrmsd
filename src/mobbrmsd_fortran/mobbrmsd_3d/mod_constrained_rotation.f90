@@ -40,7 +40,9 @@ contains
 !  K is real symmetric; its maximum eigenvalue equals max_{R∈SO(3)} tr[RC].
   pure subroutine build_K(C, K)
     real(RK), intent(in)  :: C(3, 3)
+    !! Cross-covariance matrix C = Σ xᵢ yᵢᵀ.
     real(RK), intent(out) :: K(4, 4)
+    !! Output 4×4 symmetric K matrix.
     K(1, 1) = C(1, 1) + C(2, 2) + C(3, 3)
     K(2, 1) = C(2, 3) - C(3, 2)
     K(3, 1) = C(3, 1) - C(1, 3)
@@ -64,118 +66,121 @@ contains
 !  Ferrari reduces this to a resolvent cubic; eigenvalues emerge from two
 !  quadratics.  Eigenvectors are recovered via the adjugate of (K−λI).
 !  Falls back to cyclic Jacobi when Ferrari encounters a degenerate case.
-  pure subroutine eigh4(A, lam, V)
-    real(RK), intent(in)  :: A(4, 4)
-    real(RK), intent(out) :: lam(4), V(4, 4)
-    real(RK) :: a11, a12, a13, a14, a22, a23, a24, a33, a34, a44
-    real(RK) :: e2, e3, e4, p, q, r
-    real(RK) :: P_c, Q_c, rho, phi, t_val, m_val, beta, c_val
-    real(RK) :: d1, d2, f, shift
-    real(RK) :: b11, b12, b13, b14, b22, b23, b24, b33, b34, b44
-    real(RK) :: col(4), nrm
+!  W layout (40 elements):
+!    W(1)      = shift (trace/4)
+!    W(2..11)  = a11,a12,a13,a14,a22,a23,a24,a33,a34,a44 (symmetrized, shifted)
+!    W(12..14) = p,q,r  (char poly lam^4+p*lam^2+q*lam+r=0; p=e2, q=-e3, r=e4)
+!    W(15..17) = P_c,Q_c,rho  (resolvent cubic t^3+P_c*t+Q_c=0; rho=sqrt(-P_c/3))
+!    W(18..23) = phi,t_val,m_val,beta,c_val,f  (Ferrari factors; phi/c_val scratch)
+!    W(24..25) = d1,d2  (discriminants of two quadratics)
+!    W(26..35) = b11..b44  (B = A - lam(k)*I, upper triangle, reused per k)
+!    W(36..40) = col(4),nrm  (adjugate column and squared norm, reused per k)
+  pure subroutine eigh4(A, lam, V, W)
+    real(RK), intent(in)    :: A(4, 4)
+    !! Input 4×4 real symmetric matrix.
+    real(RK), intent(out)   :: lam(4), V(4, 4)
+    !! Eigenvalues in ascending order and corresponding eigenvectors (column-major).
+    real(RK), intent(inout) :: W(*)
+    !! Working memory; at least 40 elements required (see W layout in doc comment).
     integer(IK) :: k
 
-    a11 = A(1, 1); a22 = A(2, 2); a33 = A(3, 3); a44 = A(4, 4)
-    a12 = HALF * (A(1, 2) + A(2, 1)); a13 = HALF * (A(1, 3) + A(3, 1))
-    a14 = HALF * (A(1, 4) + A(4, 1)); a23 = HALF * (A(2, 3) + A(3, 2))
-    a24 = HALF * (A(2, 4) + A(4, 2)); a34 = HALF * (A(3, 4) + A(4, 3))
+    W(2)  = A(1, 1); W(6)  = A(2, 2); W(9)  = A(3, 3); W(11) = A(4, 4)
+    W(3)  = HALF * (A(1, 2) + A(2, 1)); W(4)  = HALF * (A(1, 3) + A(3, 1))
+    W(5)  = HALF * (A(1, 4) + A(4, 1)); W(7)  = HALF * (A(2, 3) + A(3, 2))
+    W(8)  = HALF * (A(2, 4) + A(4, 2)); W(10) = HALF * (A(3, 4) + A(4, 3))
 
-    ! Shift diagonal to traceless form: char poly is then λ^4 + e2λ^2 - e3λ + e4 = 0.
-    ! Eigenvalues of original A = eigenvalues of A - shift*I, then add shift back.
-    shift = (a11 + a22 + a33 + a44) * 0.25_RK
-    a11 = a11 - shift; a22 = a22 - shift; a33 = a33 - shift; a44 = a44 - shift
+    ! Shift diagonal to traceless form; eigenvalues of original = eigenvalues + shift.
+    W(1) = (W(2) + W(6) + W(9) + W(11)) * 0.25_RK
+    W(2) = W(2) - W(1); W(6) = W(6) - W(1); W(9) = W(9) - W(1); W(11) = W(11) - W(1)
 
-    ! Characteristic polynomial coefficients (now tr=0, no cubic term)
-    e2 = a11 * a22 - a12**2 + a11 * a33 - a13**2 + a11 * a44 - a14**2 &
-         + a22 * a33 - a23**2 + a22 * a44 - a24**2 + a33 * a44 - a34**2
-    e3 = a11 * (a22 * a33 - a23**2) - a12 * (a12 * a33 - a13 * a23) + a13 * (a12 * a23 - a22 * a13) &
-         + a11 * (a22 * a44 - a24**2) - a12 * (a12 * a44 - a14 * a24) + a14 * (a12 * a24 - a22 * a14) &
-         + a11 * (a33 * a44 - a34**2) - a13 * (a13 * a44 - a14 * a34) + a14 * (a13 * a34 - a33 * a14) &
-         + a22 * (a33 * a44 - a34**2) - a23 * (a23 * a44 - a24 * a34) + a24 * (a23 * a34 - a33 * a24)
-    e4 = a11 * (a22 * (a33 * a44 - a34**2) - a23 * (a23 * a44 - a24 * a34) + a24 * (a23 * a34 - a24 * a33)) &
-         - a12 * (a12 * (a33 * a44 - a34**2) - a23 * (a13 * a44 - a14 * a34) + a24 * (a13 * a34 - a14 * a33)) &
-         + a13 * (a12 * (a23 * a44 - a24 * a34) - a22 * (a13 * a44 - a14 * a34) + a24 * (a13 * a24 - a14 * a23)) &
-         - a14 * (a12 * (a23 * a34 - a24 * a33) - a22 * (a13 * a34 - a14 * a33) + a23 * (a13 * a24 - a14 * a23))
+    ! Char poly coefficients (tr=0): lam^4 + p*lam^2 + q*lam + r = 0  (p=e2, q=-e3, r=e4)
+    W(12) = W(2)*W(6) - W(3)**2 + W(2)*W(9) - W(4)**2 + W(2)*W(11) - W(5)**2 &
+          + W(6)*W(9) - W(7)**2 + W(6)*W(11) - W(8)**2 + W(9)*W(11) - W(10)**2
+    W(13) = W(2)*(W(6)*W(9) - W(7)**2) - W(3)*(W(3)*W(9) - W(4)*W(7)) + W(4)*(W(3)*W(7) - W(6)*W(4)) &
+          + W(2)*(W(6)*W(11) - W(8)**2) - W(3)*(W(3)*W(11) - W(5)*W(8)) + W(5)*(W(3)*W(8) - W(6)*W(5)) &
+          + W(2)*(W(9)*W(11) - W(10)**2) - W(4)*(W(4)*W(11) - W(5)*W(10)) + W(5)*(W(4)*W(10) - W(9)*W(5)) &
+          + W(6)*(W(9)*W(11) - W(10)**2) - W(7)*(W(7)*W(11) - W(8)*W(10)) + W(8)*(W(7)*W(10) - W(9)*W(8))
+    W(13) = -W(13)   ! q = -e3
+    W(14) = W(2)*(W(6)*(W(9)*W(11) - W(10)**2) - W(7)*(W(7)*W(11) - W(8)*W(10)) + W(8)*(W(7)*W(10) - W(8)*W(9))) &
+          - W(3)*(W(3)*(W(9)*W(11) - W(10)**2) - W(7)*(W(4)*W(11) - W(5)*W(10)) + W(8)*(W(4)*W(10) - W(5)*W(9))) &
+          + W(4)*(W(3)*(W(7)*W(11) - W(8)*W(10)) - W(6)*(W(4)*W(11) - W(5)*W(10)) + W(8)*(W(4)*W(8) - W(5)*W(7))) &
+          - W(5)*(W(3)*(W(7)*W(10) - W(8)*W(9)) - W(6)*(W(4)*W(10) - W(5)*W(9)) + W(7)*(W(4)*W(8) - W(5)*W(7)))
 
-    ! Ferrari: char poly is lam^4 + p*lam^2 + q*lam + r = 0  (p=e2, q=-e3, r=e4)
-    p = e2; q = -e3; r = e4
+    ! Resolvent cubic: t^3 + P_c*t + Q_c = 0  (m = t + p/6, where p=W(12))
+    W(15) = -(W(12)**2 / 12.0_RK + W(14))
+    W(16) = W(12) * W(14) / THREE - W(12)**3 / 108.0_RK - W(13)**2 / EIGHT
 
-    ! Resolvent cubic depressed form: t^3 + P_c*t + Q_c = 0  (m = t + p/6)
-    P_c = -(p**2 / 12.0_RK + r)
-    Q_c = p * r / THREE - p**3 / 108.0_RK - q**2 / EIGHT
-
-    ! Solve resolvent cubic t^3 + P_c*t + Q_c = 0 for one real root.
-    ! Ferrari's resolvent always has three real roots; use cos_acos with clamped arg.
-    rho = SQRT(MAX(ZERO, -P_c * ONETHIRD))
-    if (rho < JACOBI_EPS) then
-      if (ABS(Q_c) < JACOBI_EPS) then
-        t_val = ZERO
+    ! Solve for one real root using the trigonometric (cos/acos) formula.
+    W(17) = SQRT(MAX(ZERO, -W(15) * ONETHIRD))   ! rho
+    if (W(17) < JACOBI_EPS) then
+      if (ABS(W(16)) < JACOBI_EPS) then
+        W(19) = ZERO
       else
-        t_val = -SIGN(ABS(Q_c)**ONETHIRD, Q_c)
+        W(19) = -SIGN(ABS(W(16))**ONETHIRD, W(16))
       end if
     else
-      f = MAX(-ONE, MIN(ONE, -Q_c / (TWO * rho**3)))
-      call cos_acos(f, t_val, phi, c_val)
-      t_val = TWO * rho * t_val
+      W(23) = MAX(-ONE, MIN(ONE, -W(16) / (TWO * W(17)**3)))
+      call cos_acos(W(23), W(19), W(18), W(22))   ! W(18)=phi scratch, W(22)=c scratch
+      W(19) = TWO * W(17) * W(19)   ! t_val = 2*rho*cos(acos(f)/3)
     end if
-    m_val = t_val + p / SIX
+    W(20) = W(19) + W(12) / SIX   ! m_val
 
-    ! Ferrari factors: (lam^2 + beta*lam + (m+c))(lam^2 - beta*lam + (m-c))
-    f = TWO * m_val - p
-    if (f < -JACOBI_EPS) then
+    ! Ferrari factors: (lam^2+beta*lam+(m+c))(lam^2-beta*lam+(m-c))
+    W(23) = TWO * W(20) - W(12)   ! f = 2*m - p
+    if (W(23) < -JACOBI_EPS) then
       call eigh4_jacobi(A, lam, V); return
     end if
-    beta = SQRT(MAX(ZERO, f))
-    if (beta > JACOBI_EPS) then
-      c_val = -q / (TWO * beta)
+    W(21) = SQRT(MAX(ZERO, W(23)))   ! beta
+    if (W(21) > JACOBI_EPS) then
+      W(22) = -W(13) / (TWO * W(21))   ! c_val = -q/(2*beta)
     else
-      if (ABS(q) > JACOBI_EPS) then
+      if (ABS(W(13)) > JACOBI_EPS) then
         call eigh4_jacobi(A, lam, V); return
       end if
-      c_val = ZERO
+      W(22) = ZERO
     end if
 
-    d1 = SQRT(MAX(ZERO, beta**2 - FOUR * (m_val + c_val)))
-    d2 = SQRT(MAX(ZERO, beta**2 - FOUR * (m_val - c_val)))
-    lam(1) = HALF * (-beta - d1)
-    lam(2) = HALF * (-beta + d1)
-    lam(3) = HALF * (beta - d2)
-    lam(4) = HALF * (beta + d2)
+    W(24) = SQRT(MAX(ZERO, W(21)**2 - FOUR * (W(20) + W(22))))   ! d1
+    W(25) = SQRT(MAX(ZERO, W(21)**2 - FOUR * (W(20) - W(22))))   ! d2
+    lam(1) = HALF * (-W(21) - W(24))
+    lam(2) = HALF * (-W(21) + W(24))
+    lam(3) = HALF * (W(21) - W(25))
+    lam(4) = HALF * (W(21) + W(25))
     call sort_lam4(lam)
 
-    ! Eigenvectors via adjugate of B = A - lam(k)*I
+    ! Eigenvectors via adjugate of B = A_shifted - lam(k)*I
     do k = 1, 4
-      b11 = a11 - lam(k); b22 = a22 - lam(k); b33 = a33 - lam(k); b44 = a44 - lam(k)
-      b12 = a12; b13 = a13; b14 = a14; b23 = a23; b24 = a24; b34 = a34
+      W(26) = W(2) - lam(k); W(30) = W(6) - lam(k); W(33) = W(9) - lam(k); W(35) = W(11) - lam(k)
+      W(27) = W(3); W(28) = W(4); W(29) = W(5); W(31) = W(7); W(32) = W(8); W(34) = W(10)
 
       ! Column 1 of adj(B)
-      col(1) = b22 * (b33 * b44 - b34**2) - b23 * (b23 * b44 - b24 * b34) + b24 * (b23 * b34 - b24 * b33)
-      col(2) = -(b12 * (b33 * b44 - b34**2) - b23 * (b13 * b44 - b14 * b34) + b24 * (b13 * b34 - b14 * b33))
-      col(3) = b12 * (b23 * b44 - b24 * b34) - b22 * (b13 * b44 - b14 * b34) + b24 * (b13 * b24 - b14 * b23)
-      col(4) = -(b12 * (b23 * b34 - b24 * b33) - b22 * (b13 * b34 - b14 * b33) + b23 * (b13 * b24 - b14 * b23))
-      call dot_product_4(col, col, nrm)
-      if (nrm > JACOBI_EPS) then
-        nrm = ONE / SQRT(nrm)
-        V(1, k) = col(1) * nrm; V(2, k) = col(2) * nrm; V(3, k) = col(3) * nrm; V(4, k) = col(4) * nrm
+      W(36) = W(30)*(W(33)*W(35) - W(34)**2) - W(31)*(W(31)*W(35) - W(32)*W(34)) + W(32)*(W(31)*W(34) - W(32)*W(33))
+      W(37) = -(W(27)*(W(33)*W(35) - W(34)**2) - W(31)*(W(28)*W(35) - W(29)*W(34)) + W(32)*(W(28)*W(34) - W(29)*W(33)))
+      W(38) = W(27)*(W(31)*W(35) - W(32)*W(34)) - W(30)*(W(28)*W(35) - W(29)*W(34)) + W(32)*(W(28)*W(32) - W(29)*W(31))
+      W(39) = -(W(27)*(W(31)*W(34) - W(32)*W(33)) - W(30)*(W(28)*W(34) - W(29)*W(33)) + W(31)*(W(28)*W(32) - W(29)*W(31)))
+      W(40) = W(36)**2 + W(37)**2 + W(38)**2 + W(39)**2
+      if (W(40) > JACOBI_EPS) then
+        W(40) = ONE / SQRT(W(40))
+        V(1, k) = W(36)*W(40); V(2, k) = W(37)*W(40); V(3, k) = W(38)*W(40); V(4, k) = W(39)*W(40)
         cycle
       end if
 
       ! Column 2 of adj(B)
-      col(1) = -(b12 * (b33 * b44 - b34**2) - b13 * (b23 * b44 - b24 * b34) + b14 * (b23 * b34 - b24 * b33))
-      col(2) = b11 * (b33 * b44 - b34**2) - b13 * (b13 * b44 - b14 * b34) + b14 * (b13 * b34 - b14 * b33)
-      col(3) = -(b11 * (b23 * b44 - b24 * b34) - b12 * (b13 * b44 - b14 * b34) + b14 * (b13 * b24 - b14 * b23))
-      col(4) = b11 * (b23 * b34 - b24 * b33) - b12 * (b13 * b34 - b14 * b33) + b13 * (b13 * b24 - b14 * b23)
-      call dot_product_4(col, col, nrm)
-      if (nrm > JACOBI_EPS) then
-        nrm = ONE / SQRT(nrm)
-        V(1, k) = col(1) * nrm; V(2, k) = col(2) * nrm; V(3, k) = col(3) * nrm; V(4, k) = col(4) * nrm
+      W(36) = -(W(27)*(W(33)*W(35) - W(34)**2) - W(28)*(W(31)*W(35) - W(32)*W(34)) + W(29)*(W(31)*W(34) - W(32)*W(33)))
+      W(37) = W(26)*(W(33)*W(35) - W(34)**2) - W(28)*(W(28)*W(35) - W(29)*W(34)) + W(29)*(W(28)*W(34) - W(29)*W(33))
+      W(38) = -(W(26)*(W(31)*W(35) - W(32)*W(34)) - W(27)*(W(28)*W(35) - W(29)*W(34)) + W(29)*(W(28)*W(32) - W(29)*W(31)))
+      W(39) = W(26)*(W(31)*W(34) - W(32)*W(33)) - W(27)*(W(28)*W(34) - W(29)*W(33)) + W(28)*(W(28)*W(32) - W(29)*W(31))
+      W(40) = W(36)**2 + W(37)**2 + W(38)**2 + W(39)**2
+      if (W(40) > JACOBI_EPS) then
+        W(40) = ONE / SQRT(W(40))
+        V(1, k) = W(36)*W(40); V(2, k) = W(37)*W(40); V(3, k) = W(38)*W(40); V(4, k) = W(39)*W(40)
         cycle
       end if
 
       ! Degenerate (2+ fold repeated eigenvalue): fall back entirely to Jacobi
       call eigh4_jacobi(A, lam, V); return
     end do
-    lam = lam + shift  ! restore eigenvalues of original (non-shifted) A
+    lam = lam + W(1)   ! restore eigenvalues of original (non-shifted) A
   end subroutine eigh4
 
 !| Cyclic Jacobi fallback for eigh4 (used when Ferrari encounters degeneracy).
@@ -282,8 +287,11 @@ contains
 !  order until a nonzero one is found.
   pure subroutine eigh3(A, lam, V, W)
     real(RK), intent(in)    :: A(3, 3)
+    !! Input 3×3 real symmetric matrix.
     real(RK), intent(out)   :: lam(3), V(3, 3)
+    !! Eigenvalues in ascending order and corresponding eigenvectors (column-major).
     real(RK), intent(inout) :: W(*)
+    !! Working memory; at least 24 elements required (see W layout below).
     ! W layout (24 elements):
     !   W(1..6)  = a11,a12,a13,a22,a23,a33  (symmetrized input)
     !   W(7..14) = I1,I2,I3,p3,q3,rho,phi,f (Cardano intermediates)

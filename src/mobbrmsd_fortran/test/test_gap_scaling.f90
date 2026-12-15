@@ -30,6 +30,7 @@ program test_gap_scaling
   real(RK) :: K_pair(4,4, NMOL,NMOL)       ! K matrices K_{i,j}
   real(RK) :: lam_pair(4, NMOL,NMOL), V_pair(4,4, NMOL,NMOL)
   real(RK) :: K_tot(4,4), lam_tot(4), V_tot(4,4)  ! K for σ*
+  real(RK) :: W_e4(40)
   real(RK) :: qstar(4), ub_best
   integer  :: sigma_star(NMOL)
 
@@ -73,7 +74,7 @@ program test_gap_scaling
   do i = 1, NMOL
     do j = 1, NMOL
       call build_K(C_pair(:,:,i,j), K_pair(:,:,i,j))
-      call eigh4(K_pair(:,:,i,j), lam_pair(:,i,j), V_pair(:,:,i,j))
+      call eigh4(K_pair(:,:,i,j), lam_pair(:,i,j), V_pair(:,:,i,j), W_e4)
     end do
   end do
 
@@ -85,7 +86,7 @@ program test_gap_scaling
       j = PERMS(i, ip)
       K_tot = K_tot + K_pair(:,:,i,j)
     end do
-    call eigh4(K_tot, lam_tot, V_tot)
+    call eigh4(K_tot, lam_tot, V_tot, W_e4)
     if (lam_tot(4) > ub_best) then
       ub_best = lam_tot(4)
       qstar = V_tot(:, 4)
@@ -99,7 +100,7 @@ program test_gap_scaling
     j = sigma_star(i)
     K_tot = K_tot + K_pair(:,:,i,j)
   end do
-  call eigh4(K_tot, lam_tot, V_tot)
+  call eigh4(K_tot, lam_tot, V_tot, W_e4)
 
   ! 5. Compute tangential gradients gᵢ and analytical slope C.
   C_analytic = RZERO

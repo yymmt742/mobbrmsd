@@ -79,7 +79,7 @@ contains
     real(RK), intent(out) :: best_lam
     integer(IK) :: perm(nmol_in), i, tmp, ii, jj
     real(RK)    :: CX(3), CY(3), Cmat(3, 3), Kmat(4, 4), lam(4), V(4, 4)
-    real(RK)    :: xi(3), yj(3)
+    real(RK)    :: xi(3), yj(3), W_e4(40)
     integer(IK) :: ja, jb
     CX = RZERO; CY = RZERO
     do i = 1, nmol_in; CX = CX + X(3*i-2:3*i); CY = CY + Y(3*i-2:3*i); end do
@@ -94,7 +94,7 @@ contains
           do ja = 1, 3; Cmat(ja, jb) = Cmat(ja, jb) + xi(ja) * yj(jb); end do
         end do
       end do
-      call build_K(Cmat, Kmat); call eigh4(Kmat, lam, V)
+      call build_K(Cmat, Kmat); call eigh4(Kmat, lam, V, W_e4)
       if (lam(4) > best_lam) best_lam = lam(4)
       ii = nmol_in - 1
       do while (ii >= 1); if (perm(ii) < perm(ii+1)) exit; ii = ii - 1; end do

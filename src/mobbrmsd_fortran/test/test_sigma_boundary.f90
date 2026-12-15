@@ -26,7 +26,7 @@ program test_sigma_boundary
   real(RK) :: X(NMOL*3), Y(NMOL*3)
   real(RK) :: COM_X(3), COM_Y(3)
   real(RK) :: C(3,3), K_pair(4,4,NMOL,NMOL), K_sigma(4,4,6)
-  real(RK) :: lam(4), V(4,4)
+  real(RK) :: lam(4), V(4,4), W_e4(40)
   real(RK) :: cc(6), best_cc, second_cc, q_star(4)
   integer   :: best_perm, second_perm
   real(RK) :: q4(4), qnorm, score(6)
@@ -77,7 +77,7 @@ program test_sigma_boundary
       ib = PERMS(ia, is)
       K_sigma(:,:,is) = K_sigma(:,:,is) + K_pair(:,:,ia,ib)
     end do
-    call eigh4(K_sigma(:,:,is), lam, V)
+    call eigh4(K_sigma(:,:,is), lam, V, W_e4)
     cc(is) = lam(4)
   end do
 
@@ -91,7 +91,7 @@ program test_sigma_boundary
   end do
 
   ! q* = top eigenvector of K_{sigma*}
-  call eigh4(K_sigma(:,:,best_perm), lam, V)
+  call eigh4(K_sigma(:,:,best_perm), lam, V, W_e4)
   q_star = V(:,4)
 
   write(*,'(A,I2,A,F10.6,A,I2,A,F10.6,A,E10.3)') &

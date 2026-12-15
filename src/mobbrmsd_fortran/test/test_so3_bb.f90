@@ -398,7 +398,7 @@ contains
     real(RK),    intent(in) :: X(*), Y(*), bb_ub, bf_ub
     integer(IK) :: perm(nmol), i, tmp, ii, jj
     real(RK)    :: CX(3), CY(3), Kmat(4,4), lam(4), V(4,4), val, lam_S
-    real(RK)    :: Cmat(3,3), xi(3), yj(3)
+    real(RK)    :: Cmat(3,3), xi(3), yj(3), W_e4(40)
     integer(IK) :: a, b, j
     real(RK)    :: root_CS(4,1), ub_root, best_lam_overall
     integer(IK) :: best_perm(nmol)
@@ -425,7 +425,7 @@ contains
       end do; end do
     end do
     call build_K(Cmat, Kmat)
-    call eigh4(Kmat, lam, V)
+    call eigh4(Kmat, lam, V, W_e4)
     lam_S = lam(4)
     write(*,'(a,f12.8,a,f12.8)') '  max_eig(K_{S})=', lam_S, '  vs bb_ub=', bb_ub
 
@@ -443,7 +443,7 @@ contains
         end do; end do
       end do
       call build_K(Cmat, Kmat)
-      call eigh4(Kmat, lam, V)
+      call eigh4(Kmat, lam, V, W_e4)
       write(*,'(a,*(i2))', advance='no') '    perm=', (perm(i), i=1,nmol)
       write(*,'(a,f12.8)') '  max_eig=', lam(4)
       ! next_permutation
@@ -477,7 +477,7 @@ contains
         end do; end do
       end do
       call build_K(Cmat, Kmat)
-      call eigh4(Kmat, lam, V)
+      call eigh4(Kmat, lam, V, W_e4)
       if (lam(4) > best_lam_overall) then
         best_lam_overall = lam(4)
         best_perm(1:nmol) = perm(1:nmol)
@@ -509,7 +509,7 @@ contains
       end do; end do
     end do
     call build_K(Cmat, Kmat)
-    call eigh4(Kmat, lam, V)
+    call eigh4(Kmat, lam, V, W_e4)
     root_CS(:,1) = [1.0_RK, 0.0_RK, 0.0_RK, 0.0_RK]
     call constrained_upper_flat(Kmat, lam, V, root_CS, 1_IK, 1.0E-8_RK, ub_root)
     write(*,'(a,*(i3))') '  Best perm (bf)=', (best_perm(i), i=1,nmol)
@@ -576,7 +576,7 @@ contains
     integer(IK), intent(in)    :: nmol, perm(nmol)
     real(RK),    intent(in)    :: X(*), Y(*), CX(3), CY(3)
     real(RK),    intent(inout) :: Kmat(4,4), lam(4), V(4,4), best_lam
-    real(RK)    :: Cmat(3,3), xi(3), yj(3)
+    real(RK)    :: Cmat(3,3), xi(3), yj(3), W_e4(40)
     integer(IK) :: i, j, a, b
     Cmat = 0.0_RK
     do i = 1, nmol
@@ -588,7 +588,7 @@ contains
       end do; end do
     end do
     call build_K(Cmat, Kmat)
-    call eigh4(Kmat, lam, V)
+    call eigh4(Kmat, lam, V, W_e4)
     if (lam(4) > best_lam) best_lam = lam(4)
   end subroutine eval_perm
 
@@ -634,7 +634,7 @@ contains
     real(RK),    intent(out) :: best_lam
     integer(IK) :: perm1(nm1), perm2(nm2), i, j, tmp, ii, jj, nat_total
     real(RK)    :: CX(3), CY(3)
-    real(RK)    :: Cmat(3,3), Ktot(4,4), lam(4), V(4,4)
+    real(RK)    :: Cmat(3,3), Ktot(4,4), lam(4), V(4,4), W_e4(40)
     integer(IK) :: a, bc
 
     ! Global centroid of all nm1+nm2 atoms (napm=1 for both kinds)
@@ -665,7 +665,7 @@ contains
               (X(3*nm1+3*i-2+a-1)-CX(a)) * (Y(3*nm1+3*j-2+bc-1)-CY(bc))
           end do; end do
         end do
-        call build_K(Cmat, Ktot); call eigh4(Ktot, lam, V)
+        call build_K(Cmat, Ktot); call eigh4(Ktot, lam, V, W_e4)
         if (lam(4) > best_lam) best_lam = lam(4)
         ! next perm2
         ii = nm2 - 1
@@ -731,7 +731,7 @@ contains
     real(RK),    intent(in)  :: X(*), Y(*)   ! layout: (D*napm) per mol, nmol mols
     real(RK),    intent(out) :: best_lam
     integer(IK) :: perm(nmol), i, j, t, tmp, ii, jj
-    real(RK)    :: CX(3), CY(3), Cmat(3,3), Kmat(4,4), lam(4), V(4,4)
+    real(RK)    :: CX(3), CY(3), Cmat(3,3), Kmat(4,4), lam(4), V(4,4), W_e4(40)
     integer(IK) :: a, bc, nat
 
     nat = nmol * napm
@@ -757,7 +757,7 @@ contains
           end do; end do
         end do
       end do
-      call build_K(Cmat, Kmat); call eigh4(Kmat, lam, V)
+      call build_K(Cmat, Kmat); call eigh4(Kmat, lam, V, W_e4)
       if (lam(4) > best_lam) best_lam = lam(4)
       ! next_permutation
       ii = nmol - 1

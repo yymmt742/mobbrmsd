@@ -694,7 +694,7 @@ contains
     integer(IK) :: perm_prev(MAX_NMOL)
     real(RK)    :: val_c_lb_node, s_lam_perm
     real(RK)    :: nm_norm_k, nm_pow_ia
-    real(RK)    :: q_cjg(4)
+    real(RK)    :: q_cjg(4), W_e4(40)
 
     nkind      = q(QI_NKIND)
     nmol_total = q(QI_TNMOL)
@@ -734,7 +734,7 @@ contains
           G_flat(off_k + ia, off_k + ib) = W(addr)
           Cij = RESHAPE(W(addr + 1:addr + 9), [3, 3])
           call build_K(Cij, Kij)
-          call eigh4(Kij, lij, Vij)
+          call eigh4(Kij, lij, Vij, W_e4)
           S_lam(off_k + ia, off_k + ib) = lij(4)
         end do
       end do
@@ -788,7 +788,7 @@ contains
         end do
         perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
       end do
-      call eigh4(K_tot, lam4, V4)
+      call eigh4(K_tot, lam4, V4, W_e4)
       q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
       val_new = lam4(4)
       if (val_new > val_best) then
@@ -911,7 +911,7 @@ contains
             Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
             call build_K(Cij, Kij); K_tot = K_tot + Kij
           end do
-          call eigh4(K_tot, lam4, V4); val_new = lam4(4)
+          call eigh4(K_tot, lam4, V4, W_e4); val_new = lam4(4)
           if (val_new > -W(W_UPPERBOUND) + ISO_TOL) then
             W(W_UPPERBOUND) = -val_new
             do ia_flat = 1, nmol_total
@@ -959,7 +959,7 @@ contains
               end do
               perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
             end do
-            call eigh4(K_tot, lam4, V4)
+            call eigh4(K_tot, lam4, V4, W_e4)
             q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
             val_new = lam4(4)
             if (val_new > val_best + ISO_TOL) then
@@ -1410,7 +1410,7 @@ contains
     real(RK)    :: q_cur(4), q_new(4), lam4_ws(4), V4_ws(4, 4)
     real(RK)    :: K_tot(4, 4), val_new, val_best
     integer(IK) :: perm_tmp(MAX_NMOL), perm_best(MAX_NMOL), perm_prev(MAX_NMOL)
-    real(RK)    :: q_cjg(4), Cij_ws(3, 3), Kij_ws(4, 4)
+    real(RK)    :: q_cjg(4), Cij_ws(3, 3), Kij_ws(4, 4), W_e4(40)
 
     ! DFS stack frame locals
     integer(IK) :: stkp
@@ -1512,12 +1512,12 @@ contains
                + kind_cb_arr(ka)*(ia_loc - 1) + DD*(isym - 1) + 1
           Cij_ws = RESHAPE(W(addr:addr + 8), [3, 3])
           call build_K(Cij_ws, Kij_ws)
-          call eigh4(Kij_ws, lam4_ws, V4_ws)
+          call eigh4(Kij_ws, lam4_ws, V4_ws, W_e4)
           if (lam4_ws(4) > lam_pair) then; lam_pair = lam4_ws(4); Kij_best = Kij_ws; end if
         end do
         K_tot = K_tot + Kij_best
       end do
-      call eigh4(K_tot, lam4_ws, V4_ws)
+      call eigh4(K_tot, lam4_ws, V4_ws, W_e4)
       q_best = V4_ws(:, 4); if (q_best(1) < RZERO) q_best = -q_best
       val_best = lam4_ws(4)
       do ia = 1, ntot; perm_best(ia) = flat_local_arr(prm_rem(ia)); end do
@@ -1588,7 +1588,7 @@ contains
 
       ! Compute upper bound: UB = cu_prefix + xL_rem
       if (fr_slvl > 0) then
-        call eigh4(fr_Kp, lam4, V4)
+        call eigh4(fr_Kp, lam4, V4, W_e4)
         call constrained_upper_flat(fr_Kp, lam4, V4, fr_norm(1, 1), fr_ncs, TOL, cu_pref)
       else
         cu_pref = RZERO
@@ -1809,7 +1809,7 @@ contains
     integer(IK) :: n_nodes
     integer(IK) :: mol_idx, mol, pos, ia, ib, ia_l, ib_l, it, jj
     integer(IK) :: f_ax, nr_next
-    real(RK)    :: nnrm(4), lam4(4), V4(4, 4)
+    real(RK)    :: nnrm(4), lam4(4), V4(4, 4), W_e4(40)
     real(RK)    :: q_best(4)
     integer(IK) :: rm_nx(MAX_NMOL), rp_nx(MAX_NMOL), pm_nx(MAX_NMOL)
     real(RK)    :: Fa_no_mol(MAX_NMOL, MAX_NMOL), Fa_ch(MAX_NMOL, MAX_NMOL)
@@ -1893,7 +1893,7 @@ contains
       end if
 
       if (fr_slvl > 0) then
-        call eigh4(fr_Kp, lam4, V4)
+        call eigh4(fr_Kp, lam4, V4, W_e4)
         call constrained_upper_flat(fr_Kp, lam4, V4, fr_norm(1, 1), fr_ncs, TOL, cu_pref)
       else
         cu_pref = RZERO

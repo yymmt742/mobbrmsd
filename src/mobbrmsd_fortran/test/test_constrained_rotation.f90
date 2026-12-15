@@ -21,7 +21,7 @@ program test_constrained_rotation
 
   ! ── local ────────────────────────────────────────────────────────────────
   integer  :: trial, i, j, fail4, ncs
-  real(RK) :: A4(4, 4), lam4(4), V4(4, 4)
+  real(RK) :: A4(4, 4), lam4(4), V4(4, 4), W_e4(40)
   real(RK) :: Av4(4), res, ortho, rr
   real(RK) :: s(12)
 
@@ -45,7 +45,7 @@ program test_constrained_rotation
     A4(2, 3) = s(7);  A4(3, 2) = s(7)
     A4(2, 4) = s(8);  A4(4, 2) = s(8)
     A4(3, 4) = s(9);  A4(4, 3) = s(9)
-    call eigh4(A4, lam4, V4)
+    call eigh4(A4, lam4, V4, W_e4)
     do i = 1, 4
       Av4 = matmul(A4, V4(:, i)) - lam4(i) * V4(:, i)
       res = sqrt(dot_product(Av4, Av4))
@@ -79,7 +79,7 @@ program test_constrained_rotation
   call random_number(C)
   C = C * 2.0_RK - 1.0_RK
   call build_K(C, K)
-  call eigh4(K, lam, V)
+  call eigh4(K, lam, V, W_e4)
 
   call random_number(constraints)
   constraints = constraints * 2.0_RK - 1.0_RK

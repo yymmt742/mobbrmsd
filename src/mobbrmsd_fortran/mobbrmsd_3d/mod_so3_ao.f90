@@ -105,7 +105,7 @@ contains
     integer(IK) :: it, k, ia, ib, off_k, nmol_k, koff
     real(RK)    :: q_cur(4), q_new(4), q_cjg(4)
     real(RK)    :: K_tot(4, 4), Kij(4, 4), Cij(3, 3), lam4(4), V4(4, 4)
-    real(RK)    :: val_new, val_lcl
+    real(RK)    :: val_new, val_lcl, W_e4(40)
 
     associate( &
       Fa_k    => Wr(1_IK : max_nmol*max_nmol), &
@@ -151,7 +151,7 @@ contains
         koff = koff + kind_cl(k) * nmol_k
       end do
 
-      call eigh4(K_tot, lam4, V4)
+      call eigh4(K_tot, lam4, V4, W_e4)
       q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
       val_new = lam4(4)
 
