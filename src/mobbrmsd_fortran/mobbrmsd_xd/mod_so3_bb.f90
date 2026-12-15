@@ -16,6 +16,8 @@ module mod_so3_bb
   public :: so3_bb_statsize
   public :: so3_bb_setup
   public :: so3_bb_run
+  public :: so3_bb_run_iso
+  public :: so3_bb_n_nodes
   public :: so3_bb_step
   public :: so3_bb_is_done
   public :: so3_bb_upperbound
@@ -167,6 +169,23 @@ contains
     real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
     logical,     intent(in), optional :: difflim_absolute
   end subroutine so3_bb_run
+
+  subroutine so3_bb_run_iso(q, W, S, X, Y, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    real(RK),    intent(in)           :: X(*), Y(*)
+    logical,     intent(in), optional :: greedy
+    integer(IK), intent(in), optional :: max_iter
+    real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
+    logical,     intent(in), optional :: difflim_absolute
+  end subroutine so3_bb_run_iso
+
+  pure function so3_bb_n_nodes(q, S) result(res)
+    integer(IK), intent(in) :: q(*), S(*)
+    integer(IK) :: res
+    res = 0_IK
+  end function so3_bb_n_nodes
 
   subroutine so3_bb_step(q, W, S, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
     integer(IK), intent(in)           :: q(*)

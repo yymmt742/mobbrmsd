@@ -55,6 +55,7 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_Hungarian.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_rotation.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_so2_dfs.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_so3_bb.f90
         )
     else()
@@ -215,6 +216,26 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
       ADDTEST(measure_sigma_K_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
         ${sources}
         ${CMAKE_CURRENT_SOURCE_DIR}/measure_sigma_K.f90
+        )
+    endif()
+    # mod_mobbrmsd_batch_run uses mod_so3_bb; add dim-specific sources
+    if(dims STREQUAL "2d")
+      list(APPEND sources
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_so2_dfs.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_so3_bb.f90
+        )
+    elseif(dims STREQUAL "xd")
+      list(APPEND sources
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_xd/mod_so3_bb.f90
+        )
+    else()
+      list(APPEND sources
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so3_axis.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so3_dfs.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so3_cs.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_ao.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so3_bb.f90
         )
     endif()
     list(APPEND sources
