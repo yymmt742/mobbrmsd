@@ -395,14 +395,15 @@ contains
 !  on each constraint face, (iii) sinusoidal maxima along each pair of constraint
 !  face normals (edges), and (iv) intersection points of three faces (vertices).
 !  Returns the tightest upper bound found over all candidates.
-!  W layout (70 elements):
+!  W layout (71 elements):
 !    W(1:12)  = U(4,3) col-major: U(:,k) = W(4k-3:4k)
 !    W(13:21) = B(3,3) col-major: B(i,j) = W(12+3*(j-1)+i)
 !    W(22:24) = evals(3)
 !    W(25:33) = evecs(3,3) col-major: evecs(i,j) = W(24+3*(j-1)+i)
 !    W(34:37) = q(4)
 !    W(38)    = face_max
-!    W(39:70) = callee scratch (max 32 elements)
+!    W(39)    = tol2  (= tol*tol, precomputed once)
+!    W(40:71) = callee scratch (max 32 elements)
   pure subroutine constrained_upper_flat(K, lam, V, constraints, n_cs, tol, ub, W, q_out)
     real(RK), intent(in)     :: K(4, 4), lam(4), V(4, 4)
     !! K matrix, its eigenvalues and eigenvectors (from eigh4).
@@ -413,10 +414,9 @@ contains
     real(RK), intent(out)    :: ub
     !! Upper bound on max_{q∈A} q^T K q.
     real(RK), intent(inout)  :: W(*)
-    !! Working memory; at least 70 elements required (see W layout in doc comment).
+    !! Working memory; at least 71 elements required (see W layout in doc comment).
     real(RK), intent(out), optional :: q_out(4)
     !! Optional: on exit, the feasible quaternion achieving ub.
-    real(RK) :: tol2
     integer(IK) :: i, j, jj, kk, ii
     logical :: ok
 
@@ -426,31 +426,31 @@ contains
       ub = lam(4)
       return
     end if
-    call try_q(V(:, 4), K, constraints, n_cs, tol, ub, W(39), q_out)
+    call try_q(V(:, 4), K, constraints, n_cs, tol, ub, W(40), q_out)
     if (ub >= lam(4) - tol) return
 
-    tol2 = tol * tol
+    W(39) = tol * tol
     W(38) = -HUGE(ub)
     do j = 1, n_cs
-      call constraint_null_basis(constraints(:, j), tol2, W(1), ok)
+      call constraint_null_basis(constraints(:, j), W(39), W(1), ok)
       if (.not. ok) cycle
-      ! Compute KU(4,3) into W(39:50): KU(ii,jj) = K(ii,:) . U(:,jj)
+      ! Compute KU(4,3) into W(40:51): KU(ii,jj) = K(ii,:) . U(:,jj)
       do jj = 1, 3
         do ii = 1, 4
-          W(38 + 4 * (jj - 1) + ii) = K(ii, 1) * W(4 * jj - 3) + K(ii, 2) * W(4 * jj - 2) &
+          W(39 + 4 * (jj - 1) + ii) = K(ii, 1) * W(4 * jj - 3) + K(ii, 2) * W(4 * jj - 2) &
                                       + K(ii, 3) * W(4 * jj - 1) + K(ii, 4) * W(4 * jj)
         end do
       end do
       ! Compute B(3,3) = U^T KU into W(13:21): B(ii,jj) = U(:,ii) . KU(:,jj)
       do jj = 1, 3
         do ii = 1, 3
-          W(12 + 3 * (jj - 1) + ii) = W(4 * (ii - 1) + 1) * W(38 + 4 * (jj - 1) + 1) &
-                                      + W(4 * (ii - 1) + 2) * W(38 + 4 * (jj - 1) + 2) &
-                                      + W(4 * (ii - 1) + 3) * W(38 + 4 * (jj - 1) + 3) &
-                                      + W(4 * (ii - 1) + 4) * W(38 + 4 * (jj - 1) + 4)
+          W(12 + 3 * (jj - 1) + ii) = W(4 * (ii - 1) + 1) * W(39 + 4 * (jj - 1) + 1) &
+                                      + W(4 * (ii - 1) + 2) * W(39 + 4 * (jj - 1) + 2) &
+                                      + W(4 * (ii - 1) + 3) * W(39 + 4 * (jj - 1) + 3) &
+                                      + W(4 * (ii - 1) + 4) * W(39 + 4 * (jj - 1) + 4)
         end do
       end do
-      call eigh3(W(13), W(22), W(25), W(39))
+      call eigh3(W(13), W(22), W(25), W(40))
       ! evals(3) = W(24); face_max = max(face_max, evals(3))
       if (W(24) > W(38)) W(38) = W(24)
       ! q = U * evecs(:,i) stored in W(34:37)
@@ -459,7 +459,7 @@ contains
           W(33 + ii) = W(ii) * W(24 + 3 * (i - 1) + 1) + W(4 + ii) * W(24 + 3 * (i - 1) + 2) &
                        + W(8 + ii) * W(24 + 3 * (i - 1) + 3)
         end do
-        call try_q(W(34), K, constraints, n_cs, tol, ub, W(39), q_out)
+        call try_q(W(34), K, constraints, n_cs, tol, ub, W(40), q_out)
         if (ub >= lam(4) - tol) return
       end do
     end do
@@ -469,10 +469,10 @@ contains
     if (n_cs >= 2) then
       do j = 1, n_cs - 1
         do kk = j + 1, n_cs
-          call edge_candidate(K, constraints(:, j), constraints(:, kk), tol2, W(34), W(39))
-          call dot_product_4(W(34), W(34), W(39))
-          if (W(39) > HALF) then
-            call try_q(W(34), K, constraints, n_cs, tol, ub, W(39), q_out)
+          call edge_candidate(K, constraints(:, j), constraints(:, kk), W(39), W(34), W(40))
+          call dot_product_4(W(34), W(34), W(40))
+          if (W(40) > HALF) then
+            call try_q(W(34), K, constraints, n_cs, tol, ub, W(40), q_out)
             if (ub >= lam(4) - tol) return
           end if
         end do
@@ -484,10 +484,10 @@ contains
         do jj = j + 1, n_cs - 1
           do kk = jj + 1, n_cs
             call vertex_candidate(constraints(:, j), constraints(:, jj), &
-                &                  constraints(:, kk), tol2, W(34), W(39))
-            call dot_product_4(W(34), W(34), W(39))
-            if (W(39) > HALF) then
-              call try_q(W(34), K, constraints, n_cs, tol, ub, W(39), q_out)
+                &                  constraints(:, kk), W(39), W(34), W(40))
+            call dot_product_4(W(34), W(34), W(40))
+            if (W(40) > HALF) then
+              call try_q(W(34), K, constraints, n_cs, tol, ub, W(40), q_out)
               if (ub >= lam(4) - tol) return
             end if
           end do

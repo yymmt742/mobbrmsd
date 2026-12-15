@@ -28,7 +28,7 @@ program test_constrained_rotation
   ! timing
   real(RK) :: K(4, 4), lam(4), V(4, 4), C(3, 3)
   real(RK) :: constraints(4, 11)
-  real(RK) :: ub, dt_ns, W_cu(70)
+  real(RK) :: ub, dt_ns, W_cu(71)
   real     :: cpu0, cpu1
 
   ! ── 1. eigh4 correctness ────────────────────────────────────────────────

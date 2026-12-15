@@ -44,7 +44,7 @@ program test_gap_scaling
   integer(IK) :: oct(3)
 
   real(RK) :: delta_proxy, gap, lap_bound, local_ub, best_cu_i
-  real(RK) :: cu_ij, ub_cs, W_cu(70)
+  real(RK) :: cu_ij, ub_cs, W_cu(71)
   integer  :: i, j, ip, k
   integer(IK) :: pair_k
   real(RK) :: axis_new(4), ax_nrm, q2star_tmp(4)
