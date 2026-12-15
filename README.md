@@ -137,7 +137,7 @@ To use the Python interface, you additionally need the following:
    {
      "reference":"./path/to/file1.pdb",
      "target":"./path/to/file2.xyz",
-     "mols":[
+     "molecules":[
        {
         "n_apm":2,
         "n_mol":1,
@@ -176,7 +176,7 @@ To use the Python interface, you additionally need the following:
    ATOM     11  H2  WAT A   3       X.XXX   Y.YYY   Z.ZZZ  1.00  0.00           H
    ATOM     12  OH  WAT A   4       X.XXX   Y.YYY   Z.ZZZ  1.00  0.00           O
    ATOM     13  H1  WAT A   4       X.XXX   Y.YYY   Z.ZZZ  1.00  0.00           H
-   ATOM     14  H2  WAT A   4       X.XXX   Y.YYY   Z.ZZZ  1.00  0.00           H  
+   ATOM     14  H2  WAT A   4       X.XXX   Y.YYY   Z.ZZZ  1.00  0.00           H
    ```
 
   You can run the calculations with the following commands:
@@ -198,15 +198,11 @@ To use the Python interface, you additionally need the following:
 
 ## Roadmap
 
-- [x] Add Usage
-- [x] Enable autovariance sorting
 - [ ] Enable skip tree
 - [ ] Compatible with compilers (intel)
-- [x] Compatible with compilers (nv)
-- [ ] Add detail documentation
-- [ ] Add detail documentation (Python interface)
+- [x] Add detail documentation
+- [x] Add detail documentation (Python interface)
 - [ ] Add benchmarks
-- [x] Internalize lapack
 
 See the [open issues](https://github.com/yymmt742/mobbrmsd/issues) for a full list of proposed features (and known issues).
 
