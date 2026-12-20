@@ -59,6 +59,14 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
       ${sources}
       ${CMAKE_CURRENT_SOURCE_DIR}/test_rotation.f90
       )
+    if(dims STREQUAL "3d")
+      ADDTEST(test_constrained_rotation_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_constrained_rotation.f90
+        )
+    endif()
     list(APPEND sources
       ${CMAKE_CURRENT_SOURCE_DIR}/../mod_group_permutation.f90
       ${CMAKE_CURRENT_SOURCE_DIR}/../mod_mol_block.f90
