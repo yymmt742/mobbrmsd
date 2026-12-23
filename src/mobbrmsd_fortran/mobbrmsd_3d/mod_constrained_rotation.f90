@@ -11,6 +11,7 @@ module mod_constrained_rotation
   public :: build_K
   public :: eigh4
   public :: constrained_upper_flat
+  public :: constrained_upper_nc
 
   real(RK), parameter :: ZERO = 0.0_RK
   real(RK), parameter :: HALF = 0.5_RK
@@ -514,6 +515,102 @@ contains
       end do
     end if
   end subroutine constrained_upper_flat
+
+!| Generalized constrained upper bound: accepts normals(4,n_cs_in) directly (up to 20).
+!  Same algorithm as constrained_upper_flat but without the 6-constraint limit.
+!  Used by so3_cuf_bb to accumulate constraints across DFS levels.
+  pure subroutine constrained_upper_nc(K, lam, V, normals, n_cs_in, r1, r2, tol, ub, W, q_out)
+    real(RK), intent(in)    :: K(4, 4), lam(4), V(4, 4)
+    real(RK), intent(in)    :: normals(4, *)
+    integer(IK), intent(in) :: n_cs_in
+    real(RK), intent(in)    :: r1, r2, tol
+    real(RK), intent(out)   :: ub
+    real(RK), intent(inout) :: W(*)
+    real(RK), intent(out), optional :: q_out(4)
+    ! N_CS_MAX must be >= MAX_NCS_CUF (mod_so3_bb.f90).
+    ! C(N,3) vertex checks: N=20 → 1140, N=100 → 161700. Deep nodes are rare with
+    ! unconditional undo (degenerate) so the average n_cs stays small in practice.
+    integer(IK), parameter :: N_CS_MAX = 100
+    real(RK) :: cs_loc(4, N_CS_MAX)
+    integer(IK) :: i, j, jj, kk, ii, n_cs
+    logical :: ok
+
+    n_cs = min(n_cs_in, N_CS_MAX)
+    cs_loc(:, 1:n_cs) = normals(:, 1:n_cs)
+
+    ub = -HUGE(ub)
+    if (present(q_out)) q_out = V(:, 4)
+    if (n_cs == 0_IK) then
+      ub = lam(4); return
+    end if
+    if (r1 <= ONE .and. ONE <= r2) then
+      call try_q(V(:, 4), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+      if (ub >= lam(4) - tol) return
+    end if
+
+    W(39) = tol * tol
+    W(38) = -HUGE(ub)
+    do j = 1, n_cs
+      call constraint_null_basis(cs_loc(:, j), W(39), W(1), ok)
+      if (.not. ok) cycle
+      do jj = 1, 3
+        do ii = 1, 4
+          W(39 + 4 * (jj - 1) + ii) = K(ii, 1) * W(4 * jj - 3) + K(ii, 2) * W(4 * jj - 2) &
+                                      + K(ii, 3) * W(4 * jj - 1) + K(ii, 4) * W(4 * jj)
+        end do
+      end do
+      do jj = 1, 3
+        do ii = 1, 3
+          W(12 + 3 * (jj - 1) + ii) = W(4 * (ii - 1) + 1) * W(39 + 4 * (jj - 1) + 1) &
+                                      + W(4 * (ii - 1) + 2) * W(39 + 4 * (jj - 1) + 2) &
+                                      + W(4 * (ii - 1) + 3) * W(39 + 4 * (jj - 1) + 3) &
+                                      + W(4 * (ii - 1) + 4) * W(39 + 4 * (jj - 1) + 4)
+        end do
+      end do
+      call eigh3(W(13), W(22), W(25), W(40))
+      if (W(24) > W(38)) W(38) = W(24)
+      do i = 1, 3
+        do ii = 1, 4
+          W(33 + ii) = W(ii) * W(24 + 3 * (i - 1) + 1) + W(4 + ii) * W(24 + 3 * (i - 1) + 2) &
+                       + W(8 + ii) * W(24 + 3 * (i - 1) + 3)
+        end do
+        if (r1 <= ONE .and. ONE <= r2) then
+          call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+          if (ub >= lam(4) - tol) return
+        end if
+      end do
+    end do
+    if (W(38) > -HUGE(ub) * HALF .and. ub >= W(38) - tol) return
+
+    if (n_cs >= 2) then
+      do j = 1, n_cs - 1
+        do kk = j + 1, n_cs
+          call edge_candidate(K, cs_loc(:, j), cs_loc(:, kk), W(39), W(34), W(40))
+          call dot_product_4(W(34), W(34), W(40))
+          if (W(40) > HALF .and. W(40) >= r1 * r1 .and. W(40) <= r2 * r2) then
+            call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+            if (ub >= lam(4) - tol) return
+          end if
+        end do
+      end do
+    end if
+
+    if (n_cs >= 3) then
+      do j = 1, n_cs - 2
+        do jj = j + 1, n_cs - 1
+          do kk = jj + 1, n_cs
+            call vertex_candidate(cs_loc(:, j), cs_loc(:, jj), &
+                &                  cs_loc(:, kk), W(39), W(34), W(40))
+            call dot_product_4(W(34), W(34), W(40))
+            if (W(40) > HALF .and. W(40) >= r1 * r1 .and. W(40) <= r2 * r2) then
+              call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+              if (ub >= lam(4) - tol) return
+            end if
+          end do
+        end do
+      end do
+    end if
+  end subroutine constrained_upper_nc
 
   pure subroutine constraint_null_basis(c, tol2, U, ok)
     real(RK), intent(in)  :: c(4), tol2

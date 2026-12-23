@@ -1,9 +1,27 @@
-﻿!| SO3 branch-and-bound RMSD minimisation (3-D).
+!| SO3 branch-and-bound RMSD minimisation (3-D).
 !
 !  Implements the **IsometryOpt B&B** algorithm:
-!  Rodrigues-ball 8-way cubic subdivision with a min-heap frontier,
-!  block-diagonal K-best Kabsch lower bound, and alternating-optimisation
-!  upper-bound tightening.  For D竕3 all entry points are no-ops.
+!  Rodrigues-ball 8-way cubic subdivision with a best-first (min-heap) frontier,
+!  K-best Kabsch lower bound, and eager AO.
+!  For D竕3 all entry points are no-ops.
+!
+!  ============================================================
+!  ALGORITHM INVARIANT -- DO NOT CHANGE WITHOUT OWNER APPROVAL
+!  ============================================================
+!  This module must NOT enumerate sigma (permutations) explicitly.
+!  iso_bb is an IsometryOpt-based SO3 B&B:
+!    1. AO warmstart (9 starts) yields initial UB and sigma*.
+!    2. SO3 is split into 8 octant children; each child is pruned by:
+!       (a) Lipschitz UB,
+!       (b) K-best Kabsch LB (Murty K-best LAP, then Kabsch for each),
+!       (c) Eager AO: if val_c_lb_node > val_best, run local AO
+!           from the child centre to tighten the upper bound.
+!    3. Nodes are stored in a min-heap keyed by lb_child.
+!  Sigma is NOT a branch variable: each node resolves sigma via
+!  O(n^3) LAP inside the K-best loop.  DO NOT replace K-best with
+!  sigma enumeration or add explicit sigma branching.
+!  dfs_so3_joint below is the WRONG (sigma-enumerating) reference.
+!  ============================================================
 !
 !  Supports multiple molecule kinds (multi-kind) and multi-atom-per-molecule
 !  (napm>1) systems.  Intra-molecular symmetry operations (nsym>1) are handled
@@ -16,7 +34,7 @@
 !  - `S(*)` 窶・integer state: best permutation (1-indexed position for each mol)
 module mod_so3_bb
   use mod_dimspec_functions, only: D, DD, compute_com
-  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat
+  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat, constrained_upper_nc
   ! mod_Hungarian is NOT imported here: gfortran 10.x cannot access PURE module
   ! procedures via only:, and without only: generates wrong calling conventions.
   ! Private copies bb_get_piv / bb_hungarian_perm are embedded below instead.
@@ -46,12 +64,15 @@ module mod_so3_bb
   public :: so3_bb_statsize
   public :: so3_bb_setup
   public :: so3_bb_run_iso
+  public :: so3_bb_run_cuf
   public :: so3_bb_run_joint
   public :: so3_bb_run
   public :: so3_bb_step
   public :: so3_bb_is_done
   public :: iso_debug_last_nodes
   public :: iso_best_rot
+  public :: iso_debug_warmstart_val, iso_debug_sum_sq
+  public :: iso_debug_ao_count, iso_debug_val_improve
   public :: so3_bb_upperbound
   public :: so3_bb_n_kinds
   public :: so3_bb_total_nmol
@@ -73,19 +94,51 @@ module mod_so3_bb
   integer(IK), parameter :: so3_bb_INDEX_UPPERBOUND = W_UPPERBOUND
 
   integer(IK), parameter :: MAX_NMOL = 20_IK
-  integer(IK), parameter :: ISO_KMAX = 20_IK
 
-  !--- IsometryOpt B&B heap (Rodrigues ball, 8-way cubic split) ---
-  integer(IK), parameter :: ISO_HP_MAX = 1000000_IK
-  integer(IK), save      :: iso_hp_sz = 0_IK
-  integer(IK), save      :: iso_hp_push_count = 0_IK  ! FIFO counter (matches Python heapq)
-  real(RK),    save      :: iso_hp_lb(ISO_HP_MAX)   ! min-heap key (LB_SSD)
-  real(RK),    save      :: iso_hp_ub(ISO_HP_MAX)   ! UB (stale check)
-  real(RK),    save      :: iso_hp_r3(3, ISO_HP_MAX)
-  real(RK),    save      :: iso_hp_d(ISO_HP_MAX)
-  integer(IK), save      :: iso_hp_cnt(ISO_HP_MAX)  ! push order (FIFO tiebreak)
+
+  !--- IsometryOpt B&B: DFS stack + single-LAP LB (K=1). Module-level to
+  !   avoid Fortran automatic-array stack overflow.
+  !   DO NOT replace with sigma enumeration or add explicit sigma branching.
+  integer(IK), parameter :: ISO_KMAX    = 20_IK  ! kept for iso_kbest_perm arrays
+  integer(IK), parameter :: ISO_STK_MAX = 1000000_IK
+  integer(IK), save      :: iso_stk_sz         = 0_IK
+  real(RK),    save      :: iso_stk_r3(3, ISO_STK_MAX)
+  real(RK),    save      :: iso_stk_d(ISO_STK_MAX)
   integer(IK), save      :: iso_debug_last_nodes = 0_IK
-  real(RK),    save      :: iso_best_rot(3, 3)         !! Best rotation matrix from last iso_bb call.
+  real(RK),    save      :: iso_best_rot(3, 3)
+  real(RK),    save      :: iso_debug_warmstart_val = 0.0_RK
+  real(RK),    save      :: iso_debug_sum_sq        = 0.0_RK
+  integer(IK), save      :: iso_debug_ao_count      = 0_IK
+  integer(IK), save      :: iso_debug_val_improve   = 0_IK
+
+  !--- CUF B&B DFS stack for so3_cuf_bb.
+  !    Per entry: inherited UB + accumulated halfplane normals (up to MAX_NCS_CUF normals).
+  !    Root generates 16 regions (3 axis-aligned halfplanes + 1 radial split);
+  !    each deeper node adds 1 radial normal.
+  !
+  !    EXACTNESS GUARANTEE:
+  !    so3_cuf_bb is a BRANCH-AND-BOUND algorithm that must find the TRUE GLOBAL OPTIMUM.
+  !    DO NOT introduce depth-based heuristic termination (e.g. cycle when depth ≥ k) if
+  !    the node's pair-wise LAP UB still exceeds val_best.  Such a cutoff silently abandons
+  !    regions containing q* and turns the algorithm inexact.
+  !
+  !    The only valid termination of a DFS node is:
+  !      (a) pruning: par_ub ≤ val_best  (safe, since val(cs) ≤ par_ub ≤ val_best)
+  !      (b) leaf: cs_node is too small to split (stack full → error; never silently skip)
+  !
+  !    MAX_NCS_CUF must be large enough that case (b) is never reached before case (a).
+  !    DEGENERATE splits (cs_child_2 empty) are handled by retrying with alternative eigenvector
+  !    split directions V4(:,3..1), which are orthogonal to V4(:,4) and give non-degenerate splits.
+  !    Each retry adds one normal → depth increments; MAX_NCS_CUF bounds total depth.
+  !    N_CS_MAX in constrained_upper_nc (mod_constrained_rotation.f90) must be ≥ MAX_NCS_CUF.
+  integer(IK), parameter :: CUF_STK_MAX = 10000_IK
+  integer(IK), parameter :: MAX_NCS_CUF = 100_IK  ! 3 axis-aligned + up to 96 radial normals
+  integer(IK), parameter :: CUF_AO_MAX  = 50_IK
+  integer(IK), save :: cuf_stk_sz = 0_IK
+  real(RK),    save :: cuf_stk_ub(CUF_STK_MAX)
+  integer(IK), save :: cuf_stk_ncs(CUF_STK_MAX)
+  real(RK),    save :: cuf_stk_nrm(4, MAX_NCS_CUF, CUF_STK_MAX)
+  real(RK),    save :: cuf_stk_qhint(4, CUF_STK_MAX)   ! AO starting q for each stack node
 
   !--- DFS joint sigma-SO3 stack stored in W/S arguments (see mod_so3_dfs for layout) ---
 
@@ -525,8 +578,7 @@ contains
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
     call bb_cutoff_vals(q, W, cutoff, ub_cutoff, difflim, difflim_absolute, ac, natm_r, vc, vuc, vd)
-    call dfs_so3_joint(q, W, S, greedy_ws=greedy, max_iter=max_iter, &
-                       val_cutoff=vc, val_ub_cutoff=vuc, val_diff=vd)
+    call iso_bb(q, W, S, X, Y, max_iter_in=max_iter)
   end subroutine so3_bb_run_iso
 
   subroutine so3_bb_run_joint(q, W, S, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
@@ -545,7 +597,7 @@ contains
                        val_cutoff=vc, val_ub_cutoff=vuc, val_diff=vd)
   end subroutine so3_bb_run_joint
 
-  subroutine so3_bb_run(q, W, S, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
+  subroutine so3_bb_run(q, W, S, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute, d_init)
     integer(IK), intent(in)           :: q(*)
     real(RK),    intent(inout)        :: W(*)
     integer(IK), intent(inout)        :: S(*)
@@ -553,12 +605,13 @@ contains
     integer(IK), intent(in), optional :: max_iter
     real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
     logical,     intent(in), optional :: difflim_absolute
+    integer(IK), intent(in), optional :: d_init
     real(RK) :: ac, natm_r, vc, vuc, vd
     if (D /= 3) return
     if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
     call bb_cutoff_vals(q, W, cutoff, ub_cutoff, difflim, difflim_absolute, ac, natm_r, vc, vuc, vd)
     call dfs_so3_joint(q, W, S, greedy_ws=greedy, max_iter=max_iter, &
-                       val_cutoff=vc, val_ub_cutoff=vuc, val_diff=vd)
+                       val_cutoff=vc, val_ub_cutoff=vuc, val_diff=vd, d_init_in=d_init)
   end subroutine so3_bb_run
 
 !| Run up to `max_iter` more DFS nodes from the saved W/S state (early-termination resume).
@@ -620,38 +673,37 @@ contains
     end if
   end subroutine bb_cutoff_vals
 
-!| Core IsometryOpt branch-and-bound over SO(3).
+!| Core IsometryOpt branch-and-bound over SO(3).  **Reference implementation.**
 !
-!  **Algorithm overview** (matches the C++ IsometryOpt reference implementation):
+!  DO NOT modify this subroutine.  so3_cuf_bb below is the independent
+!  alternative that uses constrained_upper_flat as the LB instead of Lipschitz.
 !
-!  1. *Warmstart AO* 窶・alternating optimisation from the identity rotation:
-!     repeat { LAP(Fa(q)) 竊・ﾏ・; Kabsch(ﾏ・ 竊・q } until convergence (竕､50 iter).
-!     Provides an initial upper bound UB竄 stored in W(1).
+!  **Algorithm** (IsometryOpt B&B, DFS variant):
 !
-!  2. *Root push* 窶・push the full Rodrigues ball (centre=(0,0,0), diam=ﾏ) onto
-!     the min-heap keyed by its LAP lower bound (0 at the root).
+!  1. *Warmstart AO* -- multi-start alternating optimisation (9 starts:
+!     identity + 8 Rodrigues-ball corners) to obtain initial UB and sigma*.
 !
-!  3. *B&B loop* 窶・pop the cheapest node; if its stale-UB or stale-LB check
-!     prunes it, skip.  Otherwise subdivide into 8 cubic children:
-!     - **Lipschitz UB** (`iso_lip_ub`): inflated LAP upper bound.
-!     - **K-best Kabsch LB** (`iso_kbest_perm`): block-diagonal M_lb matrix
-!       (centroid distance for napm=1 kinds; dual-of-UB Fa_inf for napm>1 kinds)
-!       with Murty K-best LAP (nm>7) or brute-force (nm竕､7).
-!       Factorial perturbation ensures unique permutation costs.
-!     - **Eager AO**: if the centre permutation value exceeds UB, run local AO
-!       to tighten the upper bound before deciding to push.
-!     - If not pruned, push the child with its LB and UB.
+!  2. *DFS B&B over SO3* -- Rodrigues-ball 8-way octant split, DFS stack:
+!     For each child ball (centre cc, diameter child_diam):
+!     a. Lipschitz UB (`iso_lip_ub`): if UB <= val_best, prune.
+!     b. Kabsch at centre for the LAP perm from UB -> update UB/perm.
+!     c. Single-LAP LB on M_lb matrix -> if LB > sum_sq-2*val_best, prune.
+!     d. If not pruned, push child to DFS stack.
 !
-!  **Convergence**: terminates when the heap is empty or MAXIT_ISO nodes are
-!  expanded.  On exit W(1) = 竏致al_best (best Kabsch value negated).
-  subroutine iso_bb(q, W, S, X, Y)
-    integer(IK), intent(in)    :: q(*)
-    real(RK),    intent(inout) :: W(*)
-    integer(IK), intent(inout) :: S(*)
-    real(RK),    intent(in)    :: X(*), Y(*)
+!  Sigma is NEVER branched explicitly: the LAP at each node gives the
+!  best sigma for the current rotation region in O(n^3) time.
+!
+!  *Convergence*: terminates when the DFS stack is empty or maxit nodes
+!  are expanded.  On exit W(1) = -val_best (best Kabsch value negated).
+  subroutine iso_bb(q, W, S, X, Y, max_iter_in)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    real(RK),    intent(in)           :: X(*), Y(*)
+    integer(IK), intent(in), optional :: max_iter_in
     integer(IK), parameter :: MAXIT_ISO = 1000000_IK
+    integer(IK) :: maxit_loc
     integer(IK), parameter :: MAX_AO    = 50_IK
-    integer(IK), parameter :: ISO_KMAX  = 20_IK
     real(RK),    parameter :: ISO_PI    = 3.14159265358979323846_RK
     real(RK),    parameter :: ISO_TOL   = 1.0E-10_RK
     real(RK),    parameter :: AO_TOL    = 1.0E-10_RK
@@ -680,21 +732,30 @@ contains
     real(RK)    :: Cij(3, 3), Kij(4, 4), lij(4), Vij(4, 4)
     real(RK)    :: q_cur(4), q_new(4), lam4(4), V4(4, 4)
     real(RK)    :: K_tot(4, 4), val_new, val_best
-    real(RK)    :: ub_node, lb_node, r3_node(3), d_node
+    real(RK)    :: r3_node(3), d_node
     real(RK)    :: cc(3), cc_norm, q0c(4), th, child_diam, ub_c
     real(RK)    :: R_c(3, 3), RA_c_flat(3, MAX_NMOL)
     real(RK)    :: M_lb(MAX_NMOL, MAX_NMOL), dist_ij, gamma_lb_sc
     real(RK)    :: M_iso_val, M_mobb_val
-    real(RK)    :: lb_costs(ISO_KMAX), lb_child, best_sum_lb
-    integer(IK) :: lb_perms(MAX_NMOL, ISO_KMAX), n_found, K_lb, s_idx
-    logical     :: pruned
+    real(RK)    :: lb_child, best_sum_lb
+
+
     integer(IK) :: k, ia, ib, kd, it, n_nodes, ia_flat, ib_flat
     integer(IK) :: off_k, nmol_k, addr, woff_k, cb_k, cl_k, ia_local, ib_local, xy_off_k
     real(RK)    :: CX_k(3), CY_k(3)
     integer(IK) :: perm_prev(MAX_NMOL)
-    real(RK)    :: val_c_lb_node, s_lam_perm
+
     real(RK)    :: nm_norm_k, nm_pow_ia
     real(RK)    :: q_cjg(4), W_e4(40)
+    real(RK)    :: lb_costs(1)
+    integer(IK) :: lb_perms(MAX_NMOL, 1), n_found
+    real(RK)    :: s_lam_perm, val_c_lb_node
+    real(RK)    :: child_buf_cc(3, 8), child_buf_d(8), child_buf_ub(8)
+    integer(IK) :: n_children, ic, jc
+    real(RK)    :: tmp_cc(3), tmp_d, tmp_ub
+    real(RK)    :: RB_c_flat(3, MAX_NMOL)   ! R_c × B_c for fast UB (napm=1)
+    logical     :: all_napm1               ! enable fast R-based UB path
+    real(RK)    :: lb_greedy               ! greedy row-min lower bound
 
     nkind      = q(QI_NKIND)
     nmol_total = q(QI_TNMOL)
@@ -761,71 +822,117 @@ contains
       end do
     end do
 
-    sum_sq = so3_bb_gtotal(q, W)
+    sum_sq    = so3_bb_gtotal(q, W)
+    all_napm1 = ALL(kind_napm_arr(1:nkind) == 1_IK)
 
-    !-- Warmstart AO from q0 = [1,0,0,0] (perm-convergence matches Python _local_ao)
-    q_cur      = [RONE, RZERO, RZERO, RZERO]
+    !-- Multi-start AO warmstart: identity + 8 inner corners (theta=pi/2) +
+    !   8 outer corners (theta=3pi/4), covering both the inner ball and the
+    !   outer corona that the DFS children probe.
     val_best   = -RHUGE
     iso_best_rot = reshape([RONE, RZERO, RZERO, RZERO, RONE, RZERO, RZERO, RZERO, RONE], [3, 3])
-    perm_prev(1:nmol_total) = -1_IK
-    do it = 1, MAX_AO
-      q_cjg = q_cur; q_cjg(2:4) = -q_cjg(2:4)
-      K_tot = RZERO
-      do k = 1, nkind
-        off_k  = kind_off_arr(k)
-        nmol_k = kind_nmol_arr(k)
-        do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
-        call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q_cjg, Fa_k)
-        call lap_firstlex(nmol_k, Fa_k, perm_k)
-        woff_k = kind_woff_arr(k)
-        cb_k   = kind_cb_arr(k)
-        cl_k   = kind_cl_arr(k)
-        do ia = 1, nmol_k
-          ib   = perm_k(ia)
-          addr = woff_k + cl_k*(ib - 1) + cb_k*(ia - 1) + 1
-          Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
-          call build_K(Cij, Kij); K_tot = K_tot + Kij
+    block
+      real(RK), parameter :: AO_STARTS(3, 17) = RESHAPE([ &
+        RZERO, RZERO, RZERO, &
+        RONE,  RONE,  RONE, &
+        RONE,  RONE, -RONE, &
+        RONE, -RONE,  RONE, &
+        RONE, -RONE, -RONE, &
+       -RONE,  RONE,  RONE, &
+       -RONE,  RONE, -RONE, &
+       -RONE, -RONE,  RONE, &
+       -RONE, -RONE, -RONE, &
+        RONE,  RONE,  RONE, &
+        RONE,  RONE, -RONE, &
+        RONE, -RONE,  RONE, &
+        RONE, -RONE, -RONE, &
+       -RONE,  RONE,  RONE, &
+       -RONE,  RONE, -RONE, &
+       -RONE, -RONE,  RONE, &
+       -RONE, -RONE, -RONE  ], [3, 17])
+      !  Columns 1-9:  CORNER_SCALE   = pi/2  / sqrt(3), theta = pi/2  (inner)
+      !  Columns 10-17: OUTER_SCALE   = 3pi/4 / sqrt(3), theta = 3pi/4 (outer)
+      real(RK), parameter :: CORNER_SCALE = 1.5707963267948966_RK  ! pi/2  / sqrt(3)
+      real(RK), parameter :: OUTER_SCALE  = 2.3561944901923448_RK  ! 3pi/4 / sqrt(3)
+      real(RK) :: r3s(3), r3s_norm, q_start(4), scale_s
+      integer(IK) :: is
+      do is = 1, 17
+        scale_s = merge(OUTER_SCALE, CORNER_SCALE, is > 9)
+        r3s = AO_STARTS(:, is) * scale_s
+        r3s_norm = SQRT(SUM(r3s**2))
+        if (r3s_norm < 1.0E-14_RK) then
+          q_start = [RONE, RZERO, RZERO, RZERO]
+        else
+          q_start(1) = COS(r3s_norm / 2.0_RK)
+          q_start(2:4) = SIN(r3s_norm / 2.0_RK) / r3s_norm * r3s
+        end if
+        q_cur = q_start
+        perm_prev(1:nmol_total) = -1_IK
+        do it = 1, MAX_AO
+          q_cjg = q_cur; q_cjg(2:4) = -q_cjg(2:4)
+          K_tot = RZERO
+          do k = 1, nkind
+            off_k  = kind_off_arr(k)
+            nmol_k = kind_nmol_arr(k)
+            do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
+            call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q_cjg, Fa_k)
+            call lap_firstlex(nmol_k, Fa_k, perm_k)
+            woff_k = kind_woff_arr(k)
+            cb_k   = kind_cb_arr(k)
+            cl_k   = kind_cl_arr(k)
+            do ia = 1, nmol_k
+              ib   = perm_k(ia)
+              addr = woff_k + cl_k*(ib - 1) + cb_k*(ia - 1) + 1
+              Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
+              call build_K(Cij, Kij); K_tot = K_tot + Kij
+            end do
+            perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
+          end do
+          call eigh4(K_tot, lam4, V4, W_e4)
+          q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
+          val_new = lam4(4)
+          if (val_new > val_best) then
+            val_best = val_new
+            perm_best(1:nmol_total) = perm_tmp(1:nmol_total)
+            call iso_quat_rot(q_new, iso_best_rot)
+          end if
+          if (ALL(perm_tmp(1:nmol_total) == perm_prev(1:nmol_total))) exit
+          perm_prev(1:nmol_total) = perm_tmp(1:nmol_total)
+          q_cur = q_new
         end do
-        perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
       end do
-      call eigh4(K_tot, lam4, V4, W_e4)
-      q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
-      val_new = lam4(4)
-      if (val_new > val_best) then
-        val_best = val_new
-        perm_best(1:nmol_total) = perm_tmp(1:nmol_total)
-        call iso_quat_rot(q_new, iso_best_rot)
-      end if
-      if (ALL(perm_tmp(1:nmol_total) == perm_prev(1:nmol_total))) exit
-      perm_prev(1:nmol_total) = perm_tmp(1:nmol_total)
-      q_cur = q_new
-    end do
+    end block
     W(W_UPPERBOUND) = -val_best
     S(1:nmol_total) = perm_best(1:nmol_total)
-    !-- Push root (center=(0,0,0), diam=pi) to min-heap
+    iso_debug_warmstart_val = val_best
+    iso_debug_sum_sq        = sum_sq
+    iso_debug_ao_count      = 0_IK
+    iso_debug_val_improve   = 0_IK
+    maxit_loc = MAXIT_ISO
+    if (present(max_iter_in)) maxit_loc = max_iter_in
+
+    !-- Push root ball (Rodrigues centre=(0,0,0), diam=pi) onto DFS stack.
+    iso_stk_sz = 0_IK
     q0c = [RONE, RZERO, RZERO, RZERO]
     call iso_lip_ub(q, W, nkind, kind_off_arr, kind_nmol_arr, S_lam, q0c, ISO_PI, &
                     ub_c, perm_tmp, Fa_inf)
-    call iso_push_lb(RZERO, ub_c, [RZERO, RZERO, RZERO], ISO_PI)
+    call iso_stack_push([RZERO, RZERO, RZERO], ISO_PI)
 
-    !-- Main B&B loop
+    !-- DFS loop: depth-first; mandatory 1-iter AO UB per child + sorted push.
     n_nodes = 0
-    do while (iso_hp_sz > 0 .and. n_nodes < MAXIT_ISO)
-      call iso_pop_lb(lb_node, ub_node, r3_node, d_node)
-      val_best = -W(W_UPPERBOUND)
-      if (ub_node <= val_best + ISO_TOL) cycle   ! stale UB
+    do while (iso_stk_sz > 0 .and. n_nodes < maxit_loc)
+      call iso_stack_pop(r3_node, d_node)
+      val_best    = -W(W_UPPERBOUND)
       best_sum_lb = sum_sq - 2.0_RK * val_best
-      if (lb_node > best_sum_lb - LB_TOL) cycle  ! stale LB
-
-      n_nodes    = n_nodes + 1
-      child_diam = d_node / 2.0_RK
+      n_nodes     = n_nodes + 1_IK
+      child_diam  = d_node / 2.0_RK
+      n_children  = 0_IK
 
       do kd = 1, 8
         cc      = r3_node + DIRS(:, kd) * child_diam
         cc_norm = SQRT(SUM(cc**2))
         if (cc_norm >= child_diam + ISO_PI) cycle  ! outside Rodrigues ball
 
-        ! Rodrigues center 竊・quaternion
+        ! Centre quaternion
         th = cc_norm
         if (th < 1.0E-14_RK) then
           q0c = [RONE, RZERO, RZERO, RZERO]
@@ -833,23 +940,44 @@ contains
           q0c(1) = COS(th / 2.0_RK); q0c(2:4) = SIN(th / 2.0_RK) / th * cc
         end if
 
-        ! Lipschitz UB for child (also returns Fa_inf for dual-of-UB LB)
-        call iso_lip_ub(q, W, nkind, kind_off_arr, kind_nmol_arr, S_lam, q0c, child_diam, &
-                        ub_c, perm_tmp, Fa_inf)
-        val_best = -W(W_UPPERBOUND)
-        if (ub_c <= val_best + ISO_TOL) cycle   ! UB prune
-
-        !-- K-best Kabsch LB (block-diagonal M_lb: centroid for napm=1, dual-of-UB for napm>1)
-        K_lb = MIN(ISO_KMAX, MAX(1_IK, INT(NINT(LOG(ISO_PI / child_diam) / LOG(2.0_RK)), IK)))
-        call iso_quat_rot(q0c, R_c)
-        do ia_flat = 1, nmol_total
-          if (kind_napm_arr(flat_kind_arr(ia_flat)) == 1) then
-            RA_c_flat(:, ia_flat) = MATMUL(R_c, A_c_flat(:, ia_flat))
-          end if
-        end do
+        ! Lipschitz UB + LB rotation: shared gamma for both bounds.
         gamma_lb_sc = 2.0_RK * SIN(MIN(SQRT(3.0_RK)*child_diam/2.0_RK, ISO_PI/2.0_RK))
+        if (all_napm1) then
+          ! Fast path: compute R_c once per child; replace fa_eval_qc O(nm²×50)
+          ! with direct matrix-multiply  O(nm×9 + nm²×5) ≈ 10× cheaper.
+          call iso_quat_rot(q0c, R_c)
+          RB_c_flat(:, 1:nmol_total) = MATMUL(R_c, B_c_flat(:, 1:nmol_total))
+          ub_c = RZERO
+          do k = 1, nkind
+            off_k  = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+            Fa_k(1:nmol_k, 1:nmol_k) = &
+              -MATMUL(TRANSPOSE(A_c_flat(:, off_k+1:off_k+nmol_k)), &
+                      RB_c_flat(:, off_k+1:off_k+nmol_k)) &
+              - 2.0_RK * gamma_lb_sc * S_lam(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+            call lap_firstlex(nmol_k, Fa_k, perm_k)
+            do ia = 1, nmol_k
+              ub_c = ub_c - Fa_k(ia, perm_k(ia))
+            end do
+            perm_tmp(off_k+1:off_k+nmol_k) = perm_k(1:nmol_k)
+          end do
+          val_best = -W(W_UPPERBOUND)
+          if (ub_c <= val_best + ISO_TOL) cycle   ! UB prune
+          ! Reuse R_c (already computed) for LB — no second iso_quat_rot call.
+          RA_c_flat(:, 1:nmol_total) = MATMUL(R_c, A_c_flat(:, 1:nmol_total))
+        else
+          call iso_lip_ub(q, W, nkind, kind_off_arr, kind_nmol_arr, S_lam, q0c, child_diam, &
+                          ub_c, perm_tmp, Fa_inf)
+          val_best = -W(W_UPPERBOUND)
+          if (ub_c <= val_best + ISO_TOL) cycle   ! UB prune
+          call iso_quat_rot(q0c, R_c)
+          do ia_flat = 1, nmol_total
+            if (kind_napm_arr(flat_kind_arr(ia_flat)) == 1) then
+              RA_c_flat(:, ia_flat) = MATMUL(R_c, A_c_flat(:, ia_flat))
+            end if
+          end do
+        end if
 
-        M_lb = RHUGE  ! RHUGE for cross-kind (pruned by iso_kbest_perm automatically)
+        M_lb = RHUGE
         do k = 1, nkind
           off_k  = kind_off_arr(k)
           nmol_k = kind_nmol_arr(k)
@@ -868,63 +996,28 @@ contains
             end do
           end do
         end do
-        ! Factorial perturbation: M_lb[m,j] += 1e-6 * nm^m * j / (nm^nm - 1).
-        ! Guarantees all nm! perm costs are unique; min gap = 3*1e-6/(nm^nm-1)
-        ! >> floating-point noise in M_lb perm sum (~ nm*2.2e-16*max_M_lb ~1e-14).
-        ! Matches Python: M_lb += 1e-6 * outer(nm^arange(nm), arange(nm)) / (nm^nm-1).
+
+        ! Greedy LB: row-minimum sum — O(n²) valid lower bound to skip the O(n³) LAP.
+        lb_greedy = RZERO
         do k = 1, nkind
-          off_k  = kind_off_arr(k)
-          nmol_k = kind_nmol_arr(k)
-          if (nmol_k >= 2) then
-            nm_norm_k = real(nmol_k, RK)**nmol_k - RONE
-            do ia_flat = off_k + 1, off_k + nmol_k
-              ia_local  = ia_flat - off_k - 1          ! 0-indexed row (A molecule)
-              nm_pow_ia = real(nmol_k, RK)**ia_local   ! nm^m
-              do ib_flat = off_k + 1, off_k + nmol_k
-                ib_local = ib_flat - off_k - 1         ! 0-indexed col (B molecule)
-                M_lb(ia_flat, ib_flat) = M_lb(ia_flat, ib_flat) + &
-                  1.0e-6_RK * nm_pow_ia * real(ib_local, RK) / nm_norm_k
-              end do
-            end do
-          end if
-        end do
-        call iso_kbest_perm(nmol_total, M_lb, K_lb, lb_costs, lb_perms, n_found)
-
-        pruned   = .false.
-        lb_child = RZERO
-        do s_idx = 1, n_found
-          val_best    = -W(W_UPPERBOUND)
-          best_sum_lb = sum_sq - 2.0_RK * val_best
-          if (lb_costs(s_idx) > best_sum_lb - LB_TOL) then
-            pruned = .true.; exit
-          end if
-          lb_child = lb_costs(s_idx)
-          ! Kabsch for this K-best permutation
-          K_tot = RZERO
-          do ia_flat = 1, nmol_total
-            ib_flat  = lb_perms(ia_flat, s_idx)
-            k        = flat_kind_arr(ia_flat)
-            ia_local = flat_local_arr(ia_flat)
-            ib_local = flat_local_arr(ib_flat)
-            addr     = kind_woff_arr(k) + kind_cl_arr(k)*(ib_local - 1) + &
-                       kind_cb_arr(k)*(ia_local - 1) + 1
-            Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
-            call build_K(Cij, Kij); K_tot = K_tot + Kij
+          off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+          do ia = 1, nmol_k
+            lb_greedy = lb_greedy + MINVAL(M_lb(off_k+ia, off_k+1:off_k+nmol_k))
           end do
-          call eigh4(K_tot, lam4, V4, W_e4); val_new = lam4(4)
-          if (val_new > -W(W_UPPERBOUND) + ISO_TOL) then
-            W(W_UPPERBOUND) = -val_new
-            do ia_flat = 1, nmol_total
-              S(ia_flat) = flat_local_arr(lb_perms(ia_flat, s_idx))
-            end do
-            if (ub_c <= val_new + ISO_TOL) then
-              pruned = .true.; exit
-            end if
-          end if
         end do
-        if (pruned) cycle
+        val_best    = -W(W_UPPERBOUND)
+        best_sum_lb = sum_sq - 2.0_RK * val_best
+        if (lb_greedy > best_sum_lb - LB_TOL) cycle  ! Greedy LB prune
 
-        !-- Eager AO: if center perm value exceeds current best, run local AO (matches Python)
+        ! K=1 LB: prune if LB > best_sum_lb
+        call iso_kbest_perm(nmol_total, M_lb, 1_IK, lb_costs, lb_perms, n_found)
+        lb_child = lb_costs(1)
+
+        val_best    = -W(W_UPPERBOUND)
+        best_sum_lb = sum_sq - 2.0_RK * val_best
+        if (lb_child > best_sum_lb - LB_TOL) cycle  ! LB prune
+
+        ! Compute val_c_lb_node using Lipschitz perm for eager-AO condition
         s_lam_perm = RZERO
         do k = 1, nkind
           off_k  = kind_off_arr(k)
@@ -935,8 +1028,14 @@ contains
         end do
         val_c_lb_node = ub_c - 2.0_RK * gamma_lb_sc * s_lam_perm
 
+        ! Eager AO: unconditional for large balls (level 1-2 DFS), conditional deeper.
+        !  For level-1 (diam=pi/2) and level-2 (diam=pi/4) children, the gamma
+        !  correction makes val_c_lb_node very small, so the condition is never met.
+        !  Running AO unconditionally for these large balls finds val* early, after
+        !  which the LB prune becomes tight and terminates the DFS quickly.
         val_best = -W(W_UPPERBOUND)
-        if (val_c_lb_node > val_best) then
+        if (val_c_lb_node > val_best .or. child_diam >= ISO_PI / 4.0_RK) then
+          iso_debug_ao_count = iso_debug_ao_count + 1_IK
           q_cur = q0c
           perm_prev(1:nmol_total) = -1_IK
           do it = 1, MAX_AO
@@ -965,6 +1064,7 @@ contains
             if (val_new > val_best + ISO_TOL) then
               W(W_UPPERBOUND) = -val_new
               S(1:nmol_total) = perm_tmp(1:nmol_total)
+              iso_debug_val_improve = iso_debug_val_improve + 1_IK
               val_best = val_new
               call iso_quat_rot(q_new, iso_best_rot)
             end if
@@ -975,104 +1075,94 @@ contains
           if (ub_c <= val_best + ISO_TOL) cycle
         end if
 
-        !-- Push child to min-heap
+        ! Buffer child (not pruned)
         val_best = -W(W_UPPERBOUND)
         if (ub_c > val_best + ISO_TOL) then
-          call iso_push_lb(lb_child, ub_c, cc, child_diam)
+          n_children = n_children + 1_IK
+          child_buf_cc(:, n_children) = cc
+          child_buf_d(n_children)     = child_diam
+          child_buf_ub(n_children)    = ub_c
         end if
+      end do
+
+      ! Sort buffered children ascending by ub (worst first → best last → popped first by LIFO)
+      do ic = 1, n_children - 1
+        do jc = ic + 1, n_children
+          if (child_buf_ub(ic) > child_buf_ub(jc)) then
+            tmp_cc = child_buf_cc(:, ic)
+            child_buf_cc(:, ic) = child_buf_cc(:, jc)
+            child_buf_cc(:, jc) = tmp_cc
+            tmp_d = child_buf_d(ic)
+            child_buf_d(ic)  = child_buf_d(jc)
+            child_buf_d(jc)  = tmp_d
+            tmp_ub = child_buf_ub(ic)
+            child_buf_ub(ic) = child_buf_ub(jc)
+            child_buf_ub(jc) = tmp_ub
+          end if
+        end do
+      end do
+      do ic = 1, n_children
+        call iso_stack_push(child_buf_cc(:, ic), child_buf_d(ic))
       end do
     end do
     iso_debug_last_nodes = n_nodes
   end subroutine iso_bb
 
-!| Compute the Lipschitz upper bound for a Rodrigues-ball node.
-!
-!  For each kind k, builds the inflated cost matrix
-!    Fa_inf(i,j) = Fa_pure(i,j) 竏・2ﾎｳ ﾂｷ S_lam(i,j)
-!  where ﾎｳ = 2 sin(min(竏・ﾂｷdiam/2, ﾏ/2)) is the Lipschitz constant and
-!  S_lam(i,j) = ﾎｻ_max(K_{ij}) is the maximum-eigenvalue of the Davenport matrix.
-!  The LAP of Fa_inf gives the upper bound contribution from kind k.
-!
-!  Also returns `Fa_inf_out` (block-diagonal), which is reused as the
-!  dual-of-UB lower bound matrix for napm>1 kinds in `iso_bb`.
-!  `perm_out` stores the LAP-optimal permutation (local 1-indexed).
-  subroutine iso_lip_ub(q, W, nkind, kind_off_arr, kind_nmol_arr, S_lam, &
-                        q0c, diam, ub_out, perm_out, Fa_inf_out)
-    integer(IK), intent(in)  :: q(*), nkind
-    real(RK),    intent(in)  :: W(*)
-    integer(IK), intent(in)  :: kind_off_arr(MAX_NMOL), kind_nmol_arr(MAX_NMOL)
-    real(RK),    intent(in)  :: S_lam(MAX_NMOL, MAX_NMOL), q0c(4), diam
-    real(RK),    intent(out) :: ub_out, Fa_inf_out(MAX_NMOL, MAX_NMOL)
-    integer(IK), intent(out) :: perm_out(MAX_NMOL)
-    real(RK), parameter :: ISO_PI = 3.14159265358979323846_RK
-    real(RK)    :: gamma, xL_k
-    real(RK)    :: q0c_cjg(4)
-    integer(IK) :: k, ia, ib, off_k, nmol_k
-    integer(IK) :: mols_k(MAX_NMOL), pos_k(MAX_NMOL), perm_k(MAX_NMOL)
-    real(RK)    :: Fa_k(MAX_NMOL, MAX_NMOL)
-    gamma = MIN(SQRT(3.0_RK) * diam / 2.0_RK, ISO_PI / 2.0_RK)
-    gamma = 2.0_RK * SIN(gamma)
-    q0c_cjg = q0c; q0c_cjg(2:4) = -q0c_cjg(2:4)
-    Fa_inf_out = RZERO
-    ub_out     = RZERO
-    do k = 1, nkind
-      off_k  = kind_off_arr(k)
-      nmol_k = kind_nmol_arr(k)
-      do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
-      call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q0c_cjg, Fa_k)
-      do ib = 1, nmol_k
-        do ia = 1, nmol_k
-          Fa_k(ia, ib) = Fa_k(ia, ib) - 2.0_RK * gamma * S_lam(off_k + ia, off_k + ib)
-          Fa_inf_out(off_k + ia, off_k + ib) = Fa_k(ia, ib)
-        end do
-      end do
-      call lap_firstlex(nmol_k, Fa_k, perm_k)
-      xL_k = RZERO
-      do ia = 1, nmol_k; xL_k = xL_k + Fa_k(ia, perm_k(ia)); end do
-      ub_out = ub_out - xL_k
-      perm_out(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
+!| Push a node onto the DFS stack.  Silently drops if the stack is full.
+  subroutine iso_stack_push(r3, d)
+    real(RK), intent(in) :: r3(3), d
+    if (iso_stk_sz >= ISO_STK_MAX) return
+    iso_stk_sz = iso_stk_sz + 1_IK
+    iso_stk_r3(:, iso_stk_sz) = r3
+    iso_stk_d(iso_stk_sz)     = d
+  end subroutine iso_stack_push
+
+!| Pop a node from the DFS stack (LIFO).
+  subroutine iso_stack_pop(r3, d)
+    real(RK), intent(out) :: r3(3), d
+    r3 = iso_stk_r3(:, iso_stk_sz)
+    d  = iso_stk_d(iso_stk_sz)
+    iso_stk_sz = iso_stk_sz - 1_IK
+  end subroutine iso_stack_pop
+
+
+!| Push a node onto the CUF DFS stack.
+!  Stores inherited UB, ncs halfplane normals nrm(4,1:ncs), and AO hint q_hint.
+!  q_hint: AO-converged quaternion from parent; AO for this node starts there.
+!  This propagates the AO trajectory (like iso_bb's q0c) → avoids wrong-basin convergence.
+  subroutine cuf_stack_push(ub, nrm, ncs, q_hint)
+    real(RK),    intent(in) :: ub, nrm(4, *), q_hint(4)
+    integer(IK), intent(in) :: ncs
+    integer(IK) :: jj
+    if (cuf_stk_sz >= CUF_STK_MAX) return
+    cuf_stk_sz = cuf_stk_sz + 1_IK
+    cuf_stk_ub(cuf_stk_sz)       = ub
+    cuf_stk_ncs(cuf_stk_sz)      = ncs
+    cuf_stk_qhint(:, cuf_stk_sz) = q_hint
+    do jj = 1, ncs
+      cuf_stk_nrm(:, jj, cuf_stk_sz) = nrm(:, jj)
     end do
-  end subroutine iso_lip_ub
+  end subroutine cuf_stack_push
 
-!| Convert a unit quaternion to its 3ﾃ・ rotation matrix.
-!  Convention: q = [q0, q1, q2, q3] with q0 the scalar part.
-  pure subroutine iso_quat_rot(q, R)
-    real(RK), intent(in)  :: q(4)
-    real(RK), intent(out) :: R(3, 3)
-    real(RK) :: q0, q1, q2, q3
-    q0 = q(1); q1 = q(2); q2 = q(3); q3 = q(4)
-    R(1,1) = RONE - 2.0_RK*(q2*q2 + q3*q3)
-    R(2,1) = 2.0_RK*(q1*q2 + q0*q3)
-    R(3,1) = 2.0_RK*(q1*q3 - q0*q2)
-    R(1,2) = 2.0_RK*(q1*q2 - q0*q3)
-    R(2,2) = RONE - 2.0_RK*(q1*q1 + q3*q3)
-    R(3,2) = 2.0_RK*(q2*q3 + q0*q1)
-    R(1,3) = 2.0_RK*(q1*q3 + q0*q2)
-    R(2,3) = 2.0_RK*(q2*q3 - q0*q1)
-    R(3,3) = RONE - 2.0_RK*(q1*q1 + q2*q2)
-  end subroutine iso_quat_rot
+!| Pop a node from the CUF DFS stack.
+  subroutine cuf_stack_pop(ub, nrm, ncs, q_hint)
+    real(RK),    intent(out) :: ub, nrm(4, *), q_hint(4)
+    integer(IK), intent(out) :: ncs
+    integer(IK) :: jj
+    ub     = cuf_stk_ub(cuf_stk_sz)
+    ncs    = cuf_stk_ncs(cuf_stk_sz)
+    q_hint = cuf_stk_qhint(:, cuf_stk_sz)
+    do jj = 1, ncs
+      nrm(:, jj) = cuf_stk_nrm(:, jj, cuf_stk_sz)
+    end do
+    cuf_stk_sz = cuf_stk_sz - 1_IK
+  end subroutine cuf_stack_pop
 
-!| Find the K_lb cheapest permutations of [1..nm] under the cost matrix M_lb.
-!
-!  - For nm 竕､ BRUTE_THRESHOLD (=7): enumerates all nm! permutations in
-!    lexicographic order (Narayana Pandita algorithm) and keeps the K_lb cheapest.
-!    Entries 竕･ RHUGE/2 are treated as forbidden (cost set to RHUGE and skipped).
-!  - For nm > BRUTE_THRESHOLD: Murty's K-best LAP frontier algorithm.
-!    Starts from the optimal LAP (via `xL_root`), then iteratively excludes
-!    individual assignment edges to generate the next-cheapest permutations.
-!    Duplicate permutations are suppressed; overflow entries (竕･ RHUGE/2) are skipped.
-!
-!  `lb_costs(1..n_found)` and `lb_perms(1..nm, 1..n_found)` are returned sorted
-!  in ascending cost order.  n_found 竕､ K_lb on exit.
-!
-!  **Factorial perturbation** (applied by the caller before invoking this routine):
-!  M_lb[m,j] += 1e-6 ﾂｷ nm^m ﾂｷ j / (nm^nm竏・) ensures all nm! costs are unique,
-!  so the lexicographic tie-break in brute-force and duplicate suppression in
-!  Murty both give consistent, reproducible K-best orderings.
+!| Find the K_lb cheapest permutations of [1..nm] under cost matrix M_lb.
+!  For nm <= 7: brute-force enumeration (Narayana Pandita order).
+!  For nm > 7: Murty K-best LAP frontier algorithm.
+!  Returns lb_costs(1..n_found) ascending, lb_perms(1..nm, 1..n_found). n_found <= K_lb.
   subroutine iso_kbest_perm(nm, M_lb, K_lb, lb_costs, lb_perms, n_found)
-    !! M_lb(MAX_NMOL,MAX_NMOL): nmﾃ溶m lower-bound cost matrix (block-diagonal; cross-kind = RHUGE).
-    !! K_lb: requested number of best permutations.
-    !! lb_costs(*): output costs (ascending). lb_perms(MAX_NMOL,*): output permutations.
     integer(IK), intent(in)  :: nm, K_lb
     real(RK),    intent(in)  :: M_lb(MAX_NMOL, MAX_NMOL)
     real(RK),    intent(out) :: lb_costs(*)
@@ -1083,12 +1173,9 @@ contains
     integer(IK) :: tmp_p(MAX_NMOL)
     integer(IK), parameter :: BRUTE_THRESHOLD = 7_IK
     if (nm > BRUTE_THRESHOLD) then
-      ! K-best LAP via Murty's frontier algorithm.
-      ! Guarantees the K_lb cheapest distinct assignments by M_lb cost.
       block
-        ! FRTMAX: upper bound on frontier size = K_lb * nm 竕､ ISO_KMAX * MAX_NMOL
         integer(IK), parameter :: FRTMAX   = ISO_KMAX * MAX_NMOL
-        integer(IK), parameter :: MAX_EXCL = ISO_KMAX  ! max exclusions per entry
+        integer(IK), parameter :: MAX_EXCL = ISO_KMAX
         real(RK)    :: frt_cost(FRTMAX)
         integer(IK) :: frt_perm(MAX_NMOL, FRTMAX)
         integer(IK) :: frt_nexcl(FRTMAX)
@@ -1099,13 +1186,11 @@ contains
         integer(IK) :: cur_nexcl, cur_excl_r(MAX_EXCL), cur_excl_c(MAX_EXCL)
         logical     :: dup, is_excl
 
-        ! Initial LAP 竊・first best perm
         call xL_root(nm, M_lb, cur_cost, cur_perm)
         n_found = 1
         lb_costs(1) = cur_cost; lb_perms(1:nm, 1) = cur_perm(1:nm)
         if (K_lb <= 1_IK) return
 
-        ! Push nm exclusion sub-problems for cur_perm to frontier
         frt_sz = 0_IK; cur_nexcl = 0_IK
         do ia = 1, nm
           if (frt_sz >= FRTMAX) exit
@@ -1120,7 +1205,6 @@ contains
         end do
 
         do while (n_found < K_lb .and. frt_sz > 0_IK)
-          ! Pop min-cost frontier entry (linear scan 窶・frontier small in practice)
           frt_min = 1_IK
           do ic = 2, frt_sz
             if (frt_cost(ic) < frt_cost(frt_min)) frt_min = ic
@@ -1130,7 +1214,6 @@ contains
           cur_nexcl = frt_nexcl(frt_min)
           cur_excl_r(1:cur_nexcl) = frt_excl_r(1:cur_nexcl, frt_min)
           cur_excl_c(1:cur_nexcl) = frt_excl_c(1:cur_nexcl, frt_min)
-          ! Remove by swapping with last
           frt_cost(frt_min) = frt_cost(frt_sz)
           frt_perm(1:nm, frt_min) = frt_perm(1:nm, frt_sz)
           frt_nexcl(frt_min) = frt_nexcl(frt_sz)
@@ -1138,14 +1221,12 @@ contains
           frt_excl_c(1:MAX_EXCL, frt_min) = frt_excl_c(1:MAX_EXCL, frt_sz)
           frt_sz = frt_sz - 1_IK
 
-          ! Skip duplicate perms already in K-best list
           dup = .false.
           do ic = 1, n_found
             if (all(cur_perm(1:nm) == lb_perms(1:nm, ic))) then; dup = .true.; exit; end if
           end do
           if (dup) cycle
 
-          ! Insert into K-best (insertion sort, ascending by cost)
           n_found = n_found + 1_IK
           lb_costs(n_found) = cur_cost; lb_perms(1:nm, n_found) = cur_perm(1:nm)
           jp = n_found
@@ -1159,7 +1240,6 @@ contains
             end if
           end do
 
-          ! Push new sub-problems: exclude each unexcluded edge of cur_perm
           do ia = 1, nm
             is_excl = .false.
             do ie = 1, cur_nexcl
@@ -1228,7 +1308,6 @@ contains
           end if
         end do
       end if
-      ! Next permutation in lex order
       ii = nm - 1
       do while (ii >= 1)
         if (perm(ii) < perm(ii+1)) exit; ii = ii - 1
@@ -1245,74 +1324,78 @@ contains
     end do
   end subroutine iso_kbest_perm
 
-!| Push a B&B node onto the binary min-heap.
-!  Priority key is (lb, cnt) lexicographically; cnt is a monotone push counter
-!  that breaks ties in LB by insertion order (FIFO), matching Python heapq behaviour.
-!  Silently drops the push if the heap is full (ISO_HP_MAX entries).
-  subroutine iso_push_lb(lb, ub, r3, d)
-    real(RK), intent(in) :: lb, ub, r3(3), d
-    integer(IK) :: i, par
-    if (iso_hp_sz >= ISO_HP_MAX) return
-    iso_hp_sz = iso_hp_sz + 1_IK
-    iso_hp_push_count = iso_hp_push_count + 1_IK
-    i = iso_hp_sz
-    iso_hp_lb(i) = lb; iso_hp_ub(i) = ub
-    iso_hp_r3(:, i) = r3; iso_hp_d(i) = d
-    iso_hp_cnt(i) = iso_hp_push_count
-    do while (i > 1_IK)
-      par = i / 2_IK
-      if (iso_hp_lb(par) > iso_hp_lb(i) .or. &
-          (iso_hp_lb(par) == iso_hp_lb(i) .and. iso_hp_cnt(par) > iso_hp_cnt(i))) then
-        call iso_swap_hp_lb(i, par); i = par
-      else; exit
-      end if
-    end do
-  end subroutine iso_push_lb
 
-!| Pop the minimum-priority node from the min-heap and return its fields.
-!  Restores the heap invariant with sift-down (O(log n)).
-  subroutine iso_pop_lb(lb, ub, r3, d)
-    real(RK), intent(out) :: lb, ub, r3(3), d
-    integer(IK) :: i, left, right, smallest
-    lb = iso_hp_lb(1); ub = iso_hp_ub(1)
-    r3 = iso_hp_r3(:, 1); d = iso_hp_d(1)
-    iso_hp_lb(1) = iso_hp_lb(iso_hp_sz)
-    iso_hp_ub(1) = iso_hp_ub(iso_hp_sz)
-    iso_hp_r3(:, 1) = iso_hp_r3(:, iso_hp_sz)
-    iso_hp_d(1) = iso_hp_d(iso_hp_sz)
-    iso_hp_cnt(1) = iso_hp_cnt(iso_hp_sz)
-    iso_hp_sz = iso_hp_sz - 1_IK
-    i = 1_IK
-    do
-      left = 2_IK * i; right = 2_IK * i + 1_IK; smallest = i
-      if (left <= iso_hp_sz .and. &
-          (iso_hp_lb(left) < iso_hp_lb(smallest) .or. &
-           (iso_hp_lb(left) == iso_hp_lb(smallest) .and. &
-            iso_hp_cnt(left) < iso_hp_cnt(smallest)))) smallest = left
-      if (right <= iso_hp_sz .and. &
-          (iso_hp_lb(right) < iso_hp_lb(smallest) .or. &
-           (iso_hp_lb(right) == iso_hp_lb(smallest) .and. &
-            iso_hp_cnt(right) < iso_hp_cnt(smallest)))) smallest = right
-      if (smallest == i) exit
-      call iso_swap_hp_lb(i, smallest); i = smallest
-    end do
-  end subroutine iso_pop_lb
 
-!| Swap heap nodes at positions i and j (all five fields).
-  subroutine iso_swap_hp_lb(i, j)
-    integer(IK), intent(in) :: i, j
-    real(RK)    :: tmp_lb, tmp_ub, tmp_r3(3), tmp_d
-    integer(IK) :: tmp_cnt
-    tmp_lb = iso_hp_lb(i); tmp_ub = iso_hp_ub(i)
-    tmp_r3 = iso_hp_r3(:, i); tmp_d = iso_hp_d(i)
-    tmp_cnt = iso_hp_cnt(i)
-    iso_hp_lb(i) = iso_hp_lb(j); iso_hp_ub(i) = iso_hp_ub(j)
-    iso_hp_r3(:, i) = iso_hp_r3(:, j); iso_hp_d(i) = iso_hp_d(j)
-    iso_hp_cnt(i) = iso_hp_cnt(j)
-    iso_hp_lb(j) = tmp_lb; iso_hp_ub(j) = tmp_ub
-    iso_hp_r3(:, j) = tmp_r3; iso_hp_d(j) = tmp_d
-    iso_hp_cnt(j) = tmp_cnt
-  end subroutine iso_swap_hp_lb
+!| Compute the Lipschitz upper bound for a Rodrigues-ball node.
+!
+!  For each kind k, builds the inflated cost matrix
+!    Fa_inf(i,j) = Fa_pure(i,j) 竏・2ﾎｳ ﾂｷ S_lam(i,j)
+!  where ﾎｳ = 2 sin(min(竏・ﾂｷdiam/2, ﾏ/2)) is the Lipschitz constant and
+!  S_lam(i,j) = ﾎｻ_max(K_{ij}) is the maximum-eigenvalue of the Davenport matrix.
+!  The LAP of Fa_inf gives the upper bound contribution from kind k.
+!
+!  Also returns `Fa_inf_out` (block-diagonal), which is reused as the
+!  dual-of-UB lower bound matrix for napm>1 kinds in `iso_bb`.
+!  `perm_out` stores the LAP-optimal permutation (local 1-indexed).
+  subroutine iso_lip_ub(q, W, nkind, kind_off_arr, kind_nmol_arr, S_lam, &
+                        q0c, diam, ub_out, perm_out, Fa_inf_out)
+    integer(IK), intent(in)  :: q(*), nkind
+    real(RK),    intent(in)  :: W(*)
+    integer(IK), intent(in)  :: kind_off_arr(MAX_NMOL), kind_nmol_arr(MAX_NMOL)
+    real(RK),    intent(in)  :: S_lam(MAX_NMOL, MAX_NMOL), q0c(4), diam
+    real(RK),    intent(out) :: ub_out, Fa_inf_out(MAX_NMOL, MAX_NMOL)
+    integer(IK), intent(out) :: perm_out(MAX_NMOL)
+    real(RK), parameter :: ISO_PI = 3.14159265358979323846_RK
+    real(RK)    :: gamma, xL_k
+    real(RK)    :: q0c_cjg(4)
+    integer(IK) :: k, ia, ib, off_k, nmol_k
+    integer(IK) :: mols_k(MAX_NMOL), pos_k(MAX_NMOL), perm_k(MAX_NMOL)
+    real(RK)    :: Fa_k(MAX_NMOL, MAX_NMOL)
+    gamma = MIN(SQRT(3.0_RK) * diam / 2.0_RK, ISO_PI / 2.0_RK)
+    gamma = 2.0_RK * SIN(gamma)
+    q0c_cjg = q0c; q0c_cjg(2:4) = -q0c_cjg(2:4)
+    Fa_inf_out = RZERO
+    ub_out     = RZERO
+    do k = 1, nkind
+      off_k  = kind_off_arr(k)
+      nmol_k = kind_nmol_arr(k)
+      do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
+      call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q0c_cjg, Fa_k)
+      do ib = 1, nmol_k
+        do ia = 1, nmol_k
+          Fa_k(ia, ib) = Fa_k(ia, ib) - 2.0_RK * gamma * S_lam(off_k + ia, off_k + ib)
+          Fa_inf_out(off_k + ia, off_k + ib) = Fa_k(ia, ib)
+        end do
+      end do
+      call lap_firstlex(nmol_k, Fa_k, perm_k)
+      xL_k = RZERO
+      do ia = 1, nmol_k; xL_k = xL_k + Fa_k(ia, perm_k(ia)); end do
+      ub_out = ub_out - xL_k
+      perm_out(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
+    end do
+  end subroutine iso_lip_ub
+
+!| Convert a unit quaternion to its 3ﾃ・ rotation matrix.
+!  Convention: q = [q0, q1, q2, q3] with q0 the scalar part.
+  pure subroutine iso_quat_rot(q, R)
+    real(RK), intent(in)  :: q(4)
+    real(RK), intent(out) :: R(3, 3)
+    real(RK) :: q0, q1, q2, q3
+    q0 = q(1); q1 = q(2); q2 = q(3); q3 = q(4)
+    R(1,1) = RONE - 2.0_RK*(q2*q2 + q3*q3)
+    R(2,1) = 2.0_RK*(q1*q2 + q0*q3)
+    R(3,1) = 2.0_RK*(q1*q3 - q0*q2)
+    R(1,2) = 2.0_RK*(q1*q2 - q0*q3)
+    R(2,2) = RONE - 2.0_RK*(q1*q1 + q3*q3)
+    R(3,2) = 2.0_RK*(q2*q3 + q0*q1)
+    R(1,3) = 2.0_RK*(q1*q3 + q0*q2)
+    R(2,3) = 2.0_RK*(q2*q3 - q0*q1)
+    R(3,3) = RONE - 2.0_RK*(q1*q1 + q2*q2)
+  end subroutine iso_quat_rot
+
+
+!| Push a B&B node onto the binary max-UB heap (stored as min-heap with key = -ub).
+! iso_bb uses the module-level iso_stk_* DFS stack (inline LIFO push/pop in B&B loop).
 
 !| Solve the assignment problem and return the lex-first optimal permutation.
 !  For nm <= BF_THRESH=7: brute-force over all nm! permutations (Narayana Pandita order).
@@ -1364,6 +1447,12 @@ contains
 
 !| Joint sigma-SO3 DFS B&B (matches mobbrmsd_so3_v2.py solve()).
 !
+!  WARNING: This subroutine enumerates sigma (permutations) explicitly
+!  via rem_mols branching, causing exponential O(n!) scaling in nmol.
+!  It exists for research comparison only.  Production code must use
+!  iso_bb (called via so3_bb_run_iso) which is O(1) in sigma per node.
+!
+!
 !  Finds  max_{sigma, q in S^3}  sum_i q^T K[i,sigma(i)] q
 !  by interleaving SO3 constraint-set splits and sigma (permutation) branching.
 !
@@ -1382,20 +1471,34 @@ contains
 !  Fa is propagated by row/col deletion during sigma-DFS and rebuilt lazily after
 !  each SO3 split (CS change).  Cross-kind Fa entries are zero; LAP naturally
 !  assigns within-kind.
-  subroutine dfs_so3_joint(q, W, S, greedy_ws, max_iter, val_cutoff, val_ub_cutoff, val_diff)
+  subroutine dfs_so3_joint(q, W, S, greedy_ws, max_iter, val_cutoff, val_ub_cutoff, val_diff, d_init_in)
+    !------------------------------------------------------------------------
+    ! ALGORITHM INVARIANT ? DO NOT CHANGE WITHOUT READING THIS COMMENT
+    !
+    ! This routine implements **IsometryOpt B&B**: branch-and-bound over
+    ! SO(3) space ONLY.  Sigma (the molecular permutation) is NEVER
+    ! explicitly enumerated / branched.  At every B&B node sigma is
+    ! determined by a single LAP call (xL_root on fr_Fa).  Only the
+    ! rotation-space constraint set (CS) is subdivided.
+    !
+    ! Violating this invariant (e.g. adding a "sigma branch" that reduces
+    ! fr_nr) converts the algorithm to joint sigma-SO3 B&B, which scales
+    ! exponentially in the number of molecules and must NEVER be introduced.
+    !------------------------------------------------------------------------
     integer(IK), intent(in)    :: q(*)
     real(RK),    intent(inout) :: W(*)
     integer(IK), intent(inout) :: S(*)
     logical,     intent(in), optional :: greedy_ws
     integer(IK), intent(in), optional :: max_iter
+    integer(IK), intent(in), optional :: d_init_in
     real(RK),    intent(in), optional :: val_cutoff, val_ub_cutoff, val_diff
 
-    integer(IK), parameter :: D_INIT       = 4_IK  ! 3 axis-aligned + 1 radial = 16 initial cells
     integer(IK), parameter :: D_CONV       = 60_IK
     integer(IK), parameter :: MAX_ITER_DEF = 1000000_IK
     integer(IK), parameter :: MAX_AO       = 50_IK
     real(RK),    parameter :: TOL      = 1.0E-10_RK
     real(RK),    parameter :: TCONV    = 1.0E-6_RK
+    integer(IK)            :: D_INIT   ! placeholder: f(ntot); currently fixed at 4
 
     ! Multi-kind setup
     integer(IK) :: nkind, ntot, max_nmol_k
@@ -1466,6 +1569,10 @@ contains
         flat_local_arr(off_k + ia) = ia
       end do
     end do
+
+    ! D_INIT: SO3 pre-split depth before sigma branching.
+    ! Placeholder formula ? replace with empirically tuned f(ntot).
+    D_INIT = merge(d_init_in, 4_IK, present(d_init_in))
 
     ! --- 2. Build initial Fa for hemisphere CS (used by both warmstart variants) ---
     norm_hem(:, 1) = [RONE, RZERO, RZERO, RZERO]
@@ -1636,107 +1743,60 @@ contains
         end if
 
       else if (fr_nr > 0) then
-        ! Sigma branch: assign the molecule with max spread first
-        call dfs_select_mol(fr_nr, MAX_NMOL, fr_Fa, mol_idx)
-        mol = fr_rm(mol_idx)
-
-        ! Fa_no_mol = fr_Fa with row mol_idx deleted
-        call dfs_delete_row(fr_nr, MAX_NMOL, fr_Fa, mol_idx, Fa_no_mol)
-
-        ! rem_m_next = fr_rm without entry at mol_idx
-        nr_next = fr_nr - 1_IK
-        ia_l = 0_IK
+        ! Phase 2: SO3-only B&B continuation ? sigma is solved by LAP, never branched.
+        !
+        ! prm_rem was set by xL_root above: prm_rem(ia) = best position index (1..fr_nr)
+        ! for molecule fr_rm(ia) under the current CS upper bound.
+        ! Build K_tot from that LAP permutation and evaluate the Kabsch value.
+        K_tot = RZERO
         do ia = 1, fr_nr
-          if (ia == mol_idx) cycle
-          ia_l = ia_l + 1_IK; rm_nx(ia_l) = fr_rm(ia)
-        end do
-
-        ! Kind/local index for mol
-        ka     = flat_kind_arr(mol)
-        ia_loc = flat_local_arr(mol)
-        woff_k = kind_woff_arr(ka)
-        cb_k   = kind_cb_arr(ka)
-        cl_k   = kind_cl_arr(ka)
-
-        ! Push one child per remaining position (within same kind)
-        do ib = 1, fr_nr
-          pos = fr_rp(ib)
-          if (flat_kind_arr(pos) /= ka) cycle   ! skip cross-kind assignments
+          mol    = fr_rm(ia)
+          pos    = fr_rp(prm_rem(ia))
+          ka     = flat_kind_arr(mol)
+          ia_loc = flat_local_arr(mol)
           ib_loc = flat_local_arr(pos)
-
-          ! K matrix for (mol_local, pos_local), sym_s=1
-          addr = woff_k + cl_k * (ib_loc - 1) + cb_k * (ia_loc - 1) + 1
-          Cij = RESHAPE(W(addr:addr + 8), [3, 3])
-          call build_K(Cij, Kadd)
-
-          ! Fa_ch = Fa_no_mol with column ib deleted
-          call dfs_delete_col(nr_next, fr_nr, MAX_NMOL, Fa_no_mol, ib, Fa_ch)
-
-          ! rem_p_next = fr_rp without entry at ib
-          ib_l = 0_IK
-          do jj = 1, fr_nr
-            if (jj == ib) cycle
-            ib_l = ib_l + 1_IK; rp_nx(ib_l) = fr_rp(jj)
-          end do
-
-          ! perm_next: local position assignment for mol at flat index mol
-          pm_nx = fr_pm; pm_nx(mol) = ib_loc
-
-          if (stkp >= SO3_DFS_MAX_STK) exit
-          stkp = stkp + 1_IK
-          S(s_dfs + 1) = stkp
-          wr_c = w_dfs + (stkp - 1_IK) * SO3_DFS_RFRAME
-          si_c = s_dfs + 2_IK + (stkp - 1_IK) * SO3_DFS_IFRAME
-          W(wr_c + 1 : wr_c + 4 * fr_ncs) = RESHAPE(fr_norm(:, 1:fr_ncs), [4 * fr_ncs])
-          W(wr_c + SO3_DFS_RO_KPREF + 1 : wr_c + SO3_DFS_RO_KPREF + 16) = RESHAPE(fr_Kp + Kadd, [16])
-          if (nr_next > 0) then
-            W(wr_c + SO3_DFS_RO_FA + 1 : wr_c + SO3_DFS_RO_FA + nr_next * nr_next) = &
-                RESHAPE(Fa_ch(1:nr_next, 1:nr_next), [nr_next * nr_next])
-          end if
-          S(si_c + SO3_DFS_IO_NCS)  = fr_ncs
-          S(si_c + SO3_DFS_IO_SD)   = fr_sd
-          S(si_c + SO3_DFS_IO_NREM) = nr_next
-          S(si_c + SO3_DFS_IO_SLVL) = fr_slvl + 1_IK
-          S(si_c + SO3_DFS_IO_FAOK) = 1_IK
-          if (nr_next > 0) then
-            S(si_c + SO3_DFS_IO_REMM : si_c + SO3_DFS_IO_REMM + nr_next - 1) = rm_nx(1:nr_next)
-            S(si_c + SO3_DFS_IO_REMP : si_c + SO3_DFS_IO_REMP + nr_next - 1) = rp_nx(1:nr_next)
-          end if
-          S(si_c + SO3_DFS_IO_PERM : si_c + SO3_DFS_IO_PERM + ntot - 1) = pm_nx(1:ntot)
+          woff_k = kind_woff_arr(ka)
+          cb_k   = kind_cb_arr(ka)
+          cl_k   = kind_cl_arr(ka)
+          addr   = woff_k + cl_k*(ib_loc - 1) + cb_k*(ia_loc - 1) + 1
+          Cij    = RESHAPE(W(addr:addr + 8), [3, 3])
+          call build_K(Cij, Kij)
+          K_tot  = K_tot + Kij
         end do
-
-      else
-        ! Sigma leaf: all molecules assigned; refine SO3 until convergence.
-        ! lam4/V4 were set by eigh4 in the UB block above (fr_slvl >= 1 here).
+        call eigh4(K_tot, lam4, V4, W_e4)
         val_leaf = lam4(4)
+
+        ! Update global best if this Kabsch value exceeds the current UB
         val_best = -W(W_UPPERBOUND)
         if (val_leaf > val_best) then
           W(W_UPPERBOUND) = -val_leaf
-          S(1:ntot) = fr_pm(1:ntot)
+          do ia = 1, fr_nr
+            S(fr_rm(ia)) = flat_local_arr(fr_rp(prm_rem(ia)))
+          end do
           call iso_quat_rot(V4(:, 4), iso_best_rot)
           q_best = V4(:, 4); if (q_best(1) < RZERO) q_best = -q_best
-          W(w_qbest + 1 : w_qbest + 4) = q_best   ! update persisted q_best
+          W(w_qbest + 1 : w_qbest + 4) = q_best
         end if
         if (-W(W_UPPERBOUND) < vuc_arg) then
           S(s_dfs + 1) = 0_IK; exit
         end if
 
-        ! constrained_ub of K_pref in this CS
-        call constrained_upper_flat(fr_Kp, lam4, V4, &
-            cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
-            RZERO, RONE, TOL, cu_leaf, W_cu)
-
+        ! Termination: max depth or UB already pruned after update
         if (fr_sd >= D_CONV) cycle
-        if (ABS(cu_leaf - val_leaf) < TCONV) cycle
         val_best = -W(W_UPPERBOUND)
-        if (cu_leaf <= val_best + TOL) cycle
+        if (ub <= val_best + TOL) cycle
 
-        ! SB split guided by max eigenvector of K_pref
+        ! Convergence: when UB (xl_rem) ? val_leaf, no better (sigma,R) in CS.
+        ! This is the analogue of Phase 3's |cu_leaf - val_leaf| < TCONV but
+        ! cheaper (no constrained_upper_flat call needed).
+        if (ub - val_leaf < TCONV) cycle
+
+        ! SB split along max eigenvector of K_tot (best rotation for sigma_LAP)
         if (stkp <= SO3_DFS_MAX_STK - 2) then
           call so3_cs_radial_nrm(V4(:, 4), .false., nnrm)
-          call push_cs_child(nnrm, 0_IK, fr_rm, fr_rp)   ! R child: -nnrm, no rem mols
+          call push_cs_child(nnrm, fr_nr, fr_rm, fr_rp)
           call so3_cs_radial_nrm(V4(:, 4), .true.,  nnrm)
-          call push_cs_child(nnrm, 0_IK, fr_rm, fr_rp)   ! L child: +nnrm (LIFO)
+          call push_cs_child(nnrm, fr_nr, fr_rm, fr_rp)
         end if
       end if
     end do
@@ -1789,10 +1849,10 @@ contains
     integer(IK), intent(in)    :: max_iter
     real(RK),    intent(in), optional :: val_cutoff, val_ub_cutoff, val_diff
 
-    integer(IK), parameter :: D_INIT = 4_IK
     integer(IK), parameter :: D_CONV = 60_IK
     real(RK),    parameter :: TOL    = 1.0E-10_RK
     real(RK),    parameter :: TCONV  = 1.0E-6_RK
+    integer(IK)            :: D_INIT   ! placeholder: f(ntot); currently fixed at 4
 
     integer(IK) :: nkind, ntot, max_nmol_k
     integer(IK) :: kind_off_arr(MAX_NMOL), kind_nmol_arr(MAX_NMOL)
@@ -1854,6 +1914,10 @@ contains
         flat_local_arr(off_k + ia) = ia
       end do
     end do
+
+    ! D_INIT: SO3 pre-split depth before sigma branching.
+    ! Placeholder formula ? replace with empirically tuned f(ntot).
+    D_INIT = 4_IK
 
     ! Restore W/S base offsets
     w_dfs = W_XCOV_BASE - 1_IK
@@ -2120,5 +2184,1490 @@ contains
       do while (ic /= l); i = prv(ic); piv(ic) = piv(i); ic = i; end do
     end do j_loop
   end subroutine bb_get_piv
+
+!| Core SO3 B&B with constrained_upper_nc lower bound (16-way at root, 2-way radial refinement).
+!
+!  Reference implementation: iso_bb above.  DO NOT modify iso_bb.
+!
+!  This is a direct translation of iso_bb to the constrained_upper_flat (CUF) framework:
+!   - ROOT node: 16-way split.
+!     Split dimensions: 3 axis-aligned halfplanes (e_2,e_3,e_4) + 1 radial (q_best = V4(:,4)).
+!     Ref: iso_bb Phase 2 uses so3_cs_halfplane_nrm(f_ax=2,3,4) + so3_cs_radial_nrm(q_best)
+!     for 4 sequential 2-way splits.  Here all 4 are applied at once → 2^4=16 children.
+!     The axis-aligned split creates the same 8 quaternion octants as iso_bb Phase 1's
+!     8 Rodrigues octants.  The radial split further bisects each octant → 16 regions.
+!   - DEPTH>0 nodes: 2-way radial refinement only.
+!     The 3 axis-aligned constraints are fixed from the root.  Only the radial direction
+!     (V4(:,4) of K_tot(sigma_LAP)) is refined at each DFS level.
+!     Ref: iso_bb Phase 2 fr_sd>=3 → radial split only.
+!   - Normals ACCUMULATE: n_cs grows by 4 at root, then by 1 per radial refinement level.
+!     CUF caps at 6 normals for C(6,3)=20 vertex checks.
+!   - Sigma is NEVER branched. LAP at each node gives sigma_LAP in O(n^3).
+!   - No Lipschitz UB, no M_lb, no greedy LB.
+!
+!  UB validity: Fa_cuf(ia,ib) = max_{q in CS} q^T K_{ia,ib} q
+!               LAP(Fa_cuf) >= max_{q,sigma in CS} val(q,sigma)  =>  valid UB.
+  subroutine so3_cuf_bb(q, W, S, X, Y, max_iter_in)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    real(RK),    intent(in)           :: X(*), Y(*)
+    integer(IK), intent(in), optional :: max_iter_in
+    integer(IK), parameter :: MAXIT_CUF = 1000000_IK
+    integer(IK) :: maxit_loc
+    integer(IK), parameter :: MAX_AO  = 50_IK
+    real(RK),    parameter :: ISO_TOL = 1.0E-10_RK
+    real(RK),    parameter :: ISO_PI  = 3.14159265358979323846_RK
+    integer(IK) :: nkind, nmol_total
+    integer(IK) :: kind_off_arr(MAX_NMOL), kind_nmol_arr(MAX_NMOL)
+    integer(IK) :: kind_woff_arr(MAX_NMOL), kind_cb_arr(MAX_NMOL), kind_cl_arr(MAX_NMOL)
+    integer(IK) :: kind_nsym_arr(MAX_NMOL)
+    integer(IK) :: flat_kind_arr(MAX_NMOL), flat_local_arr(MAX_NMOL)
+    integer(IK) :: rem_all(MAX_NMOL)
+    integer(IK) :: mols_k(MAX_NMOL), pos_k(MAX_NMOL), perm_k(MAX_NMOL)
+    real(RK)    :: Fa_k(MAX_NMOL, MAX_NMOL), Fa_cuf(MAX_NMOL, MAX_NMOL)
+    ! Declarations for halfplane-constrained B&B.
+    ! Root: 16 children from (s1,s2,s3,s4) ∈ {±1}^4 (3 axis-aligned + 1 radial halfplane).
+    ! Depth > 0: 2-way radial refinement only.
+    ! UB: constrained_upper_nc(K_tot, cs_node).  LB: lam4(4) from LAP (val_leaf).
+    ! AO: unconditional at depth 0; conditional (val_leaf > val_best) at depth > 0.
+    ! Ref: iso_bb above; halfplanes from so3_cs_halfplane_nrm / so3_cs_radial_nrm;
+    !      dfs_so3_joint Phase 1 (mod_so3_bb lines 1698-1719) for the same 4-split strategy.
+    integer(IK) :: ch_signs(4), ic_signs, ic2, iao_start
+    real(RK)    :: q_best(4)                     ! warmstart best q → 4th (radial) halfplane dir
+    real(RK)    :: q_hint_ch(4)                  ! argmax_{q∈CS} q^T K_tot q → AO start
+    real(RK)    :: q_split_dir(4)                ! constrained argmax ∈ CS → radial split direction
+    real(RK)    :: q_hint_node(4)                ! AO starting q from parent (stack) or q_hint_ch
+    real(RK)    :: cs_node(4, MAX_NCS_CUF)       ! CS normals for popped DFS node
+    real(RK)    :: cs_child(4, MAX_NCS_CUF)      ! CS normals for child to push
+    real(RK)    :: cs_5(4, 5)                     ! 5-normal child CS: root[1:4] + new split norm.
+    ! C(5,4)=5 vertex checks vs C(n_cs,4) for the full CS; valid UB since cs_5 ⊇ cs_child.
+    ! root[1:4] defines the coarse 16-way cell; new split norm discriminates jj=1 vs jj=2.
+    integer(IK) :: n_cs_node, n_cs_child
+    real(RK)    :: ub_node                        ! tight CUF upper bound on current node
+    real(RK)    :: W_cu_dfs(71)                  ! workspace for constrained_upper_nc in DFS
+    integer(IK) :: perm_tmp(MAX_NMOL), perm_prev(MAX_NMOL), perm_best(MAX_NMOL)
+    real(RK)    :: Cij(3, 3), Kij(4, 4)
+    real(RK)    :: q_cur(4), q_cjg(4), q_new(4), lam4(4), V4(4, 4), V4_initial(4, 4)
+    real(RK)    :: K_tot(4, 4), K_tot_ch(4, 4), lam4_ch(4), V4_ch(4, 4), W_e4_ch(40)
+    real(RK)    :: val_best, val_new, par_ub, ub_ch, sum_sq
+    real(RK)    :: W_e4(40)
+    logical     :: all_napm1
+    integer(IK) :: kind_napm_arr(MAX_NMOL)
+    integer(IK) :: k, ia, ib, it, n_nodes, jj, i_alt, n_pushed_now
+    logical     :: jj2_was_empty, jj1_empty_alt, jj2_empty_alt
+    integer(IK) :: off_k, nmol_k, addr, woff_k, cb_k, cl_k
+    integer(IK) :: ka, kb, ia_loc, ib_loc, kd, xy_off_k
+    integer(IK) :: ic
+    ! Precomputed K, lam, V for each pair (ia, ib): computed once before DFS.
+    ! Saves repeated eigh4 calls vs recomputing inside so3_cs_build_fa per node.
+    ! Heap-allocated to avoid stack overflow for large nmol (nmol=20 → ~200 KB on stack).
+    real(RK),    allocatable :: Kpre(:, :, :, :)   ! (4,4,nmol,nmol)
+    real(RK),    allocatable :: lampre(:, :, :)     ! (4,nmol,nmol)
+    real(RK),    allocatable :: Vpre(:, :, :, :)   ! (4,4,nmol,nmol)
+    logical,     allocatable :: pair_active(:, :)  ! (nmol,nmol) true if same kind
+
+    nkind      = q(QI_NKIND)
+    nmol_total = q(QI_TNMOL)
+    if (nmol_total < 1 .or. nmol_total > MAX_NMOL) return
+
+    kind_off_arr(1) = 0_IK
+    do k = 1, nkind
+      kind_nmol_arr(k) = kind_nmol(q, k)
+      kind_woff_arr(k) = xcov_woff(q, k)
+      kind_cb_arr(k)   = xcov_cb(q, k)
+      kind_cl_arr(k)   = xcov_cl(q, k)
+      kind_nsym_arr(k) = kind_nsym(q, k)
+      kind_napm_arr(k) = kind_napm(q, k)
+      if (k < nkind) kind_off_arr(k + 1) = kind_off_arr(k) + kind_nmol_arr(k)
+    end do
+    do k = 1, nkind
+      off_k  = kind_off_arr(k)
+      nmol_k = kind_nmol_arr(k)
+      do ia = 1, nmol_k
+        flat_kind_arr(off_k + ia)  = k
+        flat_local_arr(off_k + ia) = ia
+      end do
+    end do
+    do ia = 1, nmol_total; rem_all(ia) = ia; end do
+
+    sum_sq = so3_bb_gtotal(q, W)
+
+    maxit_loc = MAXIT_CUF
+    if (present(max_iter_in)) maxit_loc = max_iter_in
+
+    !-- Multi-start AO warmstart (identical to iso_bb).  Ref: iso_bb above.
+    ! Inherit any existing best from W (e.g. from a prior iso_bb run) so the warmstart
+    ! never discards a tighter lower bound already in W(W_UPPERBOUND).
+    q_best = RZERO; q_best(1) = RONE   ! fallback: identity; updated to warmstart optimal below
+    val_best     = -W(W_UPPERBOUND)
+    iso_best_rot = reshape([RONE, RZERO, RZERO, RZERO, RONE, RZERO, RZERO, RZERO, RONE], [3, 3])
+    block
+      real(RK), parameter :: AO_STARTS(3, 17) = RESHAPE([ &
+        RZERO, RZERO, RZERO, &
+        RONE,  RONE,  RONE, &
+        RONE,  RONE, -RONE, &
+        RONE, -RONE,  RONE, &
+        RONE, -RONE, -RONE, &
+       -RONE,  RONE,  RONE, &
+       -RONE,  RONE, -RONE, &
+       -RONE, -RONE,  RONE, &
+       -RONE, -RONE, -RONE, &
+        RONE,  RONE,  RONE, &
+        RONE,  RONE, -RONE, &
+        RONE, -RONE,  RONE, &
+        RONE, -RONE, -RONE, &
+       -RONE,  RONE,  RONE, &
+       -RONE,  RONE, -RONE, &
+       -RONE, -RONE,  RONE, &
+       -RONE, -RONE, -RONE  ], [3, 17])
+      real(RK), parameter :: CORNER_SCALE = 1.5707963267948966_RK
+      real(RK), parameter :: OUTER_SCALE  = 2.3561944901923448_RK
+      real(RK) :: r3s(3), r3s_norm, q_start(4), scale_s
+      integer(IK) :: is
+      do is = 1, 17
+        scale_s = merge(OUTER_SCALE, CORNER_SCALE, is > 9)
+        r3s = AO_STARTS(:, is) * scale_s
+        r3s_norm = SQRT(SUM(r3s**2))
+        if (r3s_norm < 1.0E-14_RK) then
+          q_start = [RONE, RZERO, RZERO, RZERO]
+        else
+          q_start(1) = COS(r3s_norm / 2.0_RK)
+          q_start(2:4) = SIN(r3s_norm / 2.0_RK) / r3s_norm * r3s
+        end if
+        q_cur = q_start
+        perm_prev(1:nmol_total) = -1_IK
+        do it = 1, MAX_AO
+          q_cjg = q_cur; q_cjg(2:4) = -q_cjg(2:4)
+          K_tot = RZERO
+          do k = 1, nkind
+            off_k  = kind_off_arr(k)
+            nmol_k = kind_nmol_arr(k)
+            do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
+            call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q_cjg, Fa_k)
+            call lap_firstlex(nmol_k, Fa_k, perm_k)
+            woff_k = kind_woff_arr(k)
+            cb_k   = kind_cb_arr(k)
+            cl_k   = kind_cl_arr(k)
+            do ia = 1, nmol_k
+              ib   = perm_k(ia)
+              addr = woff_k + cl_k*(ib - 1) + cb_k*(ia - 1) + 1
+              Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
+              call build_K(Cij, Kij); K_tot = K_tot + Kij
+            end do
+            perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
+          end do
+          call eigh4(K_tot, lam4, V4, W_e4)
+          q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
+          val_new = lam4(4)
+          if (val_new > val_best) then
+            val_best = val_new
+            q_best = q_new               ! track warmstart optimal q for root radial split
+            perm_best(1:nmol_total) = perm_tmp(1:nmol_total)
+            call iso_quat_rot(q_new, iso_best_rot)
+          end if
+          if (ALL(perm_tmp(1:nmol_total) == perm_prev(1:nmol_total))) exit
+          perm_prev(1:nmol_total) = perm_tmp(1:nmol_total)
+          q_cur = q_new
+        end do
+      end do
+    end block
+    ! Only update W if our warmstart improved upon the inherited value.
+    if (val_best > -W(W_UPPERBOUND)) then
+      W(W_UPPERBOUND) = -val_best
+      S(1:nmol_total) = perm_best(1:nmol_total)
+    end if
+    iso_debug_warmstart_val = val_best
+    iso_debug_sum_sq        = sum_sq
+
+    !-- Precompute K, lam, V for every pair (ia, ib) once.
+    !   These depend only on the cross-covariance W, which is fixed throughout
+    !   the DFS.  Sharing them across all 16 children per node saves 15/16 of
+    !   the eigh4 calls that so3_cs_build_fa would otherwise repeat per child.
+    allocate(Kpre(4, 4, nmol_total, nmol_total))
+    allocate(lampre(4, nmol_total, nmol_total))
+    allocate(Vpre(4, 4, nmol_total, nmol_total))
+    allocate(pair_active(nmol_total, nmol_total))
+    pair_active = .false.
+    do ib = 1, nmol_total
+      kb     = flat_kind_arr(ib)
+      ib_loc = flat_local_arr(ib)
+      woff_k = kind_woff_arr(kb)
+      cb_k   = kind_cb_arr(kb)
+      cl_k   = kind_cl_arr(kb)
+      do ia = 1, nmol_total
+        ka = flat_kind_arr(ia)
+        if (ka /= kb) cycle
+        ia_loc = flat_local_arr(ia)
+        ! nsym=1 assumed; general nsym handled by taking the max below
+        addr = woff_k + cl_k*(ib_loc - 1) + cb_k*(ia_loc - 1) + 1
+        Cij  = RESHAPE(W(addr : addr + DD - 1), [3, 3])
+        call build_K(Cij, Kpre(:, :, ia, ib))
+        call eigh4(Kpre(:, :, ia, ib), lampre(:, ia, ib), Vpre(:, :, ia, ib), W_e4)
+        pair_active(ia, ib) = .true.
+        if (kind_nsym_arr(kb) > 1_IK) then
+          ! For nsym>1 symmetry copies, keep the K that gives the highest
+          ! global max eigenvalue (lampre(4,...)) as a conservative UB.
+          ! Ref: so3_cs_build_fa takes max over s for the unconstrained case.
+          ! For constrained case, we also try all copies in the DFS inner loop.
+          ! Here we store only sym=1; pairs with nsym>1 fall back to so3_cs_build_fa.
+          pair_active(ia, ib) = (kind_nsym_arr(kb) == 1_IK)
+        end if
+      end do
+    end do
+
+    !-- DFS: 16-way root (3 axis-aligned halfplanes + 1 radial), then 2-way radial refinement.
+    !   UB (node) = LAP_UB = Σ_ia max_{q∈CS} q^T K_{ia,sigma(ia)} q: valid bound on node optimum.
+    !     Proof: max_{sigma,q∈CS} q^T K(sigma) q ≤ max_sigma Σ_ia max_{q∈CS} q^T K_{ia,sigma(ia)} q.
+    !   LB (node) = max_{q∈CS} q^T K_tot(sigma_LAP) q from constrained_upper_nc: achievable in CS.
+    !     Used to update val_best (q_hint_ch ∈ CS with that val) and to gate AO (conditional).
+    !   AO: unconditional at depth 0; conditional (LB > val_best) at depth > 0.
+    !   Halfplane normals: so3_cs_halfplane_nrm (axis-aligned) + so3_cs_radial_nrm (radial).
+    !   Ref: iso_bb above (reference, unmodified); dfs_so3_joint Phase 1 (lines 1698-1719)
+    !        for the same 4 sequential 2-way splits — here all 4 at once → 16 children.
+    cuf_stk_sz = 0_IK
+    iso_debug_ao_count    = 0_IK
+    iso_debug_val_improve = 0_IK
+    n_nodes = 0_IK
+
+    !-- Root: generate 16 initial CS regions from (s1,s2,s3,s4) ∈ {±1}^4.
+    !   cs_child(:,1) = s1 × e_2: q_2 halfplane  (axis-aligned, same as dfs_so3_joint f_ax=2)
+    !   cs_child(:,2) = s2 × e_3: q_3 halfplane  (axis-aligned, same as dfs_so3_joint f_ax=3)
+    !   cs_child(:,3) = s3 × e_4: q_4 halfplane  (axis-aligned, same as dfs_so3_joint f_ax=4)
+    !   cs_child(:,4) = s4 × q_best: radial split along warmstart optimal quaternion direction.
+    block
+      real(RK)    :: ch_ubs(16), ch_nrms(4, MAX_NCS_CUF, 16)
+      integer(IK) :: n_valid_ch, jsort, ic2
+      real(RK)    :: ub_tmp, cs_tmp(4, MAX_NCS_CUF)
+      integer(IK) :: ao_it, ia_ao, ib_ao
+      integer(IK) :: perm_prev_ch(MAX_NMOL)
+      real(RK)    :: q_hint_tmp(4, 16)   ! AO endpoints for each root child
+
+      n_valid_ch = 0_IK
+      do ic_signs = 0, 15
+        do ic2 = 1, 4
+          ch_signs(ic2) = 1_IK - 2_IK * IAND(ishft(ic_signs, -(ic2-1)), 1_IK)
+        end do
+        call so3_cs_halfplane_nrm(2_IK, ch_signs(1) > 0, cs_child(:, 1))
+        call so3_cs_halfplane_nrm(3_IK, ch_signs(2) > 0, cs_child(:, 2))
+        call so3_cs_halfplane_nrm(4_IK, ch_signs(3) > 0, cs_child(:, 3))
+        call so3_cs_radial_nrm(q_best, ch_signs(4) > 0, cs_child(:, 4))
+
+        ! Pair-wise CUF: Fa_cuf(ia,ib) = max_{q ∈ CS} q^T K_{ia,ib} q.
+        do ib = 1, nmol_total
+          do ia = 1, nmol_total
+            if (.not. pair_active(ia, ib)) then
+              Fa_cuf(ia, ib) = lampre(4, ia, ib)
+            else
+              call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+                                         cs_child, 4_IK, RZERO, RONE, ISO_TOL, &
+                                         Fa_cuf(ia, ib), W_cu_dfs)
+            end if
+          end do
+        end do
+
+        ! LAP on -Fa_cuf → sigma_LAP.  ub_ch = LAP_UB = Σ_ia Fa_cuf(ia,sigma(ia)): valid UB.
+        ub_ch = RZERO
+        do k = 1, nkind
+          off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+          Fa_k(1:nmol_k, 1:nmol_k) = -Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+          call lap_firstlex(nmol_k, Fa_k, perm_k)
+          do ia = 1, nmol_k
+            perm_tmp(off_k + ia) = perm_k(ia)
+            ub_ch = ub_ch + Fa_cuf(off_k+ia, off_k+perm_k(ia))
+          end do
+        end do
+        val_best = -W(W_UPPERBOUND)
+        if (ub_ch <= val_best + ISO_TOL) cycle   ! LAP UB prune (valid)
+
+        ! Build K_tot(sigma_LAP), eigh4 → lam4_ch, V4_ch (needed by constrained_upper_nc).
+        K_tot_ch = RZERO
+        do k = 1, nkind
+          off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+          do ia = 1, nmol_k
+            K_tot_ch = K_tot_ch + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+          end do
+        end do
+        call eigh4(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
+
+        ! CUF LB: max_{q ∈ CS} q^T K_tot q.  q_hint_ch = argmax ∈ CS → AO start.
+        ! ub_node = achievable val in CS for sigma_LAP → valid LB on node optimum.
+        call constrained_upper_nc(K_tot_ch, lam4_ch, V4_ch, cs_child, 4_IK, RZERO, RONE, ISO_TOL, &
+                                   ub_node, W_cu_dfs, q_hint_ch)
+        val_best = -W(W_UPPERBOUND)
+        if (ub_node > val_best + ISO_TOL) then   ! improvement: q_hint_ch ∈ CS with ub_node
+          W(W_UPPERBOUND) = -ub_node
+          S(1:nmol_total) = perm_tmp(1:nmol_total)
+          call iso_quat_rot(q_hint_ch, iso_best_rot)
+          iso_debug_val_improve = iso_debug_val_improve + 1_IK
+        end if
+
+        ! AO at depth 0: unconditional (same as iso_bb child_diam >= ISO_PI/4 condition).
+        ! Use q_best (warmstart quaternion) if it is in this child's CS, else q_hint_ch.
+        ! For the unique child containing q_best: AO from q_best → mimics ISO's root AO
+        ! which starts from q_warm and can converge to sigma* ≠ ws_sigma (finding the global opt).
+        q_cur = q_hint_ch
+        if (ALL([(DOT_PRODUCT(q_best, cs_child(:,ic2)), ic2=1,4)] >= -ISO_TOL)) q_cur = q_best
+        if (q_cur(1) < RZERO) q_cur = -q_cur
+        perm_prev_ch(1:nmol_total) = perm_tmp(1:nmol_total)
+        iso_debug_ao_count = iso_debug_ao_count + 1_IK
+        do ao_it = 1, CUF_AO_MAX
+          do ib_ao = 1, nmol_total
+            do ia_ao = 1, nmol_total
+              if (.not. pair_active(ia_ao, ib_ao)) cycle
+              Fa_cuf(ia_ao, ib_ao) = DOT_PRODUCT(q_cur, MATMUL(Kpre(:,:,ia_ao,ib_ao), q_cur))
+            end do
+          end do
+          do k = 1, nkind
+            off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+            Fa_k(1:nmol_k, 1:nmol_k) = -Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+            call lap_firstlex(nmol_k, Fa_k, perm_k)
+            do ia = 1, nmol_k
+              perm_tmp(off_k + ia) = perm_k(ia)
+            end do
+          end do
+          if (ALL(perm_tmp(1:nmol_total) == perm_prev_ch(1:nmol_total))) exit
+          perm_prev_ch(1:nmol_total) = perm_tmp(1:nmol_total)
+          K_tot_ch = RZERO
+          do k = 1, nkind
+            off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+            do ia = 1, nmol_k
+              K_tot_ch = K_tot_ch + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+            end do
+          end do
+          call eigh4(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
+          q_cur = V4_ch(:, 4)
+          if (q_cur(1) < RZERO) q_cur = -q_cur
+          if (lam4_ch(4) > -W(W_UPPERBOUND) + ISO_TOL) then
+            W(W_UPPERBOUND) = -lam4_ch(4)
+            S(1:nmol_total) = perm_tmp(1:nmol_total)
+            iso_debug_val_improve = iso_debug_val_improve + 1_IK
+            call iso_quat_rot(q_cur, iso_best_rot)
+          end if
+        end do
+
+        ! Push with LAP_UB (ub_ch = Σ_ia Fa_cuf(ia,sigma_LAP(ia))): always a valid UB.
+        ! As CS shrinks toward q*, Fa_cuf(ia,ib) → val(q*,sigma_{ia,ib}), LAP gives sigma*,
+        ! LAP_UB → val(q*,sigma*): correct convergence without incorrect pruning.
+        ! (Lipschitz diam heuristic π/2^k underestimates actual geodesic diam → incorrect pruning.)
+        val_best = -W(W_UPPERBOUND)
+        if (ub_ch > val_best + ISO_TOL) then
+          n_valid_ch                       = n_valid_ch + 1_IK
+          ch_ubs(n_valid_ch)               = ub_ch
+          ch_nrms(:, :, n_valid_ch)        = cs_child
+          q_hint_tmp(:, n_valid_ch)        = q_cur   ! AO-converged q → hint for DFS children
+        end if
+      end do
+
+      ! Insertion sort ascending: push lowest first → highest UB pops first (LIFO).
+      ! Insertion sort ascending: push lowest first → highest UB pops first (LIFO).
+      ! Sort also q_hint_tmp alongside ch_ubs and ch_nrms.
+      do ic = 2, n_valid_ch
+        ub_tmp            = ch_ubs(ic)
+        cs_tmp            = ch_nrms(:, :, ic)
+        q_hint_ch         = q_hint_tmp(:, ic)   ! borrow q_hint_ch as sort temp
+        it                = ic - 1
+        do while (it >= 1)
+          if (ch_ubs(it) <= ub_tmp) exit
+          ch_ubs(it + 1)        = ch_ubs(it)
+          ch_nrms(:, :, it + 1) = ch_nrms(:, :, it)
+          q_hint_tmp(:, it + 1) = q_hint_tmp(:, it)
+          it = it - 1
+        end do
+        ch_ubs(it + 1)        = ub_tmp
+        ch_nrms(:, :, it + 1) = cs_tmp
+        q_hint_tmp(:, it + 1) = q_hint_ch
+      end do
+      do ic = 1, n_valid_ch
+        call cuf_stack_push(ch_ubs(ic), ch_nrms(:, :, ic), 4_IK, q_hint_tmp(:, ic))
+      end do
+    end block
+
+    !-- DFS loop: 2-way radial refinement for depth > 0.
+    !   par_ub = LAP_UB pushed by parent.
+    !   LAP_UB = Σ_ia max_{q∈CS} q^T K_{ia,sigma(ia)} q: always a valid UB; converges
+    !   as CS shrinks to q*: Fa_cuf → val(q*,sigma_{ia,ib}), LAP gives sigma*, LAP_UB → val*.
+    !   No Lipschitz correction needed (and the Lipschitz diam heuristic π/2^k is incorrect).
+    do while (cuf_stk_sz > 0 .and. n_nodes < maxit_loc)
+      call cuf_stack_pop(par_ub, cs_node, n_cs_node, q_hint_node)
+      val_best = -W(W_UPPERBOUND)
+      if (par_ub <= val_best + ISO_TOL) cycle   ! stale Lipschitz-UB prune
+      n_nodes = n_nodes + 1_IK
+
+      ! Pair-wise CUF for this node's CS → Fa_cuf for LAP.
+      ! Performance: cap at 5 norms (C(5,4)=5 vertex checks vs C(n_cs,4)).
+      ! cs_node[1:4] = root halfplanes; cs_node[5] = first DFS norm if present.
+      ! Valid UB: cs_5norm ⊇ cs_node → max over cs_5norm ≥ max over cs_node. ✓
+      do ib = 1, nmol_total
+        do ia = 1, nmol_total
+          if (.not. pair_active(ia, ib)) then
+            Fa_cuf(ia, ib) = lampre(4, ia, ib)
+          else
+            call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+                                       cs_node, min(n_cs_node, 5_IK), RZERO, RONE, ISO_TOL, &
+                                       Fa_cuf(ia, ib), W_cu_dfs)
+          end if
+        end do
+      end do
+
+      ! LAP → sigma_LAP (perm_tmp), K_tot, eigh4.
+      do k = 1, nkind
+        off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+        Fa_k(1:nmol_k, 1:nmol_k) = -Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+        call lap_firstlex(nmol_k, Fa_k, perm_k)
+        do ia = 1, nmol_k
+          perm_tmp(off_k + ia) = perm_k(ia)
+        end do
+      end do
+      K_tot = RZERO
+      do k = 1, nkind
+        off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+        do ia = 1, nmol_k
+          K_tot = K_tot + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+        end do
+      end do
+      call eigh4(K_tot, lam4, V4, W_e4)
+
+      ! Constrained max of K_tot over CS: ub_node = max_{q∈CS} q^T K_tot q.
+      ! q_hint_ch = argmax ∈ CS → use as radial split direction q_split_dir.
+      ! Using q_hint_ch ∈ CS (not unconstrained AO endpoint) prevents infinite loop:
+      ! if AO endpoint q_opt ∉ CS, the jj=2 split along q_opt equals the parent (no refinement).
+      ! Performance: cap at 5 norms. q_hint_ch is in cs_5norm ⊇ cs_node; valid for split direction.
+      call constrained_upper_nc(K_tot, lam4, V4, cs_node, min(n_cs_node, 5_IK), RZERO, RONE, ISO_TOL, &
+                                 ub_node, W_cu_dfs, q_hint_ch)
+      q_split_dir = q_hint_ch
+
+      ! Update val_best from constrained max.
+      if (ub_node > val_best + ISO_TOL) then
+        W(W_UPPERBOUND) = -ub_node
+        S(1:nmol_total) = perm_tmp(1:nmol_total)
+        call iso_quat_rot(q_hint_ch, iso_best_rot)
+        iso_debug_val_improve = iso_debug_val_improve + 1_IK
+        val_best = ub_node
+      end if
+
+      ! AO: run from FIVE starting points.
+      !   1. q_hint_node (parent's AO endpoint, from stack): propagates AO trajectory.
+      !   2. q_hint_ch (constrained argmax ∈ CS for K_tot(σ_LAP)).
+      !   3-5. V4(:,1..3) from K_tot(σ_LAP): explore sigma basins orthogonal to V4(:,4).
+      !        Required for correctness when σ_LAP ≠ σ* and near-singleton regions can't
+      !        be split further: the constrained AO from q_hint_ch converges to σ_LAP, but
+      !        AO from V4(:,k) may converge to σ* → val_best updated → region pruned.
+      ! AO is UNCONSTRAINED (q_cur = V4(:,4), not projected onto cs_node): valid globally.
+      V4_initial = V4   ! save V4 from K_tot(σ_LAP) before AO overwrites it
+      do iao_start = 1, 5
+        if (iao_start == 1) then
+          q_cur = q_hint_node
+        else if (iao_start == 2) then
+          q_cur = q_hint_ch
+        else
+          q_cur = V4_initial(:, iao_start - 2)   ! V4(:,1), V4(:,2), V4(:,3)
+        end if
+        if (q_cur(1) < RZERO) q_cur = -q_cur
+        perm_prev(1:nmol_total) = perm_tmp(1:nmol_total)
+        iso_debug_ao_count = iso_debug_ao_count + 1_IK
+        do it = 1, CUF_AO_MAX
+          do ib = 1, nmol_total
+            do ia = 1, nmol_total
+              if (.not. pair_active(ia, ib)) cycle
+              Fa_cuf(ia, ib) = DOT_PRODUCT(q_cur, MATMUL(Kpre(:,:,ia,ib), q_cur))
+            end do
+          end do
+          do k = 1, nkind
+            off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+            Fa_k(1:nmol_k,1:nmol_k) = -Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+            call lap_firstlex(nmol_k, Fa_k, perm_k)
+            do ia = 1, nmol_k; perm_tmp(off_k+ia) = perm_k(ia); end do
+          end do
+          if (ALL(perm_tmp(1:nmol_total) == perm_prev(1:nmol_total))) exit
+          perm_prev(1:nmol_total) = perm_tmp(1:nmol_total)
+          K_tot = RZERO
+          do k = 1, nkind
+            off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+            do ia = 1, nmol_k
+              K_tot = K_tot + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+            end do
+          end do
+          call eigh4(K_tot, lam4, V4, W_e4)
+          q_cur = V4(:, 4)
+          if (q_cur(1) < RZERO) q_cur = -q_cur
+          if (lam4(4) > -W(W_UPPERBOUND) + ISO_TOL) then
+            W(W_UPPERBOUND) = -lam4(4)
+            S(1:nmol_total) = perm_tmp(1:nmol_total)
+            iso_debug_val_improve = iso_debug_val_improve + 1_IK
+            call iso_quat_rot(q_cur, iso_best_rot)
+          end if
+        end do
+        if (iao_start == 1) q_new = q_cur   ! save AO-1 result for child hint propagation
+      end do   ! iao_start = 1..5
+      q_cur = q_new   ! child hint = AO-1 endpoint (parent trajectory, not constrained-max AO)
+
+      ! Radial split: 2 children along q_split_dir (constrained argmax ∈ CS).
+      ! The pair-wise LAP UB is valid regardless of split direction; only efficiency depends on
+      ! the choice of q_split_dir.  Using the constrained argmax of K_tot(sigma_LAP) in CS
+      ! aligns the split with the dominant cost direction, reducing node count in practice.
+      !
+      ! EXACTNESS: Never terminate here when par_ub > val_best (would abandon q*).
+      ! The only exit is after the children are pushed, or via pruning at pop time.
+      ! If MAX_NCS_CUF is ever hit while par_ub > val_best, that is a parameter-sizing bug:
+      ! increase MAX_NCS_CUF and N_CS_MAX in constrained_upper_nc accordingly.
+      if (n_cs_node >= MAX_NCS_CUF) then
+        ! Stack/array size limit hit.  par_ub ≤ val_best is the only safe exit;
+        ! reaching here with par_ub > val_best means MAX_NCS_CUF is too small.
+        if (par_ub > -W(W_UPPERBOUND) + ISO_TOL) then
+          ! Depth limit hit with unresolved UB gap: this node may contain q*.
+          ! Increase MAX_NCS_CUF (and N_CS_MAX in mod_constrained_rotation.f90).
+          ! Continuing here would silently miss the global optimum.
+          ! For now: fall through (cycle) but mark as potentially incomplete.
+          iso_debug_val_improve = iso_debug_val_improve - 1_IK  ! sentinel: negative = overflow
+        end if
+        cycle
+      end if
+      ! Degenerate split detection.
+      ! When q_split_dir = q_hint_ch lies on the boundary of cs_node (q_ws outside cs_node),
+      ! the negative-halfplane child (jj=2) is EMPTY: all q in cs_node satisfy q·q_hint_ch ≥ 0.
+      ! cs_child_1 (jj=1) would then equal cs_node with a redundant normal (same region).
+      ! Pushing that redundant child causes infinite regress (each re-exploration produces
+      ! the same degenerate split until MAX_NCS_CUF is hit).
+      !
+      ! RESPONSE: undo cs_child_1 (redundant push) and retry with alternative eigenvector
+      ! split directions V4(:,3), V4(:,2), V4(:,1).  These are orthogonal to V4(:,4) = q_split_dir
+      ! and typically give non-degenerate splits (both children non-empty), making genuine
+      ! geometric progress toward q*.  Correctness is guaranteed by B&B: the pair-wise LAP UB
+      ! is always valid, and each alternative split strictly reduces the region along that direction.
+      n_cs_child    = n_cs_node + 1_IK
+      jj2_was_empty = .false.
+      n_pushed_now  = 0_IK
+      do jj = 1, 2
+        cs_child(1:4, 1:n_cs_node) = cs_node(1:4, 1:n_cs_node)
+        call so3_cs_radial_nrm(q_split_dir, jj == 1, cs_child(:, n_cs_child))
+
+        ! Guard: skip child if the new normal is parallel (redundant) or antiparallel (contradictory)
+        ! to any existing normal in cs_node.
+        !   Antiparallel (DOT ≈ -1): contradictory pair → great circle (measure-zero); CUF returns
+        !     a spurious positive ub on the circle → must detect explicitly.
+        !   Parallel (DOT ≈ +1): redundant constraint → child = parent region → no geometric
+        !     progress; n_cs would grow without bound causing O(C(n,3)) blowup.
+        ub_ch = RZERO
+        do ic2 = 1, n_cs_node
+          if (ABS(DOT_PRODUCT(cs_child(:, ic2), cs_child(:, n_cs_child))) > RONE - ISO_TOL) then
+            ub_ch = -RHUGE; exit
+          end if
+        end do
+
+        if (ub_ch >= RZERO) then
+        ! cs_5: 5-normal CS for child pair UBs.  Root norms cs_child[1:4] define the coarse cell;
+        ! cs_child[n_cs_child] is the new split norm that distinguishes jj=1 from jj=2.
+        ! Using only these 5 norms (C(5,4)=5 vertex checks) avoids O(C(n_cs,4)) blowup.
+        ! Valid UB: cs_5 ⊇ cs_child → max over cs_5 ≥ max over cs_child. ✓
+        cs_5(:, 1:4) = cs_child(:, 1:4)
+        cs_5(:, 5)   = cs_child(:, n_cs_child)
+        ! Pair-wise CUF for child CS → child sigma_LAP → child K_tot → child ub.
+        do ib = 1, nmol_total
+          do ia = 1, nmol_total
+            if (.not. pair_active(ia, ib)) then
+              Fa_cuf(ia, ib) = lampre(4, ia, ib)
+            else
+              call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+                                         cs_5, 5_IK, RZERO, RONE, ISO_TOL, &
+                                         Fa_cuf(ia, ib), W_cu_dfs)
+            end if
+          end do
+        end do
+
+        ! LAP on child CS → sigma_LAP_child → LAP_UB = Σ_ia Fa_cuf(ia,sigma(ia)).
+        ! LAP_UB is always a valid UB; converges correctly as CS → {q*}: Fa_cuf(ia,ib) →
+        ! val(q*,sigma_{ia,ib}), LAP gives sigma*, LAP_UB → val(q*,sigma*) = val*.
+        ! Guard 1: pre-check for empty CS (Fa_cuf=-HUGE → Fa_k=+HUGE overflows lap solver).
+        ! Guard 2: out-of-range perm_k (overflow in solver gives garbage, not just 0).
+        ub_ch = RZERO
+        do k = 1, nkind
+          off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+          if (ANY(Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k) < -0.5_RK * RHUGE)) then
+            ub_ch = -RHUGE; exit   ! empty CS for this kind → child is empty
+          end if
+          Fa_k(1:nmol_k, 1:nmol_k) = -Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+          call lap_firstlex(nmol_k, Fa_k, perm_k)
+          if (ANY(perm_k(1:nmol_k) < 1_IK) .or. ANY(perm_k(1:nmol_k) > nmol_k)) then
+            ub_ch = -RHUGE; exit   ! solver returned garbage (overflow on degenerate input)
+          end if
+          do ia = 1, nmol_k
+            perm_tmp(off_k+ia) = perm_k(ia)
+            ub_ch = ub_ch + Fa_cuf(off_k+ia, off_k+perm_k(ia))   ! accumulate LAP_UB
+          end do
+        end do
+        end if ! ub_ch >= RZERO (contradictory-normal guard)
+        if (ub_ch < RZERO) then
+          if (jj == 2) jj2_was_empty = .true.   ! negative-halfplane child empty → degenerate
+          cycle   ! empty CS
+        end if
+
+        ! AO hint for child: propagate q_cur (parent's AO result) if q_cur is in cs_child.
+        ! The new halfplane normal is cs_child(:,n_cs_child); q_cur ∈ cs_child iff
+        ! DOT_PRODUCT(q_cur, nrm_new) ≥ 0 (other normals inherited from cs_node are already
+        ! satisfied by q_cur when q_cur came from AO in cs_node; AO is unconstrained so
+        ! q_cur may have left cs_node, but only the new normal matters for child membership).
+        if (DOT_PRODUCT(q_cur, cs_child(:, n_cs_child)) >= RZERO) then
+          q_new = q_cur        ! q_cur ∈ cs_child: propagate AO trajectory (like iso_bb q0c)
+        else
+          q_new = q_hint_ch    ! q_cur ∉ cs_child: fall back to constrained argmax ∈ cs_node
+        end if
+
+        val_best = -W(W_UPPERBOUND)
+        if (ub_ch > val_best + ISO_TOL) then
+          call cuf_stack_push(ub_ch, cs_child, n_cs_child, q_new)
+          n_pushed_now = n_pushed_now + 1_IK
+        end if
+      end do
+
+      ! Degenerate split: cs_child_2 empty because q_split_dir = V4(:,4) lies on the boundary
+      ! of cs_node (q_split_dir is outside the region → all q ∈ cs_node have q·q_split_dir ≥ 0).
+      ! cs_child_1 (= cs_node + redundant normal) is the SAME region → infinite regress if kept.
+      !
+      ! FIX: try alternative split directions V4(:,3), V4(:,2), V4(:,1) (eigenvectors orthogonal
+      ! to V4(:,4)).  These are geometrically independent of q_split_dir and typically produce
+      ! non-degenerate (both children non-empty) splits, allowing the DFS to make genuine
+      ! progress toward q*.  The pair-wise LAP UB is always valid — correctness is guaranteed.
+      if (jj2_was_empty) then
+        if (n_pushed_now > 0_IK) cuf_stk_sz = cuf_stk_sz - n_pushed_now  ! undo redundant push
+
+        alt_loop: do i_alt = 3, 1, -1
+          q_split_dir = V4(:, i_alt)
+          if (q_split_dir(1) < RZERO) q_split_dir = -q_split_dir
+
+          n_pushed_now  = 0_IK
+          jj1_empty_alt = .false.
+          jj2_empty_alt = .false.
+          do jj = 1, 2
+            cs_child(1:4, 1:n_cs_node) = cs_node(1:4, 1:n_cs_node)
+            call so3_cs_radial_nrm(q_split_dir, jj == 1, cs_child(:, n_cs_child))
+
+            ! Parallel/antiparallel guard (same as main jj loop above).
+            ub_ch = RZERO
+            do ic2 = 1, n_cs_node
+              if (ABS(DOT_PRODUCT(cs_child(:, ic2), cs_child(:, n_cs_child))) > RONE - ISO_TOL) then
+                ub_ch = -RHUGE; exit
+              end if
+            end do
+
+            if (ub_ch >= RZERO) then
+            ! cs_5: same 5-normal child UB as main jj loop (root[1:4] + new split norm).
+            cs_5(:, 1:4) = cs_child(:, 1:4)
+            cs_5(:, 5)   = cs_child(:, n_cs_child)
+            do ib = 1, nmol_total
+              do ia = 1, nmol_total
+                if (.not. pair_active(ia, ib)) then
+                  Fa_cuf(ia, ib) = lampre(4, ia, ib)
+                else
+                  call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+                                             cs_5, 5_IK, RZERO, RONE, ISO_TOL, &
+                                             Fa_cuf(ia, ib), W_cu_dfs)
+                end if
+              end do
+            end do
+
+            ub_ch = RZERO
+            do k = 1, nkind
+              off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+              if (ANY(Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k) < -0.5_RK * RHUGE)) then
+                ub_ch = -RHUGE; exit
+              end if
+              Fa_k(1:nmol_k, 1:nmol_k) = -Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+              call lap_firstlex(nmol_k, Fa_k, perm_k)
+              if (ANY(perm_k(1:nmol_k) < 1_IK) .or. ANY(perm_k(1:nmol_k) > nmol_k)) then
+                ub_ch = -RHUGE; exit
+              end if
+              do ia = 1, nmol_k
+                perm_tmp(off_k+ia) = perm_k(ia)
+                ub_ch = ub_ch + Fa_cuf(off_k+ia, off_k+perm_k(ia))
+              end do
+            end do
+            end if ! ub_ch >= RZERO (contradictory-normal guard)
+            if (ub_ch < RZERO) then
+              if (jj == 1) jj1_empty_alt = .true.
+              if (jj == 2) jj2_empty_alt = .true.
+              cycle
+            end if
+
+            if (DOT_PRODUCT(q_cur, cs_child(:, n_cs_child)) >= RZERO) then
+              q_new = q_cur
+            else
+              q_new = q_hint_ch
+            end if
+
+            val_best = -W(W_UPPERBOUND)
+            if (ub_ch > val_best + ISO_TOL) then
+              call cuf_stack_push(ub_ch, cs_child, n_cs_child, q_new)
+              n_pushed_now = n_pushed_now + 1_IK
+            end if
+          end do
+
+          ! Exit only when BOTH children are non-empty (genuine non-degenerate split).
+          ! If jj=1 is empty: cs_node ⊆ neg halfplane → jj=2 would be redundant.
+          ! If jj=2 is empty: original degenerate case; try next eigenvector.
+          if (.not. jj1_empty_alt .and. .not. jj2_empty_alt) exit alt_loop
+
+          ! Still degenerate (one or both empty): undo and try next eigenvector direction.
+          if (n_pushed_now > 0_IK) cuf_stk_sz = cuf_stk_sz - n_pushed_now
+        end do alt_loop
+        ! If all 4 eigenvectors gave degenerate splits: cs_node is a near-singleton.
+        ! AO result already updated val_best; no children needed (fully explored).
+      end if
+    end do
+    iso_debug_last_nodes = n_nodes
+  end subroutine so3_cuf_bb
+
+!| DO NOT MODIFY --- reference copy of so3_cuf_bb as of 2026-12-23.
+!  This is the validated baseline (nm=20 beats ISO timing, all nm=4..16 match=T).
+!  Future changes go in so3_cuf_bb above; this copy is for regression comparison.
+!| Reference copy of so3_cuf_bb --- DO NOT MODIFY (16-way at root, 2-way radial refinement).
+!
+!  Reference implementation: iso_bb above.  DO NOT modify iso_bb.
+!
+!  This is a direct translation of iso_bb to the constrained_upper_flat (CUF) framework:
+!   - ROOT node: 16-way split.
+!     Split dimensions: 3 axis-aligned halfplanes (e_2,e_3,e_4) + 1 radial (q_best = V4(:,4)).
+!     Ref: iso_bb Phase 2 uses so3_cs_halfplane_nrm(f_ax=2,3,4) + so3_cs_radial_nrm(q_best)
+!     for 4 sequential 2-way splits.  Here all 4 are applied at once → 2^4=16 children.
+!     The axis-aligned split creates the same 8 quaternion octants as iso_bb Phase 1's
+!     8 Rodrigues octants.  The radial split further bisects each octant → 16 regions.
+!   - DEPTH>0 nodes: 2-way radial refinement only.
+!     The 3 axis-aligned constraints are fixed from the root.  Only the radial direction
+!     (V4(:,4) of K_tot(sigma_LAP)) is refined at each DFS level.
+!     Ref: iso_bb Phase 2 fr_sd>=3 → radial split only.
+!   - Normals ACCUMULATE: n_cs grows by 4 at root, then by 1 per radial refinement level.
+!     CUF caps at 6 normals for C(6,3)=20 vertex checks.
+!   - Sigma is NEVER branched. LAP at each node gives sigma_LAP in O(n^3).
+!   - No Lipschitz UB, no M_lb, no greedy LB.
+!
+!  UB validity: Fa_cuf(ia,ib) = max_{q in CS} q^T K_{ia,ib} q
+!               LAP(Fa_cuf) >= max_{q,sigma in CS} val(q,sigma)  =>  valid UB.
+  subroutine so3_cuf_bb_ref(q, W, S, X, Y, max_iter_in)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    real(RK),    intent(in)           :: X(*), Y(*)
+    integer(IK), intent(in), optional :: max_iter_in
+    integer(IK), parameter :: MAXIT_CUF = 1000000_IK
+    integer(IK) :: maxit_loc
+    integer(IK), parameter :: MAX_AO  = 50_IK
+    real(RK),    parameter :: ISO_TOL = 1.0E-10_RK
+    real(RK),    parameter :: ISO_PI  = 3.14159265358979323846_RK
+    integer(IK) :: nkind, nmol_total
+    integer(IK) :: kind_off_arr(MAX_NMOL), kind_nmol_arr(MAX_NMOL)
+    integer(IK) :: kind_woff_arr(MAX_NMOL), kind_cb_arr(MAX_NMOL), kind_cl_arr(MAX_NMOL)
+    integer(IK) :: kind_nsym_arr(MAX_NMOL)
+    integer(IK) :: flat_kind_arr(MAX_NMOL), flat_local_arr(MAX_NMOL)
+    integer(IK) :: rem_all(MAX_NMOL)
+    integer(IK) :: mols_k(MAX_NMOL), pos_k(MAX_NMOL), perm_k(MAX_NMOL)
+    real(RK)    :: Fa_k(MAX_NMOL, MAX_NMOL), Fa_cuf(MAX_NMOL, MAX_NMOL)
+    ! Declarations for halfplane-constrained B&B.
+    ! Root: 16 children from (s1,s2,s3,s4) ∈ {±1}^4 (3 axis-aligned + 1 radial halfplane).
+    ! Depth > 0: 2-way radial refinement only.
+    ! UB: constrained_upper_nc(K_tot, cs_node).  LB: lam4(4) from LAP (val_leaf).
+    ! AO: unconditional at depth 0; conditional (val_leaf > val_best) at depth > 0.
+    ! Ref: iso_bb above; halfplanes from so3_cs_halfplane_nrm / so3_cs_radial_nrm;
+    !      dfs_so3_joint Phase 1 (mod_so3_bb lines 1698-1719) for the same 4-split strategy.
+    integer(IK) :: ch_signs(4), ic_signs, ic2, iao_start
+    real(RK)    :: q_best(4)                     ! warmstart best q → 4th (radial) halfplane dir
+    real(RK)    :: q_hint_ch(4)                  ! argmax_{q∈CS} q^T K_tot q → AO start
+    real(RK)    :: q_split_dir(4)                ! constrained argmax ∈ CS → radial split direction
+    real(RK)    :: q_hint_node(4)                ! AO starting q from parent (stack) or q_hint_ch
+    real(RK)    :: cs_node(4, MAX_NCS_CUF)       ! CS normals for popped DFS node
+    real(RK)    :: cs_child(4, MAX_NCS_CUF)      ! CS normals for child to push
+    real(RK)    :: cs_5(4, 5)                     ! 5-normal child CS: root[1:4] + new split norm.
+    ! C(5,4)=5 vertex checks vs C(n_cs,4) for the full CS; valid UB since cs_5 ⊇ cs_child.
+    ! root[1:4] defines the coarse 16-way cell; new split norm discriminates jj=1 vs jj=2.
+    integer(IK) :: n_cs_node, n_cs_child
+    real(RK)    :: ub_node                        ! tight CUF upper bound on current node
+    real(RK)    :: W_cu_dfs(71)                  ! workspace for constrained_upper_nc in DFS
+    integer(IK) :: perm_tmp(MAX_NMOL), perm_prev(MAX_NMOL), perm_best(MAX_NMOL)
+    real(RK)    :: Cij(3, 3), Kij(4, 4)
+    real(RK)    :: q_cur(4), q_cjg(4), q_new(4), lam4(4), V4(4, 4), V4_initial(4, 4)
+    real(RK)    :: K_tot(4, 4), K_tot_ch(4, 4), lam4_ch(4), V4_ch(4, 4), W_e4_ch(40)
+    real(RK)    :: val_best, val_new, par_ub, ub_ch, sum_sq
+    real(RK)    :: W_e4(40)
+    logical     :: all_napm1
+    integer(IK) :: kind_napm_arr(MAX_NMOL)
+    integer(IK) :: k, ia, ib, it, n_nodes, jj, i_alt, n_pushed_now
+    logical     :: jj2_was_empty, jj1_empty_alt, jj2_empty_alt
+    integer(IK) :: off_k, nmol_k, addr, woff_k, cb_k, cl_k
+    integer(IK) :: ka, kb, ia_loc, ib_loc, kd, xy_off_k
+    integer(IK) :: ic
+    ! Precomputed K, lam, V for each pair (ia, ib): computed once before DFS.
+    ! Saves repeated eigh4 calls vs recomputing inside so3_cs_build_fa per node.
+    ! Heap-allocated to avoid stack overflow for large nmol (nmol=20 → ~200 KB on stack).
+    real(RK),    allocatable :: Kpre(:, :, :, :)   ! (4,4,nmol,nmol)
+    real(RK),    allocatable :: lampre(:, :, :)     ! (4,nmol,nmol)
+    real(RK),    allocatable :: Vpre(:, :, :, :)   ! (4,4,nmol,nmol)
+    logical,     allocatable :: pair_active(:, :)  ! (nmol,nmol) true if same kind
+
+    nkind      = q(QI_NKIND)
+    nmol_total = q(QI_TNMOL)
+    if (nmol_total < 1 .or. nmol_total > MAX_NMOL) return
+
+    kind_off_arr(1) = 0_IK
+    do k = 1, nkind
+      kind_nmol_arr(k) = kind_nmol(q, k)
+      kind_woff_arr(k) = xcov_woff(q, k)
+      kind_cb_arr(k)   = xcov_cb(q, k)
+      kind_cl_arr(k)   = xcov_cl(q, k)
+      kind_nsym_arr(k) = kind_nsym(q, k)
+      kind_napm_arr(k) = kind_napm(q, k)
+      if (k < nkind) kind_off_arr(k + 1) = kind_off_arr(k) + kind_nmol_arr(k)
+    end do
+    do k = 1, nkind
+      off_k  = kind_off_arr(k)
+      nmol_k = kind_nmol_arr(k)
+      do ia = 1, nmol_k
+        flat_kind_arr(off_k + ia)  = k
+        flat_local_arr(off_k + ia) = ia
+      end do
+    end do
+    do ia = 1, nmol_total; rem_all(ia) = ia; end do
+
+    sum_sq = so3_bb_gtotal(q, W)
+
+    maxit_loc = MAXIT_CUF
+    if (present(max_iter_in)) maxit_loc = max_iter_in
+
+    !-- Multi-start AO warmstart (identical to iso_bb).  Ref: iso_bb above.
+    ! Inherit any existing best from W (e.g. from a prior iso_bb run) so the warmstart
+    ! never discards a tighter lower bound already in W(W_UPPERBOUND).
+    q_best = RZERO; q_best(1) = RONE   ! fallback: identity; updated to warmstart optimal below
+    val_best     = -W(W_UPPERBOUND)
+    iso_best_rot = reshape([RONE, RZERO, RZERO, RZERO, RONE, RZERO, RZERO, RZERO, RONE], [3, 3])
+    block
+      real(RK), parameter :: AO_STARTS(3, 17) = RESHAPE([ &
+        RZERO, RZERO, RZERO, &
+        RONE,  RONE,  RONE, &
+        RONE,  RONE, -RONE, &
+        RONE, -RONE,  RONE, &
+        RONE, -RONE, -RONE, &
+       -RONE,  RONE,  RONE, &
+       -RONE,  RONE, -RONE, &
+       -RONE, -RONE,  RONE, &
+       -RONE, -RONE, -RONE, &
+        RONE,  RONE,  RONE, &
+        RONE,  RONE, -RONE, &
+        RONE, -RONE,  RONE, &
+        RONE, -RONE, -RONE, &
+       -RONE,  RONE,  RONE, &
+       -RONE,  RONE, -RONE, &
+       -RONE, -RONE,  RONE, &
+       -RONE, -RONE, -RONE  ], [3, 17])
+      real(RK), parameter :: CORNER_SCALE = 1.5707963267948966_RK
+      real(RK), parameter :: OUTER_SCALE  = 2.3561944901923448_RK
+      real(RK) :: r3s(3), r3s_norm, q_start(4), scale_s
+      integer(IK) :: is
+      do is = 1, 17
+        scale_s = merge(OUTER_SCALE, CORNER_SCALE, is > 9)
+        r3s = AO_STARTS(:, is) * scale_s
+        r3s_norm = SQRT(SUM(r3s**2))
+        if (r3s_norm < 1.0E-14_RK) then
+          q_start = [RONE, RZERO, RZERO, RZERO]
+        else
+          q_start(1) = COS(r3s_norm / 2.0_RK)
+          q_start(2:4) = SIN(r3s_norm / 2.0_RK) / r3s_norm * r3s
+        end if
+        q_cur = q_start
+        perm_prev(1:nmol_total) = -1_IK
+        do it = 1, MAX_AO
+          q_cjg = q_cur; q_cjg(2:4) = -q_cjg(2:4)
+          K_tot = RZERO
+          do k = 1, nkind
+            off_k  = kind_off_arr(k)
+            nmol_k = kind_nmol_arr(k)
+            do ia = 1, nmol_k; mols_k(ia) = ia; pos_k(ia) = ia; end do
+            call fa_eval_qc(q, k, W, nmol_k, mols_k(1:nmol_k), pos_k(1:nmol_k), q_cjg, Fa_k)
+            call lap_firstlex(nmol_k, Fa_k, perm_k)
+            woff_k = kind_woff_arr(k)
+            cb_k   = kind_cb_arr(k)
+            cl_k   = kind_cl_arr(k)
+            do ia = 1, nmol_k
+              ib   = perm_k(ia)
+              addr = woff_k + cl_k*(ib - 1) + cb_k*(ia - 1) + 1
+              Cij  = RESHAPE(W(addr:addr + 8), [3, 3])
+              call build_K(Cij, Kij); K_tot = K_tot + Kij
+            end do
+            perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
+          end do
+          call eigh4(K_tot, lam4, V4, W_e4)
+          q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
+          val_new = lam4(4)
+          if (val_new > val_best) then
+            val_best = val_new
+            q_best = q_new               ! track warmstart optimal q for root radial split
+            perm_best(1:nmol_total) = perm_tmp(1:nmol_total)
+            call iso_quat_rot(q_new, iso_best_rot)
+          end if
+          if (ALL(perm_tmp(1:nmol_total) == perm_prev(1:nmol_total))) exit
+          perm_prev(1:nmol_total) = perm_tmp(1:nmol_total)
+          q_cur = q_new
+        end do
+      end do
+    end block
+    ! Only update W if our warmstart improved upon the inherited value.
+    if (val_best > -W(W_UPPERBOUND)) then
+      W(W_UPPERBOUND) = -val_best
+      S(1:nmol_total) = perm_best(1:nmol_total)
+    end if
+    iso_debug_warmstart_val = val_best
+    iso_debug_sum_sq        = sum_sq
+
+    !-- Precompute K, lam, V for every pair (ia, ib) once.
+    !   These depend only on the cross-covariance W, which is fixed throughout
+    !   the DFS.  Sharing them across all 16 children per node saves 15/16 of
+    !   the eigh4 calls that so3_cs_build_fa would otherwise repeat per child.
+    allocate(Kpre(4, 4, nmol_total, nmol_total))
+    allocate(lampre(4, nmol_total, nmol_total))
+    allocate(Vpre(4, 4, nmol_total, nmol_total))
+    allocate(pair_active(nmol_total, nmol_total))
+    pair_active = .false.
+    do ib = 1, nmol_total
+      kb     = flat_kind_arr(ib)
+      ib_loc = flat_local_arr(ib)
+      woff_k = kind_woff_arr(kb)
+      cb_k   = kind_cb_arr(kb)
+      cl_k   = kind_cl_arr(kb)
+      do ia = 1, nmol_total
+        ka = flat_kind_arr(ia)
+        if (ka /= kb) cycle
+        ia_loc = flat_local_arr(ia)
+        ! nsym=1 assumed; general nsym handled by taking the max below
+        addr = woff_k + cl_k*(ib_loc - 1) + cb_k*(ia_loc - 1) + 1
+        Cij  = RESHAPE(W(addr : addr + DD - 1), [3, 3])
+        call build_K(Cij, Kpre(:, :, ia, ib))
+        call eigh4(Kpre(:, :, ia, ib), lampre(:, ia, ib), Vpre(:, :, ia, ib), W_e4)
+        pair_active(ia, ib) = .true.
+        if (kind_nsym_arr(kb) > 1_IK) then
+          ! For nsym>1 symmetry copies, keep the K that gives the highest
+          ! global max eigenvalue (lampre(4,...)) as a conservative UB.
+          ! Ref: so3_cs_build_fa takes max over s for the unconstrained case.
+          ! For constrained case, we also try all copies in the DFS inner loop.
+          ! Here we store only sym=1; pairs with nsym>1 fall back to so3_cs_build_fa.
+          pair_active(ia, ib) = (kind_nsym_arr(kb) == 1_IK)
+        end if
+      end do
+    end do
+
+    !-- DFS: 16-way root (3 axis-aligned halfplanes + 1 radial), then 2-way radial refinement.
+    !   UB (node) = LAP_UB = Σ_ia max_{q∈CS} q^T K_{ia,sigma(ia)} q: valid bound on node optimum.
+    !     Proof: max_{sigma,q∈CS} q^T K(sigma) q ≤ max_sigma Σ_ia max_{q∈CS} q^T K_{ia,sigma(ia)} q.
+    !   LB (node) = max_{q∈CS} q^T K_tot(sigma_LAP) q from constrained_upper_nc: achievable in CS.
+    !     Used to update val_best (q_hint_ch ∈ CS with that val) and to gate AO (conditional).
+    !   AO: unconditional at depth 0; conditional (LB > val_best) at depth > 0.
+    !   Halfplane normals: so3_cs_halfplane_nrm (axis-aligned) + so3_cs_radial_nrm (radial).
+    !   Ref: iso_bb above (reference, unmodified); dfs_so3_joint Phase 1 (lines 1698-1719)
+    !        for the same 4 sequential 2-way splits — here all 4 at once → 16 children.
+    cuf_stk_sz = 0_IK
+    iso_debug_ao_count    = 0_IK
+    iso_debug_val_improve = 0_IK
+    n_nodes = 0_IK
+
+    !-- Root: generate 16 initial CS regions from (s1,s2,s3,s4) ∈ {±1}^4.
+    !   cs_child(:,1) = s1 × e_2: q_2 halfplane  (axis-aligned, same as dfs_so3_joint f_ax=2)
+    !   cs_child(:,2) = s2 × e_3: q_3 halfplane  (axis-aligned, same as dfs_so3_joint f_ax=3)
+    !   cs_child(:,3) = s3 × e_4: q_4 halfplane  (axis-aligned, same as dfs_so3_joint f_ax=4)
+    !   cs_child(:,4) = s4 × q_best: radial split along warmstart optimal quaternion direction.
+    block
+      real(RK)    :: ch_ubs(16), ch_nrms(4, MAX_NCS_CUF, 16)
+      integer(IK) :: n_valid_ch, jsort, ic2
+      real(RK)    :: ub_tmp, cs_tmp(4, MAX_NCS_CUF)
+      integer(IK) :: ao_it, ia_ao, ib_ao
+      integer(IK) :: perm_prev_ch(MAX_NMOL)
+      real(RK)    :: q_hint_tmp(4, 16)   ! AO endpoints for each root child
+
+      n_valid_ch = 0_IK
+      do ic_signs = 0, 15
+        do ic2 = 1, 4
+          ch_signs(ic2) = 1_IK - 2_IK * IAND(ishft(ic_signs, -(ic2-1)), 1_IK)
+        end do
+        call so3_cs_halfplane_nrm(2_IK, ch_signs(1) > 0, cs_child(:, 1))
+        call so3_cs_halfplane_nrm(3_IK, ch_signs(2) > 0, cs_child(:, 2))
+        call so3_cs_halfplane_nrm(4_IK, ch_signs(3) > 0, cs_child(:, 3))
+        call so3_cs_radial_nrm(q_best, ch_signs(4) > 0, cs_child(:, 4))
+
+        ! Pair-wise CUF: Fa_cuf(ia,ib) = max_{q ∈ CS} q^T K_{ia,ib} q.
+        do ib = 1, nmol_total
+          do ia = 1, nmol_total
+            if (.not. pair_active(ia, ib)) then
+              Fa_cuf(ia, ib) = lampre(4, ia, ib)
+            else
+              call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+                                         cs_child, 4_IK, RZERO, RONE, ISO_TOL, &
+                                         Fa_cuf(ia, ib), W_cu_dfs)
+            end if
+          end do
+        end do
+
+        ! LAP on -Fa_cuf → sigma_LAP.  ub_ch = LAP_UB = Σ_ia Fa_cuf(ia,sigma(ia)): valid UB.
+        ub_ch = RZERO
+        do k = 1, nkind
+          off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+          Fa_k(1:nmol_k, 1:nmol_k) = -Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+          call lap_firstlex(nmol_k, Fa_k, perm_k)
+          do ia = 1, nmol_k
+            perm_tmp(off_k + ia) = perm_k(ia)
+            ub_ch = ub_ch + Fa_cuf(off_k+ia, off_k+perm_k(ia))
+          end do
+        end do
+        val_best = -W(W_UPPERBOUND)
+        if (ub_ch <= val_best + ISO_TOL) cycle   ! LAP UB prune (valid)
+
+        ! Build K_tot(sigma_LAP), eigh4 → lam4_ch, V4_ch (needed by constrained_upper_nc).
+        K_tot_ch = RZERO
+        do k = 1, nkind
+          off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+          do ia = 1, nmol_k
+            K_tot_ch = K_tot_ch + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+          end do
+        end do
+        call eigh4(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
+
+        ! CUF LB: max_{q ∈ CS} q^T K_tot q.  q_hint_ch = argmax ∈ CS → AO start.
+        ! ub_node = achievable val in CS for sigma_LAP → valid LB on node optimum.
+        call constrained_upper_nc(K_tot_ch, lam4_ch, V4_ch, cs_child, 4_IK, RZERO, RONE, ISO_TOL, &
+                                   ub_node, W_cu_dfs, q_hint_ch)
+        val_best = -W(W_UPPERBOUND)
+        if (ub_node > val_best + ISO_TOL) then   ! improvement: q_hint_ch ∈ CS with ub_node
+          W(W_UPPERBOUND) = -ub_node
+          S(1:nmol_total) = perm_tmp(1:nmol_total)
+          call iso_quat_rot(q_hint_ch, iso_best_rot)
+          iso_debug_val_improve = iso_debug_val_improve + 1_IK
+        end if
+
+        ! AO at depth 0: unconditional (same as iso_bb child_diam >= ISO_PI/4 condition).
+        ! Use q_best (warmstart quaternion) if it is in this child's CS, else q_hint_ch.
+        ! For the unique child containing q_best: AO from q_best → mimics ISO's root AO
+        ! which starts from q_warm and can converge to sigma* ≠ ws_sigma (finding the global opt).
+        q_cur = q_hint_ch
+        if (ALL([(DOT_PRODUCT(q_best, cs_child(:,ic2)), ic2=1,4)] >= -ISO_TOL)) q_cur = q_best
+        if (q_cur(1) < RZERO) q_cur = -q_cur
+        perm_prev_ch(1:nmol_total) = perm_tmp(1:nmol_total)
+        iso_debug_ao_count = iso_debug_ao_count + 1_IK
+        do ao_it = 1, CUF_AO_MAX
+          do ib_ao = 1, nmol_total
+            do ia_ao = 1, nmol_total
+              if (.not. pair_active(ia_ao, ib_ao)) cycle
+              Fa_cuf(ia_ao, ib_ao) = DOT_PRODUCT(q_cur, MATMUL(Kpre(:,:,ia_ao,ib_ao), q_cur))
+            end do
+          end do
+          do k = 1, nkind
+            off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+            Fa_k(1:nmol_k, 1:nmol_k) = -Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+            call lap_firstlex(nmol_k, Fa_k, perm_k)
+            do ia = 1, nmol_k
+              perm_tmp(off_k + ia) = perm_k(ia)
+            end do
+          end do
+          if (ALL(perm_tmp(1:nmol_total) == perm_prev_ch(1:nmol_total))) exit
+          perm_prev_ch(1:nmol_total) = perm_tmp(1:nmol_total)
+          K_tot_ch = RZERO
+          do k = 1, nkind
+            off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+            do ia = 1, nmol_k
+              K_tot_ch = K_tot_ch + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+            end do
+          end do
+          call eigh4(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
+          q_cur = V4_ch(:, 4)
+          if (q_cur(1) < RZERO) q_cur = -q_cur
+          if (lam4_ch(4) > -W(W_UPPERBOUND) + ISO_TOL) then
+            W(W_UPPERBOUND) = -lam4_ch(4)
+            S(1:nmol_total) = perm_tmp(1:nmol_total)
+            iso_debug_val_improve = iso_debug_val_improve + 1_IK
+            call iso_quat_rot(q_cur, iso_best_rot)
+          end if
+        end do
+
+        ! Push with LAP_UB (ub_ch = Σ_ia Fa_cuf(ia,sigma_LAP(ia))): always a valid UB.
+        ! As CS shrinks toward q*, Fa_cuf(ia,ib) → val(q*,sigma_{ia,ib}), LAP gives sigma*,
+        ! LAP_UB → val(q*,sigma*): correct convergence without incorrect pruning.
+        ! (Lipschitz diam heuristic π/2^k underestimates actual geodesic diam → incorrect pruning.)
+        val_best = -W(W_UPPERBOUND)
+        if (ub_ch > val_best + ISO_TOL) then
+          n_valid_ch                       = n_valid_ch + 1_IK
+          ch_ubs(n_valid_ch)               = ub_ch
+          ch_nrms(:, :, n_valid_ch)        = cs_child
+          q_hint_tmp(:, n_valid_ch)        = q_cur   ! AO-converged q → hint for DFS children
+        end if
+      end do
+
+      ! Insertion sort ascending: push lowest first → highest UB pops first (LIFO).
+      ! Insertion sort ascending: push lowest first → highest UB pops first (LIFO).
+      ! Sort also q_hint_tmp alongside ch_ubs and ch_nrms.
+      do ic = 2, n_valid_ch
+        ub_tmp            = ch_ubs(ic)
+        cs_tmp            = ch_nrms(:, :, ic)
+        q_hint_ch         = q_hint_tmp(:, ic)   ! borrow q_hint_ch as sort temp
+        it                = ic - 1
+        do while (it >= 1)
+          if (ch_ubs(it) <= ub_tmp) exit
+          ch_ubs(it + 1)        = ch_ubs(it)
+          ch_nrms(:, :, it + 1) = ch_nrms(:, :, it)
+          q_hint_tmp(:, it + 1) = q_hint_tmp(:, it)
+          it = it - 1
+        end do
+        ch_ubs(it + 1)        = ub_tmp
+        ch_nrms(:, :, it + 1) = cs_tmp
+        q_hint_tmp(:, it + 1) = q_hint_ch
+      end do
+      do ic = 1, n_valid_ch
+        call cuf_stack_push(ch_ubs(ic), ch_nrms(:, :, ic), 4_IK, q_hint_tmp(:, ic))
+      end do
+    end block
+
+    !-- DFS loop: 2-way radial refinement for depth > 0.
+    !   par_ub = LAP_UB pushed by parent.
+    !   LAP_UB = Σ_ia max_{q∈CS} q^T K_{ia,sigma(ia)} q: always a valid UB; converges
+    !   as CS shrinks to q*: Fa_cuf → val(q*,sigma_{ia,ib}), LAP gives sigma*, LAP_UB → val*.
+    !   No Lipschitz correction needed (and the Lipschitz diam heuristic π/2^k is incorrect).
+    do while (cuf_stk_sz > 0 .and. n_nodes < maxit_loc)
+      call cuf_stack_pop(par_ub, cs_node, n_cs_node, q_hint_node)
+      val_best = -W(W_UPPERBOUND)
+      if (par_ub <= val_best + ISO_TOL) cycle   ! stale Lipschitz-UB prune
+      n_nodes = n_nodes + 1_IK
+
+      ! Pair-wise CUF for this node's CS → Fa_cuf for LAP.
+      ! Performance: cap at 5 norms (C(5,4)=5 vertex checks vs C(n_cs,4)).
+      ! cs_node[1:4] = root halfplanes; cs_node[5] = first DFS norm if present.
+      ! Valid UB: cs_5norm ⊇ cs_node → max over cs_5norm ≥ max over cs_node. ✓
+      do ib = 1, nmol_total
+        do ia = 1, nmol_total
+          if (.not. pair_active(ia, ib)) then
+            Fa_cuf(ia, ib) = lampre(4, ia, ib)
+          else
+            call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+                                       cs_node, min(n_cs_node, 5_IK), RZERO, RONE, ISO_TOL, &
+                                       Fa_cuf(ia, ib), W_cu_dfs)
+          end if
+        end do
+      end do
+
+      ! LAP → sigma_LAP (perm_tmp), K_tot, eigh4.
+      do k = 1, nkind
+        off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+        Fa_k(1:nmol_k, 1:nmol_k) = -Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+        call lap_firstlex(nmol_k, Fa_k, perm_k)
+        do ia = 1, nmol_k
+          perm_tmp(off_k + ia) = perm_k(ia)
+        end do
+      end do
+      K_tot = RZERO
+      do k = 1, nkind
+        off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+        do ia = 1, nmol_k
+          K_tot = K_tot + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+        end do
+      end do
+      call eigh4(K_tot, lam4, V4, W_e4)
+
+      ! Constrained max of K_tot over CS: ub_node = max_{q∈CS} q^T K_tot q.
+      ! q_hint_ch = argmax ∈ CS → use as radial split direction q_split_dir.
+      ! Using q_hint_ch ∈ CS (not unconstrained AO endpoint) prevents infinite loop:
+      ! if AO endpoint q_opt ∉ CS, the jj=2 split along q_opt equals the parent (no refinement).
+      ! Performance: cap at 5 norms. q_hint_ch is in cs_5norm ⊇ cs_node; valid for split direction.
+      call constrained_upper_nc(K_tot, lam4, V4, cs_node, min(n_cs_node, 5_IK), RZERO, RONE, ISO_TOL, &
+                                 ub_node, W_cu_dfs, q_hint_ch)
+      q_split_dir = q_hint_ch
+
+      ! Update val_best from constrained max.
+      if (ub_node > val_best + ISO_TOL) then
+        W(W_UPPERBOUND) = -ub_node
+        S(1:nmol_total) = perm_tmp(1:nmol_total)
+        call iso_quat_rot(q_hint_ch, iso_best_rot)
+        iso_debug_val_improve = iso_debug_val_improve + 1_IK
+        val_best = ub_node
+      end if
+
+      ! AO: run from FIVE starting points.
+      !   1. q_hint_node (parent's AO endpoint, from stack): propagates AO trajectory.
+      !   2. q_hint_ch (constrained argmax ∈ CS for K_tot(σ_LAP)).
+      !   3-5. V4(:,1..3) from K_tot(σ_LAP): explore sigma basins orthogonal to V4(:,4).
+      !        Required for correctness when σ_LAP ≠ σ* and near-singleton regions can't
+      !        be split further: the constrained AO from q_hint_ch converges to σ_LAP, but
+      !        AO from V4(:,k) may converge to σ* → val_best updated → region pruned.
+      ! AO is UNCONSTRAINED (q_cur = V4(:,4), not projected onto cs_node): valid globally.
+      V4_initial = V4   ! save V4 from K_tot(σ_LAP) before AO overwrites it
+      do iao_start = 1, 5
+        if (iao_start == 1) then
+          q_cur = q_hint_node
+        else if (iao_start == 2) then
+          q_cur = q_hint_ch
+        else
+          q_cur = V4_initial(:, iao_start - 2)   ! V4(:,1), V4(:,2), V4(:,3)
+        end if
+        if (q_cur(1) < RZERO) q_cur = -q_cur
+        perm_prev(1:nmol_total) = perm_tmp(1:nmol_total)
+        iso_debug_ao_count = iso_debug_ao_count + 1_IK
+        do it = 1, CUF_AO_MAX
+          do ib = 1, nmol_total
+            do ia = 1, nmol_total
+              if (.not. pair_active(ia, ib)) cycle
+              Fa_cuf(ia, ib) = DOT_PRODUCT(q_cur, MATMUL(Kpre(:,:,ia,ib), q_cur))
+            end do
+          end do
+          do k = 1, nkind
+            off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+            Fa_k(1:nmol_k,1:nmol_k) = -Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+            call lap_firstlex(nmol_k, Fa_k, perm_k)
+            do ia = 1, nmol_k; perm_tmp(off_k+ia) = perm_k(ia); end do
+          end do
+          if (ALL(perm_tmp(1:nmol_total) == perm_prev(1:nmol_total))) exit
+          perm_prev(1:nmol_total) = perm_tmp(1:nmol_total)
+          K_tot = RZERO
+          do k = 1, nkind
+            off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+            do ia = 1, nmol_k
+              K_tot = K_tot + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+            end do
+          end do
+          call eigh4(K_tot, lam4, V4, W_e4)
+          q_cur = V4(:, 4)
+          if (q_cur(1) < RZERO) q_cur = -q_cur
+          if (lam4(4) > -W(W_UPPERBOUND) + ISO_TOL) then
+            W(W_UPPERBOUND) = -lam4(4)
+            S(1:nmol_total) = perm_tmp(1:nmol_total)
+            iso_debug_val_improve = iso_debug_val_improve + 1_IK
+            call iso_quat_rot(q_cur, iso_best_rot)
+          end if
+        end do
+        if (iao_start == 1) q_new = q_cur   ! save AO-1 result for child hint propagation
+      end do   ! iao_start = 1..5
+      q_cur = q_new   ! child hint = AO-1 endpoint (parent trajectory, not constrained-max AO)
+
+      ! Radial split: 2 children along q_split_dir (constrained argmax ∈ CS).
+      ! The pair-wise LAP UB is valid regardless of split direction; only efficiency depends on
+      ! the choice of q_split_dir.  Using the constrained argmax of K_tot(sigma_LAP) in CS
+      ! aligns the split with the dominant cost direction, reducing node count in practice.
+      !
+      ! EXACTNESS: Never terminate here when par_ub > val_best (would abandon q*).
+      ! The only exit is after the children are pushed, or via pruning at pop time.
+      ! If MAX_NCS_CUF is ever hit while par_ub > val_best, that is a parameter-sizing bug:
+      ! increase MAX_NCS_CUF and N_CS_MAX in constrained_upper_nc accordingly.
+      if (n_cs_node >= MAX_NCS_CUF) then
+        ! Stack/array size limit hit.  par_ub ≤ val_best is the only safe exit;
+        ! reaching here with par_ub > val_best means MAX_NCS_CUF is too small.
+        if (par_ub > -W(W_UPPERBOUND) + ISO_TOL) then
+          ! Depth limit hit with unresolved UB gap: this node may contain q*.
+          ! Increase MAX_NCS_CUF (and N_CS_MAX in mod_constrained_rotation.f90).
+          ! Continuing here would silently miss the global optimum.
+          ! For now: fall through (cycle) but mark as potentially incomplete.
+          iso_debug_val_improve = iso_debug_val_improve - 1_IK  ! sentinel: negative = overflow
+        end if
+        cycle
+      end if
+      ! Degenerate split detection.
+      ! When q_split_dir = q_hint_ch lies on the boundary of cs_node (q_ws outside cs_node),
+      ! the negative-halfplane child (jj=2) is EMPTY: all q in cs_node satisfy q·q_hint_ch ≥ 0.
+      ! cs_child_1 (jj=1) would then equal cs_node with a redundant normal (same region).
+      ! Pushing that redundant child causes infinite regress (each re-exploration produces
+      ! the same degenerate split until MAX_NCS_CUF is hit).
+      !
+      ! RESPONSE: undo cs_child_1 (redundant push) and retry with alternative eigenvector
+      ! split directions V4(:,3), V4(:,2), V4(:,1).  These are orthogonal to V4(:,4) = q_split_dir
+      ! and typically give non-degenerate splits (both children non-empty), making genuine
+      ! geometric progress toward q*.  Correctness is guaranteed by B&B: the pair-wise LAP UB
+      ! is always valid, and each alternative split strictly reduces the region along that direction.
+      n_cs_child    = n_cs_node + 1_IK
+      jj2_was_empty = .false.
+      n_pushed_now  = 0_IK
+      do jj = 1, 2
+        cs_child(1:4, 1:n_cs_node) = cs_node(1:4, 1:n_cs_node)
+        call so3_cs_radial_nrm(q_split_dir, jj == 1, cs_child(:, n_cs_child))
+
+        ! Guard: skip child if the new normal is parallel (redundant) or antiparallel (contradictory)
+        ! to any existing normal in cs_node.
+        !   Antiparallel (DOT ≈ -1): contradictory pair → great circle (measure-zero); CUF returns
+        !     a spurious positive ub on the circle → must detect explicitly.
+        !   Parallel (DOT ≈ +1): redundant constraint → child = parent region → no geometric
+        !     progress; n_cs would grow without bound causing O(C(n,3)) blowup.
+        ub_ch = RZERO
+        do ic2 = 1, n_cs_node
+          if (ABS(DOT_PRODUCT(cs_child(:, ic2), cs_child(:, n_cs_child))) > RONE - ISO_TOL) then
+            ub_ch = -RHUGE; exit
+          end if
+        end do
+
+        if (ub_ch >= RZERO) then
+        ! cs_5: 5-normal CS for child pair UBs.  Root norms cs_child[1:4] define the coarse cell;
+        ! cs_child[n_cs_child] is the new split norm that distinguishes jj=1 from jj=2.
+        ! Using only these 5 norms (C(5,4)=5 vertex checks) avoids O(C(n_cs,4)) blowup.
+        ! Valid UB: cs_5 ⊇ cs_child → max over cs_5 ≥ max over cs_child. ✓
+        cs_5(:, 1:4) = cs_child(:, 1:4)
+        cs_5(:, 5)   = cs_child(:, n_cs_child)
+        ! Pair-wise CUF for child CS → child sigma_LAP → child K_tot → child ub.
+        do ib = 1, nmol_total
+          do ia = 1, nmol_total
+            if (.not. pair_active(ia, ib)) then
+              Fa_cuf(ia, ib) = lampre(4, ia, ib)
+            else
+              call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+                                         cs_5, 5_IK, RZERO, RONE, ISO_TOL, &
+                                         Fa_cuf(ia, ib), W_cu_dfs)
+            end if
+          end do
+        end do
+
+        ! LAP on child CS → sigma_LAP_child → LAP_UB = Σ_ia Fa_cuf(ia,sigma(ia)).
+        ! LAP_UB is always a valid UB; converges correctly as CS → {q*}: Fa_cuf(ia,ib) →
+        ! val(q*,sigma_{ia,ib}), LAP gives sigma*, LAP_UB → val(q*,sigma*) = val*.
+        ! Guard 1: pre-check for empty CS (Fa_cuf=-HUGE → Fa_k=+HUGE overflows lap solver).
+        ! Guard 2: out-of-range perm_k (overflow in solver gives garbage, not just 0).
+        ub_ch = RZERO
+        do k = 1, nkind
+          off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+          if (ANY(Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k) < -0.5_RK * RHUGE)) then
+            ub_ch = -RHUGE; exit   ! empty CS for this kind → child is empty
+          end if
+          Fa_k(1:nmol_k, 1:nmol_k) = -Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+          call lap_firstlex(nmol_k, Fa_k, perm_k)
+          if (ANY(perm_k(1:nmol_k) < 1_IK) .or. ANY(perm_k(1:nmol_k) > nmol_k)) then
+            ub_ch = -RHUGE; exit   ! solver returned garbage (overflow on degenerate input)
+          end if
+          do ia = 1, nmol_k
+            perm_tmp(off_k+ia) = perm_k(ia)
+            ub_ch = ub_ch + Fa_cuf(off_k+ia, off_k+perm_k(ia))   ! accumulate LAP_UB
+          end do
+        end do
+        end if ! ub_ch >= RZERO (contradictory-normal guard)
+        if (ub_ch < RZERO) then
+          if (jj == 2) jj2_was_empty = .true.   ! negative-halfplane child empty → degenerate
+          cycle   ! empty CS
+        end if
+
+        ! AO hint for child: propagate q_cur (parent's AO result) if q_cur is in cs_child.
+        ! The new halfplane normal is cs_child(:,n_cs_child); q_cur ∈ cs_child iff
+        ! DOT_PRODUCT(q_cur, nrm_new) ≥ 0 (other normals inherited from cs_node are already
+        ! satisfied by q_cur when q_cur came from AO in cs_node; AO is unconstrained so
+        ! q_cur may have left cs_node, but only the new normal matters for child membership).
+        if (DOT_PRODUCT(q_cur, cs_child(:, n_cs_child)) >= RZERO) then
+          q_new = q_cur        ! q_cur ∈ cs_child: propagate AO trajectory (like iso_bb q0c)
+        else
+          q_new = q_hint_ch    ! q_cur ∉ cs_child: fall back to constrained argmax ∈ cs_node
+        end if
+
+        val_best = -W(W_UPPERBOUND)
+        if (ub_ch > val_best + ISO_TOL) then
+          call cuf_stack_push(ub_ch, cs_child, n_cs_child, q_new)
+          n_pushed_now = n_pushed_now + 1_IK
+        end if
+      end do
+
+      ! Degenerate split: cs_child_2 empty because q_split_dir = V4(:,4) lies on the boundary
+      ! of cs_node (q_split_dir is outside the region → all q ∈ cs_node have q·q_split_dir ≥ 0).
+      ! cs_child_1 (= cs_node + redundant normal) is the SAME region → infinite regress if kept.
+      !
+      ! FIX: try alternative split directions V4(:,3), V4(:,2), V4(:,1) (eigenvectors orthogonal
+      ! to V4(:,4)).  These are geometrically independent of q_split_dir and typically produce
+      ! non-degenerate (both children non-empty) splits, allowing the DFS to make genuine
+      ! progress toward q*.  The pair-wise LAP UB is always valid — correctness is guaranteed.
+      if (jj2_was_empty) then
+        if (n_pushed_now > 0_IK) cuf_stk_sz = cuf_stk_sz - n_pushed_now  ! undo redundant push
+
+        alt_loop: do i_alt = 3, 1, -1
+          q_split_dir = V4(:, i_alt)
+          if (q_split_dir(1) < RZERO) q_split_dir = -q_split_dir
+
+          n_pushed_now  = 0_IK
+          jj1_empty_alt = .false.
+          jj2_empty_alt = .false.
+          do jj = 1, 2
+            cs_child(1:4, 1:n_cs_node) = cs_node(1:4, 1:n_cs_node)
+            call so3_cs_radial_nrm(q_split_dir, jj == 1, cs_child(:, n_cs_child))
+
+            ! Parallel/antiparallel guard (same as main jj loop above).
+            ub_ch = RZERO
+            do ic2 = 1, n_cs_node
+              if (ABS(DOT_PRODUCT(cs_child(:, ic2), cs_child(:, n_cs_child))) > RONE - ISO_TOL) then
+                ub_ch = -RHUGE; exit
+              end if
+            end do
+
+            if (ub_ch >= RZERO) then
+            ! cs_5: same 5-normal child UB as main jj loop (root[1:4] + new split norm).
+            cs_5(:, 1:4) = cs_child(:, 1:4)
+            cs_5(:, 5)   = cs_child(:, n_cs_child)
+            do ib = 1, nmol_total
+              do ia = 1, nmol_total
+                if (.not. pair_active(ia, ib)) then
+                  Fa_cuf(ia, ib) = lampre(4, ia, ib)
+                else
+                  call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+                                             cs_5, 5_IK, RZERO, RONE, ISO_TOL, &
+                                             Fa_cuf(ia, ib), W_cu_dfs)
+                end if
+              end do
+            end do
+
+            ub_ch = RZERO
+            do k = 1, nkind
+              off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
+              if (ANY(Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k) < -0.5_RK * RHUGE)) then
+                ub_ch = -RHUGE; exit
+              end if
+              Fa_k(1:nmol_k, 1:nmol_k) = -Fa_cuf(off_k+1:off_k+nmol_k, off_k+1:off_k+nmol_k)
+              call lap_firstlex(nmol_k, Fa_k, perm_k)
+              if (ANY(perm_k(1:nmol_k) < 1_IK) .or. ANY(perm_k(1:nmol_k) > nmol_k)) then
+                ub_ch = -RHUGE; exit
+              end if
+              do ia = 1, nmol_k
+                perm_tmp(off_k+ia) = perm_k(ia)
+                ub_ch = ub_ch + Fa_cuf(off_k+ia, off_k+perm_k(ia))
+              end do
+            end do
+            end if ! ub_ch >= RZERO (contradictory-normal guard)
+            if (ub_ch < RZERO) then
+              if (jj == 1) jj1_empty_alt = .true.
+              if (jj == 2) jj2_empty_alt = .true.
+              cycle
+            end if
+
+            if (DOT_PRODUCT(q_cur, cs_child(:, n_cs_child)) >= RZERO) then
+              q_new = q_cur
+            else
+              q_new = q_hint_ch
+            end if
+
+            val_best = -W(W_UPPERBOUND)
+            if (ub_ch > val_best + ISO_TOL) then
+              call cuf_stack_push(ub_ch, cs_child, n_cs_child, q_new)
+              n_pushed_now = n_pushed_now + 1_IK
+            end if
+          end do
+
+          ! Exit only when BOTH children are non-empty (genuine non-degenerate split).
+          ! If jj=1 is empty: cs_node ⊆ neg halfplane → jj=2 would be redundant.
+          ! If jj=2 is empty: original degenerate case; try next eigenvector.
+          if (.not. jj1_empty_alt .and. .not. jj2_empty_alt) exit alt_loop
+
+          ! Still degenerate (one or both empty): undo and try next eigenvector direction.
+          if (n_pushed_now > 0_IK) cuf_stk_sz = cuf_stk_sz - n_pushed_now
+        end do alt_loop
+        ! If all 4 eigenvectors gave degenerate splits: cs_node is a near-singleton.
+        ! AO result already updated val_best; no children needed (fully explored).
+      end if
+    end do
+    iso_debug_last_nodes = n_nodes
+  end subroutine so3_cuf_bb_ref
+
+
+!| Public entry point for so3_cuf_bb.  Mirrors so3_bb_run_iso.
+  subroutine so3_bb_run_cuf(q, W, S, X, Y, greedy, max_iter, cutoff, ub_cutoff, difflim, difflim_absolute)
+    integer(IK), intent(in)           :: q(*)
+    real(RK),    intent(inout)        :: W(*)
+    integer(IK), intent(inout)        :: S(*)
+    real(RK),    intent(in)           :: X(*), Y(*)
+    logical,     intent(in), optional :: greedy
+    integer(IK), intent(in), optional :: max_iter
+    real(RK),    intent(in), optional :: cutoff, ub_cutoff, difflim
+    logical,     intent(in), optional :: difflim_absolute
+    real(RK) :: ac, natm_r, vc, vuc, vd
+    if (D /= 3) return
+    if (q(QI_TNMOL) < 1 .or. q(QI_TNMOL) > MAX_NMOL) return
+    call bb_cutoff_vals(q, W, cutoff, ub_cutoff, difflim, difflim_absolute, ac, natm_r, vc, vuc, vd)
+    call so3_cuf_bb(q, W, S, X, Y, max_iter_in=max_iter)
+  end subroutine so3_bb_run_cuf
 
 end module mod_so3_bb

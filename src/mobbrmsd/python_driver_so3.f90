@@ -516,7 +516,10 @@ contains
     integer(IK), intent(out)          :: istate(n_int)
     real(RK),    intent(out)          :: rstate(n_float)
     real(RK),    intent(out)          :: rotation(n_rot)
-    real(RK),    intent(in), optional :: ub_cutoff
+    real(RK),    intent(in) :: ub_cutoff
+    ! f2py always passes ub_cutoff (optional intent(in) is not supported: f2py passes
+    ! 0.0 when the Python caller omits the argument, making present() always .true.).
+    ! Convention: pass huge(ub_cutoff) (or float("inf")) from Python for "no cutoff".
 
     type(so3_bb)                       :: solver
     type(so3_bb_mol_spec), allocatable :: spec(:)
@@ -558,7 +561,7 @@ contains
     call so3_bb_setup(solver%q, W, S, X, Y)
     g_total       = so3_bb_gtotal(solver%q, W)
     n_total_atoms = so3_bb_total_natm(solver%q)
-    if (present(ub_cutoff)) then
+    if (ub_cutoff < HUGE(ub_cutoff) * 0.5_RK) then
       call so3_bb_run_iso(solver%q, W, S, X, Y, greedy=greedy, ub_cutoff=ub_cutoff)
     else
       call so3_bb_run_iso(solver%q, W, S, X, Y, greedy=greedy)
@@ -574,7 +577,7 @@ contains
       rmsd_val = ZERO
     end if
     istate = 0_IK   ! IS_FINISHED_FLAG = 0 (finished)
-    if (present(ub_cutoff)) then
+    if (ub_cutoff < HUGE(ub_cutoff) * 0.5_RK) then
       if (rmsd_val >= ub_cutoff) istate(n_int) = 1_IK  ! pruned: not finished
     end if
     rstate(mobbrmsd_state_INDEX_TO_AUTOCORR)   = g_total

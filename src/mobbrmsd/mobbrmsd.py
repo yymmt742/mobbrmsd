@@ -613,12 +613,13 @@ class mobbrmsd:
             )
         if self.use_so3 and self.d in (2, 3):
             driver_so3 = _select_driver_so3(self.d, dtype=dt)
-            kw = {}
-            if ub_cutoff < float("inf"):
-                kw["ub_cutoff"] = numpy.array(ub_cutoff, dtype=dt)
+            # Always pass ub_cutoff: f2py does not support Fortran OPTIONAL for
+            # intent(in) scalars (it always passes &ub_cutoff, making present()
+            # return .true.).  Sentinel: float("inf") = "no cutoff".
             iret, rret, rot = driver_so3.so3_run(
                 self.ms_seq, x_, y_, self.greedy, get_rotation,
-                self.n_int, self.n_float, self.n_rot, **kw
+                self.n_int, self.n_float, self.n_rot,
+                ub_cutoff=numpy.array(ub_cutoff, dtype=dt)
             )
             ret = mobbrmsd_result(driver_so3, self.d, self.header, iret, rret, rot, use_so3=True)
             del driver_so3

@@ -165,6 +165,22 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         Fortran_MODULE_DIRECTORY ${moddir}
         )
       ADDOPTS(bench_so3_warmstart_${dims}${prec} ${dims} ${prec} "" "" "")
+      add_executable(bench_d_init_scaling_${dims}${prec}
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/bench_d_init_scaling_3ddp.f90
+        )
+      set_target_properties(bench_d_init_scaling_${dims}${prec} PROPERTIES
+        Fortran_MODULE_DIRECTORY ${moddir}
+        )
+      ADDOPTS(bench_d_init_scaling_${dims}${prec} ${dims} ${prec} "" "" "")
+      add_executable(bench_nm20_${dims}${prec}
+        ${bb_so3_sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/bench_nm20_3ddp.f90
+        )
+      set_target_properties(bench_nm20_${dims}${prec} PROPERTIES
+        Fortran_MODULE_DIRECTORY ${moddir}
+        )
+      ADDOPTS(bench_nm20_${dims}${prec} ${dims} ${prec} "" "" "")
     endif()
     list(APPEND sources
       ${CMAKE_CURRENT_SOURCE_DIR}/mod_testutil.f90
