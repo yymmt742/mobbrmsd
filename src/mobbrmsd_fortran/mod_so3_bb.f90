@@ -1513,7 +1513,7 @@ contains
     real(RK)    :: q_cur(4), q_new(4), lam4_ws(4), V4_ws(4, 4)
     real(RK)    :: K_tot(4, 4), val_new, val_best
     integer(IK) :: perm_tmp(MAX_NMOL), perm_best(MAX_NMOL), perm_prev(MAX_NMOL)
-    real(RK)    :: q_cjg(4), Cij_ws(3, 3), Kij_ws(4, 4), W_e4(40), W_cu(71), cs_pad(4, 6)
+    real(RK)    :: q_cjg(4), Cij_ws(3, 3), Kij_ws(4, 4), W_e4(40), W_cu(95), cs_pad(4, 6)
 
     ! DFS stack frame locals
     integer(IK) :: stkp
@@ -1875,7 +1875,7 @@ contains
     integer(IK) :: n_nodes
     integer(IK) :: mol_idx, mol, pos, ia, ib, ia_l, ib_l, it, jj
     integer(IK) :: f_ax, nr_next
-    real(RK)    :: nnrm(4), lam4(4), V4(4, 4), W_e4(40), W_cu(71), cs_pad(4, 6)
+    real(RK)    :: nnrm(4), lam4(4), V4(4, 4), W_e4(40), W_cu(95), cs_pad(4, 6)
     real(RK)    :: q_best(4)
     integer(IK) :: rm_nx(MAX_NMOL), rp_nx(MAX_NMOL), pm_nx(MAX_NMOL)
     real(RK)    :: Fa_no_mol(MAX_NMOL, MAX_NMOL), Fa_ch(MAX_NMOL, MAX_NMOL)

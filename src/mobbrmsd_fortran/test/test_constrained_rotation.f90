@@ -1,12 +1,14 @@
 !| Correctness and timing test for mod_constrained_rotation.
 !
 !  Sections:
-!    1) eigh4 (Ferrari) correctness    — random traceless 4×4, 10000 trials
-!    2) constrained_upper_flat timing  — random K, ncs = 0..11, NREP repeats
+!    1) eigh4 (Ferrari) correctness         — random traceless 4×4, 10000 trials
+!    2) constrained_upper_flat timing       — random K, ncs = 0..6, NREP repeats
+!    3) build_K correctness                 — q^T K q == tr[R(q)C], 10000 trials
+!    4) constrained_upper_flat correctness  — UB property vs brute-force, 200 trials
 !
 !  Compile-time tuning knob: set NREP at the top of the file.
 program test_constrained_rotation
-  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat
+  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat, constrained_upper_nc
   use mod_params, only: IK, RK
   implicit none
 
@@ -28,7 +30,7 @@ program test_constrained_rotation
   ! timing
   real(RK) :: K(4, 4), lam(4), V(4, 4), C(3, 3)
   real(RK) :: constraints(4, 6), cs_pad(4, 6)
-  real(RK) :: ub, dt_ns, W_cu(71)
+  real(RK) :: ub, dt_ns, W_cu(95)
   real     :: cpu0, cpu1
 
   ! ── 1. eigh4 correctness ────────────────────────────────────────────────
@@ -100,5 +102,154 @@ program test_constrained_rotation
     dt_ns = real(cpu1 - cpu0, RK) / real(NREP, RK) * 1.0e9_RK
     write(*, '(a,i2,a,i0,a,f12.1)') 'constrained_upper_flat,ncs=', ncs, ',', NREP, ',', dt_ns
   end do
+
+  ! ── 3. build_K correctness ────────────────────────────────────────────────
+  !  Verify: q^T K(C) q  ==  tr[ R(q) C ]
+  !  R(q) is the rotation matrix for unit quaternion q = (q0,q1,q2,q3).
+  write(*, '(a)') '=== build_K correctness ==='
+  block
+    integer, parameter :: N_BK = 10000
+    real(RK) :: q4(4), Cbk(3,3), Kbk(4,4), Rbk(3,3), RCbk(3,3)
+    real(RK) :: qtKq, trRC, err_bk
+    integer  :: fail_bk
+
+    fail_bk = 0
+    do trial = 1, N_BK
+      call random_number(q4)
+      q4 = q4 * 2.0_RK - 1.0_RK
+      q4 = q4 / sqrt(sum(q4**2))
+
+      call random_number(Cbk)
+      Cbk = Cbk * 2.0_RK - 1.0_RK
+
+      call build_K(Cbk, Kbk)
+      qtKq = dot_product(q4, matmul(Kbk, q4))
+
+      Rbk(1,1) = q4(1)**2 + q4(2)**2 - q4(3)**2 - q4(4)**2
+      Rbk(2,1) = 2.0_RK*(q4(2)*q4(3) + q4(1)*q4(4))
+      Rbk(3,1) = 2.0_RK*(q4(2)*q4(4) - q4(1)*q4(3))
+      Rbk(1,2) = 2.0_RK*(q4(2)*q4(3) - q4(1)*q4(4))
+      Rbk(2,2) = q4(1)**2 - q4(2)**2 + q4(3)**2 - q4(4)**2
+      Rbk(3,2) = 2.0_RK*(q4(3)*q4(4) + q4(1)*q4(2))
+      Rbk(1,3) = 2.0_RK*(q4(2)*q4(4) + q4(1)*q4(3))
+      Rbk(2,3) = 2.0_RK*(q4(3)*q4(4) - q4(1)*q4(2))
+      Rbk(3,3) = q4(1)**2 - q4(2)**2 - q4(3)**2 + q4(4)**2
+
+      RCbk = matmul(Rbk, Cbk)
+      trRC = RCbk(1,1) + RCbk(2,2) + RCbk(3,3)
+
+      err_bk = abs(qtKq - trRC)
+      if (err_bk > TOL) then
+        fail_bk = fail_bk + 1
+        if (fail_bk <= 3) write(*, '(2x,a,i6,a,es10.3)') &
+          'FAIL trial=', trial, '  |q^T K q - tr[RC]|=', err_bk
+      end if
+    end do
+    if (fail_bk == 0) then
+      write(*, '(2x,i0,a)') N_BK, ' trials PASSED'
+    else
+      write(*, '(2x,i0,a,i0,a)') fail_bk, ' failures / ', N_BK, ' trials'
+      stop 1
+    end if
+  end block
+
+  ! ── 4. constrained_upper_flat correctness ─────────────────────────────────
+  !  (a) ncs=0: UB must equal lam(4) exactly.
+  !  (b) ncs>0: UB must be an upper bound over a brute-force sample of S^3.
+  write(*, '(a)') '=== constrained_upper_flat correctness ==='
+  block
+    integer, parameter :: N_CU = 200
+    integer, parameter :: N_BF = 50000
+    real(RK) :: Ccu(3,3), Kcu(4,4), lamcu(4), Vcu(4,4), W_e4cu(40), W_cu_cu(95)
+    real(RK) :: cscu(4,6), qsample(4), val_s, bf_max, ub_cu, bf_q(4)
+    real(RK) :: cs_zero(4), ub_nc, W_nc(400)
+    integer  :: fail_cu, fail_ub, ncs_cu, kk, bf
+    logical  :: feas, feas_pos, feas_neg
+
+    fail_cu = 0; fail_ub = 0
+    cs_zero = 0.0_RK
+    block
+      integer :: seed_sz, kk2
+      integer, allocatable :: seed_arr(:)
+      call random_seed(size=seed_sz)
+      allocate(seed_arr(seed_sz))
+      do kk2 = 1, seed_sz; seed_arr(kk2) = 42 + kk2*17; end do
+      call random_seed(put=seed_arr)
+      deallocate(seed_arr)
+    end block
+    do trial = 1, N_CU
+      call random_number(Ccu)
+      Ccu = Ccu * 2.0_RK - 1.0_RK
+      call build_K(Ccu, Kcu)
+      call eigh4(Kcu, lamcu, Vcu, W_e4cu)
+
+      ! (a) unconstrained: UB must equal lam(4)
+      call constrained_upper_flat(Kcu, lamcu, Vcu, &
+          cs_zero, cs_zero, cs_zero, cs_zero, cs_zero, cs_zero, &
+          0.0_RK, 1.0_RK, 1.0e-10_RK, ub_cu, W_cu_cu)
+      if (abs(ub_cu - lamcu(4)) > TOL) then
+        fail_cu = fail_cu + 1
+        if (fail_cu <= 3) write(*, '(2x,a,i5,a,2es12.4)') &
+          'UB-unconstrained FAIL trial=', trial, '  ub,lam4=', ub_cu, lamcu(4)
+      end if
+
+      ! (b) random constraints: UB >= brute-force max over feasible samples
+      call random_number(cscu)
+      cscu = cscu * 2.0_RK - 1.0_RK
+      ncs_cu = 1 + mod(trial, 4)   ! 1..4 active constraints
+      do kk = 1, ncs_cu
+        cscu(:,kk) = cscu(:,kk) / sqrt(sum(cscu(:,kk)**2))
+      end do
+      do kk = ncs_cu+1, 6
+        cscu(:,kk) = 0.0_RK
+      end do
+      call constrained_upper_flat(Kcu, lamcu, Vcu, &
+          cscu(:,1), cscu(:,2), cscu(:,3), cscu(:,4), cscu(:,5), cscu(:,6), &
+          0.0_RK, 1.0_RK, 1.0e-10_RK, ub_cu, W_cu_cu)
+
+      bf_max = -huge(0.0_RK); bf_q = 0.0_RK
+      do bf = 1, N_BF
+        call random_number(qsample)
+        qsample = qsample * 2.0_RK - 1.0_RK
+        qsample = qsample / sqrt(sum(qsample**2))
+        feas_pos = .true.
+        do kk = 1, ncs_cu
+          if (dot_product(cscu(:,kk), qsample) < 0.0_RK) then; feas_pos = .false.; exit; end if
+        end do
+        feas_neg = .true.
+        do kk = 1, ncs_cu
+          if (dot_product(cscu(:,kk), qsample) > 0.0_RK) then; feas_neg = .false.; exit; end if
+        end do
+        feas = feas_pos .or. feas_neg
+        if (feas) then
+          val_s = dot_product(qsample, matmul(Kcu, qsample))
+          if (val_s > bf_max) then; bf_max = val_s; bf_q = qsample; end if
+        end if
+      end do
+      if (bf_max > -huge(0.0_RK) * 0.5_RK .and. ub_cu < bf_max - TOL) then
+        fail_ub = fail_ub + 1
+        ! compare with constrained_upper_nc
+        call constrained_upper_nc(Kcu, lamcu, Vcu, cscu, ncs_cu, &
+            0.0_RK, 1.0_RK, 1.0e-10_RK, ub_nc, W_nc)
+        if (fail_ub <= 3) then
+          write(*, '(2x,a,i5,a,3es12.4)') &
+            'UB-below-brute-force FAIL trial=', trial, '  ub_flat,ub_nc,bf_max=', ub_cu, ub_nc, bf_max
+          write(*, '(4x,a,4es11.4)') 'bf_q=', bf_q
+          write(*, '(4x,a,i0,a)') 'ncs_cu=', ncs_cu, '  cs_dot_bfq:'
+          do kk = 1, ncs_cu
+            write(*, '(6x,a,i0,a,es11.4)') 'cs', kk, ':', dot_product(cscu(:,kk), bf_q)
+          end do
+          write(*, '(4x,a,4es11.4)') 'lamcu=', lamcu
+        end if
+      end if
+    end do
+    if (fail_cu == 0 .and. fail_ub == 0) then
+      write(*, '(2x,i0,a)') N_CU, ' trials PASSED'
+    else
+      if (fail_cu > 0) write(*, '(2x,i0,a,i0,a)') fail_cu, ' unconstrained failures / ', N_CU, ' trials'
+      if (fail_ub > 0) write(*, '(2x,i0,a,i0,a)') fail_ub, ' UB-bound failures / ', N_CU, ' trials'
+      stop 1
+    end if
+  end block
 
 end program test_constrained_rotation

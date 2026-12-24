@@ -398,7 +398,7 @@ contains
     real(RK),    intent(in) :: X(*), Y(*), bb_ub, bf_ub
     integer(IK) :: perm(nmol), i, tmp, ii, jj
     real(RK)    :: CX(3), CY(3), Kmat(4,4), lam(4), V(4,4), val, lam_S
-    real(RK)    :: Cmat(3,3), xi(3), yj(3), W_e4(40), W_cu(71)
+    real(RK)    :: Cmat(3,3), xi(3), yj(3), W_e4(40), W_cu(95)
     integer(IK) :: a, b, j
     real(RK)    :: root_CS(4,1), ub_root, best_lam_overall
     integer(IK) :: best_perm(nmol)

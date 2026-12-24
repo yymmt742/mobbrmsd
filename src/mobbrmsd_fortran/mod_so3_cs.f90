@@ -182,7 +182,7 @@ contains
     integer(IK), intent(in)  :: n_cs
     real(RK),    intent(in)  :: tol
     real(RK),    intent(out) :: cu
-    real(RK) :: Cij(3, 3), Kij(4, 4), lam(4), V(4, 4), W_e4(40), W_cu(71), cs_pad(4, 6)
+    real(RK) :: Cij(3, 3), Kij(4, 4), lam(4), V(4, 4), W_e4(40), W_cu(95), cs_pad(4, 6)
     Cij = RESHAPE(Cflat, [3, 3])
     call build_K(Cij, Kij)
     call eigh4(Kij, lam, V, W_e4)
