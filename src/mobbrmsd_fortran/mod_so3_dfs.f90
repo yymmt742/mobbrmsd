@@ -13,7 +13,7 @@
 !!  Frame i (1-indexed) starts at `w_dfs + (i-1)*SO3_DFS_RFRAME + 1` in W.
 !!  Within a frame the sub-arrays are, in order:
 !!    - normals `(4, n_cs)` 窶・packed as `4*SO3_DFS_MAX_CS` slots (offset 0)
-!!    - K_pref `(4, 4)` 窶・16 slots (offset `SO3_DFS_RO_KPREF`)
+!!    - K_pref `(10)` — 10 slots (offset `SO3_DFS_RO_KPREF`)
 !!    - Fa `(n_rem, n_rem)` 窶・up to `MAX_NMﾂｲ` slots (offset `SO3_DFS_RO_FA`)
 !!
 !!  **Integer stack (S):** `S(s_dfs+1)` = stkp (stack pointer); then
