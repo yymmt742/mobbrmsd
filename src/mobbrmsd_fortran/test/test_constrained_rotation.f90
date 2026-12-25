@@ -12,7 +12,7 @@
 !
 !  Compile-time tuning knob: set NREP at the top of the file.
 program test_constrained_rotation
-  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper, constrained_upper_nc
+  use mod_constrained_rotation, only: build_K, eigh4, qtKq, constrained_upper, constrained_upper_nc
   use mod_params, only: IK, RK
   implicit none
 
@@ -29,12 +29,12 @@ program test_constrained_rotation
 
   ! ── local ────────────────────────────────────────────────────────────────
   integer  :: trial, i, j, fail4, ncs
-  real(RK) :: A4(4, 4), lam4(4), V4(4, 4), W_e4(40)
+  real(RK) :: A4(4, 4), A4_packed(10), lam4(4), V4(4, 4), W_e4(40)
   real(RK) :: Av4(4), res, ortho, rr
   real(RK) :: s(12)
 
   ! timing
-  real(RK) :: K(4, 4), lam(4), V(4, 4), C(3, 3)
+  real(RK) :: K(10), lam(4), V(4, 4), C(3, 3)
   real(RK) :: constraints(4, 6), cs_pad(4, 6)
   real(RK) :: ub, dt_ns, W_cu(95)
   real     :: cpu0, cpu1
@@ -53,7 +53,10 @@ program test_constrained_rotation
     A4(2, 3) = s(7); A4(3, 2) = s(7)
     A4(2, 4) = s(8); A4(4, 2) = s(8)
     A4(3, 4) = s(9); A4(4, 3) = s(9)
-    call eigh4(A4, lam4, V4, W_e4)
+    A4_packed(1) = A4(1, 1); A4_packed(2) = A4(1, 2); A4_packed(3) = A4(1, 3); A4_packed(4) = A4(1, 4)
+    A4_packed(5) = A4(2, 2); A4_packed(6) = A4(2, 3); A4_packed(7) = A4(2, 4)
+    A4_packed(8) = A4(3, 3); A4_packed(9) = A4(3, 4); A4_packed(10) = A4(4, 4)
+    call eigh4(A4_packed, lam4, V4, W_e4)
     do i = 1, 4
       Av4 = MATMUL(A4, V4(:, i)) - lam4(i) * V4(:, i)
       res = SQRT(DOT_PRODUCT(Av4, Av4))
@@ -115,8 +118,8 @@ program test_constrained_rotation
   write (*, '(a)') '=== build_K correctness ==='
   block
     integer, parameter :: N_BK = 10000
-    real(RK) :: q4(4), Cbk(3, 3), Kbk(4, 4), Rbk(3, 3), RCbk(3, 3)
-    real(RK) :: qtKq, trRC, err_bk
+    real(RK) :: q4(4), Cbk(3, 3), Kbk(10), Rbk(3, 3), RCbk(3, 3)
+    real(RK) :: qtKq_val, trRC, err_bk
     integer  :: fail_bk
 
     fail_bk = 0
@@ -129,7 +132,7 @@ program test_constrained_rotation
       Cbk = Cbk * 2.0_RK - 1.0_RK
 
       call build_K(Cbk, Kbk)
-      qtKq = DOT_PRODUCT(q4, MATMUL(Kbk, q4))
+      qtKq_val = qtKq(Kbk, q4)
 
       Rbk(1, 1) = q4(1)**2 + q4(2)**2 - q4(3)**2 - q4(4)**2
       Rbk(2, 1) = 2.0_RK * (q4(2) * q4(3) + q4(1) * q4(4))
@@ -144,7 +147,7 @@ program test_constrained_rotation
       RCbk = MATMUL(Rbk, Cbk)
       trRC = RCbk(1, 1) + RCbk(2, 2) + RCbk(3, 3)
 
-      err_bk = ABS(qtKq - trRC)
+      err_bk = ABS(qtKq_val - trRC)
       if (err_bk > TOL) then
         fail_bk = fail_bk + 1
         if (fail_bk <= 3) write (*, '(2x,a,i6,a,es10.3)') &
@@ -169,7 +172,7 @@ program test_constrained_rotation
   block
     integer, parameter :: N_CU = 600
     integer, parameter :: N_BF = 50000
-    real(RK) :: Ccu(3, 3), Kcu(4, 4), lamcu(4), Vcu(4, 4), W_e4cu(40), W_cu_cu(95)
+    real(RK) :: Ccu(3, 3), Kcu(10), lamcu(4), Vcu(4, 4), W_e4cu(40), W_cu_cu(95)
     real(RK) :: cscu(4, 6), qsample(4), val_s, bf_max, ub_cu, bf_q(4)
     real(RK) :: cs_zero(4), ub_nc, W_nc(400)
     integer  :: fail_cu, fail_mono, fail_agree, fail_ub, ncs_cu, kk, bf
@@ -249,7 +252,7 @@ program test_constrained_rotation
         end do
         feas = feas_pos .or. feas_neg
         if (feas) then
-          val_s = DOT_PRODUCT(qsample, MATMUL(Kcu, qsample))
+          val_s = qtKq(Kcu, qsample)
           if (val_s > bf_max) then; bf_max = val_s; bf_q = qsample; end if
         end if
       end do
