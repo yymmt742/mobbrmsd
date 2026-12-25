@@ -31,9 +31,11 @@ module mod_constrained_rotation
 #ifdef USE_REAL32
   real(RK), parameter :: JACOBI_EPS = 1.0E-7_RK
   real(RK), parameter :: THRESHOLD = 1.0E-6_RK
+  real(RK), parameter :: DEGENERACY = 1.0E-3_RK
 #else
   real(RK), parameter :: JACOBI_EPS = 1.0E-15_RK
   real(RK), parameter :: THRESHOLD = 1.0E-12_RK
+  real(RK), parameter :: DEGENERACY = 1.0E-6_RK
 #endif
   integer(IK), parameter :: MAX_SWEEP = 50_IK
   integer(IK), parameter :: MAXITER = 10_IK
@@ -71,7 +73,7 @@ contains
   pure elemental function eigh4_worksize() result(res)
     integer(IK) :: res
     !! The minimum memory size required by eigh4.
-    res = 40
+    res = 38
   end function eigh4_worksize
 
 !| Symmetric eigensystem of a real 4×4 traceless matrix via Ferrari's method.
@@ -80,23 +82,23 @@ contains
 !  The K matrix (from build_K) always has tr(K)=0, so the characteristic
 !  polynomial is depressed: λ^4 + e2·λ^2 − e3·λ + e4 = 0.
 !  Ferrari reduces this to a resolvent cubic; eigenvalues emerge from two
-!  quadratics.  Eigenvectors are recovered via the adjugate of (K−λI).
-!  Falls back to cyclic Jacobi when Ferrari encounters a degenerate case.
-!  W layout (40 elements):
+!  quadratics.  Eigenvectors are recovered via find_null_vector.
+!  Falls back to cyclic Jacobi when Ferrari eigenvalues encounter degeneracy.
+!  W layout (38 elements):
 !    W(1)      = shift (trace/4)
 !    W(2..11)  = a11,a12,a13,a14,a22,a23,a24,a33,a34,a44 (symmetrized, shifted)
 !    W(12..14) = p,q,r  (char poly lam^4+p*lam^2+q*lam+r=0; p=e2, q=-e3, r=e4)
-!    W(15..17) = P_c,Q_c,rho  (resolvent cubic t^3+P_c*t+Q_c=0; rho=sqrt(-P_c/3))
-!    W(18..23) = phi,t_val,m_val,beta,c_val,f  (Ferrari factors; phi/c_val scratch)
-!    W(24..25) = d1,d2  (discriminants of two quadratics)
-!    W(26..35) = b11..b44  (B = A - lam(k)*I, upper triangle, reused per k)
-!    W(36..40) = col(4),nrm  (adjugate column and squared norm, reused per k)
+!    W(15..16) = P_c,Q_c  (resolvent cubic t^3+P_c*t+Q_c=0)
+!    W(17..20) = scratch,scratch,t_val,m_val  (find_a_cubic_root temporaries + result)
+!    W(21..25) = beta,c_val,scratch,d1,d2  (Ferrari factors)
+!    W(26..35) = b11..b44  (B = A - lam(ie)*I, upper triangle, reused per ie)
+!    W(36..38) = scratch for find_null_vector
   pure subroutine eigh4(K, lam, V, W)
     real(RK), intent(in)    :: K(10)
     real(RK), intent(out)   :: lam(4), V(4, 4)
     real(RK), intent(inout) :: W(*)
-    !! Working memory; at least 40 elements required (see W layout in doc comment).
-    integer(IK)             :: jk
+    !! Working memory; at least 38 elements required (see W layout in doc comment).
+    integer(IK) :: ie
 
     W(2) = K(1); W(6) = K(5); W(9) = K(8); W(11) = K(10)
     W(3) = K(2); W(4) = K(3); W(5) = K(4); W(7) = K(6); W(8) = K(7); W(10) = K(9)
@@ -107,38 +109,23 @@ contains
 
     ! Char poly coefficients (tr=0): lam^4 + p*lam^2 + q*lam + r = 0  (p=e2, q=-e3, r=e4)
     W(12) = W(2) * W(6) - W(3)**2 + W(2) * W(9) - W(4)**2 + W(2) * W(11) - W(5)**2 &
-   &      + W(6) * W(9) - W(7)**2 + W(6) * W(11) - W(8)**2 + W(9) * W(11) - W(10)**2
+            + W(6) * W(9) - W(7)**2 + W(6) * W(11) - W(8)**2 + W(9) * W(11) - W(10)**2
     W(13) = W(2) * (W(6) * W(9) - W(7)**2) - W(3) * (W(3) * W(9) - W(4) * W(7)) + W(4) * (W(3) * W(7) - W(6) * W(4)) &
-   &      + W(2) * (W(6) * W(11) - W(8)**2) - W(3) * (W(3) * W(11) - W(5) * W(8)) + W(5) * (W(3) * W(8) - W(6) * W(5)) &
-   &      + W(2) * (W(9) * W(11) - W(10)**2) - W(4) * (W(4) * W(11) - W(5) * W(10)) + W(5) * (W(4) * W(10) - W(9) * W(5)) &
-   &      + W(6) * (W(9) * W(11) - W(10)**2) - W(7) * (W(7) * W(11) - W(8) * W(10)) + W(8) * (W(7) * W(10) - W(9) * W(8))
+            + W(2) * (W(6) * W(11) - W(8)**2) - W(3) * (W(3) * W(11) - W(5) * W(8)) + W(5) * (W(3) * W(8) - W(6) * W(5)) &
+            + W(2) * (W(9) * W(11) - W(10)**2) - W(4) * (W(4) * W(11) - W(5) * W(10)) + W(5) * (W(4) * W(10) - W(9) * W(5)) &
+            + W(6) * (W(9) * W(11) - W(10)**2) - W(7) * (W(7) * W(11) - W(8) * W(10)) + W(8) * (W(7) * W(10) - W(9) * W(8))
     W(13) = -W(13)   ! q = -e3
-    W(14) = W(2) * (W(6) * (W(9) * W(11) - W(10)**2) &
-   &      - W(7) * (W(7) * W(11) - W(8) * W(10)) + W(8) * (W(7) * W(10) - W(8) * W(9))) &
-   &      - W(3) * (W(3) * (W(9) * W(11) - W(10)**2) &
-   &      - W(7) * (W(4) * W(11) - W(5) * W(10)) + W(8) * (W(4) * W(10) - W(5) * W(9))) &
-   &      + W(4) * (W(3) * (W(7) * W(11) - W(8) * W(10)) &
-   &      - W(6) * (W(4) * W(11) - W(5) * W(10)) &
-   &      + W(8) * (W(4) * W(8) - W(5) * W(7))) &
-   &      - W(5) * (W(3) * (W(7) * W(10) - W(8) * W(9)) - W(6) * (W(4) * W(10) - W(5) * W(9)) + W(7) * (W(4) * W(8) - W(5) * W(7)))
+    W(14) = W(2) * (W(6) * (W(9) * W(11) - W(10)**2) - W(7) * (W(7) * W(11) - W(8) * W(10)) + W(8) * (W(7) * W(10) - W(8) * W(9))) &
+          - W(3) * (W(3) * (W(9) * W(11) - W(10)**2) - W(7) * (W(4) * W(11) - W(5) * W(10)) + W(8) * (W(4) * W(10) - W(5) * W(9))) &
+       + W(4) * (W(3) * (W(7) * W(11) - W(8) * W(10)) - W(6) * (W(4) * W(11) - W(5) * W(10)) + W(8) * (W(4) * W(8) - W(5) * W(7))) &
+           - W(5) * (W(3) * (W(7) * W(10) - W(8) * W(9)) - W(6) * (W(4) * W(10) - W(5) * W(9)) + W(7) * (W(4) * W(8) - W(5) * W(7)))
 
     ! Resolvent cubic: t^3 + P_c*t + Q_c = 0  (m = t + p/6, where p=W(12))
     W(15) = -(W(12)**2 / 12.0_RK + W(14))
     W(16) = W(12) * W(14) / THREE - W(12)**3 / 108.0_RK - W(13)**2 / EIGHT
 
-    ! Solve for one real root using the trigonometric (cos/acos) formula.
-    W(17) = SQRT(MAX(ZERO, -W(15) * ONETHIRD))   ! rho
-    if (W(17) < JACOBI_EPS) then
-      if (ABS(W(16)) < JACOBI_EPS) then
-        W(19) = ZERO
-      else
-        W(19) = -SIGN(ABS(W(16))**ONETHIRD, W(16))
-      end if
-    else
-      W(23) = MAX(-ONE, MIN(ONE, -W(16) / (TWO * W(17)**3)))
-      call cos_acos(W(23), W(19), W(18), W(22))   ! W(18)=phi scratch, W(22)=c scratch
-      W(19) = TWO * W(17) * W(19)   ! t_val = 2*rho*cos(acos(f)/3)
-    end if
+    ! Solve resolvent cubic for one real root t; m = t + p/6.
+    call find_a_cubic_root(W(15), W(16), W(19), W(17), W(18), W(22), W(23))
     W(20) = W(19) + W(12) / SIX   ! m_val
 
     ! Ferrari factors: (lam^2+beta*lam+(m+c))(lam^2-beta*lam+(m-c))
@@ -164,49 +151,19 @@ contains
     lam(4) = HALF * (W(21) + W(25))
     call sort_lam4(lam)
 
-    ! Eigenvectors via adjugate of B = A_shifted - lam(k)*I
-    do jk = 1, 4
-      W(26) = W(2) - lam(jk); W(30) = W(6) - lam(jk); W(33) = W(9) - lam(jk); W(35) = W(11) - lam(jk)
+    ! Eigenvectors: null vector of B = A_shifted - lam(ie)*I, largest diagonal as pivot.
+    do ie = 1, 4
+      W(26) = W(2) - lam(ie); W(30) = W(6) - lam(ie); W(33) = W(9) - lam(ie); W(35) = W(11) - lam(ie)
       W(27) = W(3); W(28) = W(4); W(29) = W(5); W(31) = W(7); W(32) = W(8); W(34) = W(10)
-
-      ! Column 1 of adj(B)
-      W(36) = W(30) * (W(33) * W(35) - W(34)**2) - W(31) * (W(31) * W(35) &
-     &      - W(32) * W(34)) + W(32) * (W(31) * W(34) - W(32) * W(33))
-      W(37) = -(W(27) * (W(33) * W(35) - W(34)**2) - W(31) * (W(28) * W(35) &
-     &      - W(29) * W(34)) + W(32) * (W(28) * W(34) - W(29) * W(33)))
-      W(38) = W(27) * (W(31) * W(35) - W(32) * W(34)) - W(30) * (W(28) * W(35) &
-     &      - W(29) * W(34)) + W(32) * (W(28) * W(32) - W(29) * W(31))
-      W(39) = -(W(27) * (W(31) * W(34) - W(32) * W(33)) - W(30) * (W(28) * W(34) - W(29) * W(33)) &
-     &      + W(31) * (W(28) * W(32) - W(29) * W(31)))
-      W(40) = W(36)**2 + W(37)**2 + W(38)**2 + W(39)**2
-      if (W(40) > JACOBI_EPS) then
-        W(40) = ONE / SQRT(W(40))
-        V(1, jk) = W(36) * W(40); V(2, jk) = W(37) * W(40); V(3, jk) = W(38) * W(40); V(4, jk) = W(39) * W(40)
-        cycle
+      if (ABS(W(26)) >= ABS(W(30)) .and. ABS(W(26)) >= ABS(W(33)) .and. ABS(W(26)) >= ABS(W(35))) then
+        call find_null_vector(W(26),W(27),W(30),W(28),W(31),W(33),W(29),W(32),W(34),W(35), V(1,ie),V(2,ie),V(3,ie),V(4,ie), W(36))
+      elseif (ABS(W(30)) >= ABS(W(33)) .and. ABS(W(30)) >= ABS(W(35))) then
+        call find_null_vector(W(30),W(27),W(26),W(31),W(28),W(33),W(32),W(29),W(34),W(35), V(2,ie),V(1,ie),V(3,ie),V(4,ie), W(36))
+      elseif (ABS(W(33)) >= ABS(W(35))) then
+        call find_null_vector(W(33),W(28),W(26),W(31),W(27),W(30),W(34),W(29),W(32),W(35), V(3,ie),V(1,ie),V(2,ie),V(4,ie), W(36))
+      else
+        call find_null_vector(W(35),W(29),W(26),W(32),W(27),W(30),W(34),W(28),W(31),W(33), V(4,ie),V(1,ie),V(2,ie),V(3,ie), W(36))
       end if
-
-      ! Column 2 of adj(B)
-      W(36) = -(W(27) * (W(33) * W(35) - W(34)**2) &
-     &      - W(28) * (W(31) * W(35) - W(32) * W(34)) &
-     &      + W(29) * (W(31) * W(34) - W(32) * W(33)))
-      W(37) = W(26) * (W(33) * W(35) - W(34)**2) &
-     &      - W(28) * (W(28) * W(35) - W(29) * W(34)) &
-     &      + W(29) * (W(28) * W(34) - W(29) * W(33))
-      W(38) = -(W(26) * (W(31) * W(35) - W(32) * W(34)) &
-     &      - W(27) * (W(28) * W(35) - W(29) * W(34)) &
-     &      + W(29) * (W(28) * W(32) - W(29) * W(31)))
-      W(39) = W(26) * (W(31) * W(34) - W(32) * W(33)) &
-     &      - W(27) * (W(28) * W(34) - W(29) * W(33)) &
-     &      + W(28) * (W(28) * W(32) - W(29) * W(31))
-      W(40) = W(36)**2 + W(37)**2 + W(38)**2 + W(39)**2
-      if (W(40) > JACOBI_EPS) then
-        W(40) = ONE / SQRT(W(40))
-        V(1, jk) = W(36) * W(40); V(2, jk) = W(37) * W(40); V(3, jk) = W(38) * W(40); V(4, jk) = W(39) * W(40)
-        cycle
-      end if
-
-      ! Degenerate (2+ fold repeated eigenvalue): fall back entirely to Jacobi
-      call eigh4_jacobi(K, lam, V); return
     end do
     lam = lam + W(1)   ! restore eigenvalues of original (non-shifted) A
   end subroutine eigh4
@@ -307,7 +264,7 @@ contains
     end do
   end subroutine sort_lam4
 
-!| Symmetric eigensystem of a real 3×3 matrix via Cardano's trigonometric formula.
+!| Symmetric eigensystem of a real 3x3 matrix via Cardano's trigonometric formula.
 !
 !  Returns eigenvalues lam(1)≤lam(2)≤lam(3) and eigenvectors V(:,k).
 !  Eigenvectors are recovered via the adjugate of (A−λI); columns are tried in
@@ -908,5 +865,11 @@ contains
   end function K10_mv
 
 #include "cos_acos.f90"
+#include "cosh_acosh.f90"
+#include "sinh_asinh.f90"
+#include "invcbrt.f90"
+#include "find_cubic_root.f90"
+#include "find_null_vector.f90"
+#include "det3.f90"
 
 end module mod_constrained_rotation
