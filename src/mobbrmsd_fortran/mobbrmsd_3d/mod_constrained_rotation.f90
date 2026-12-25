@@ -10,7 +10,7 @@ module mod_constrained_rotation
 
   public :: build_K
   public :: eigh4
-  public :: eigh4_K10
+  public :: K10_mv
   public :: qtKq
   public :: constrained_upper_flat
   public :: constrained_upper_nc
@@ -79,11 +79,9 @@ contains
 !    W(24..25) = d1,d2  (discriminants of two quadratics)
 !    W(26..35) = b11..b44  (B = A - lam(k)*I, upper triangle, reused per k)
 !    W(36..40) = col(4),nrm  (adjugate column and squared norm, reused per k)
-  pure subroutine eigh4(A, lam, V, W)
+  pure subroutine eigh4_full(A, lam, V, W)
     real(RK), intent(in)    :: A(4, 4)
-    !! Input 4×4 real symmetric matrix.
     real(RK), intent(out)   :: lam(4), V(4, 4)
-    !! Eigenvalues in ascending order and corresponding eigenvectors (column-major).
     real(RK), intent(inout) :: W(*)
     !! Working memory; at least 40 elements required (see W layout in doc comment).
     integer(IK) :: k
@@ -185,9 +183,9 @@ contains
       call eigh4_jacobi(A, lam, V); return
     end do
     lam = lam + W(1)   ! restore eigenvalues of original (non-shifted) A
-  end subroutine eigh4
+  end subroutine eigh4_full
 
-!| Cyclic Jacobi fallback for eigh4 (used when Ferrari encounters degeneracy).
+!| Cyclic Jacobi fallback for eigh4_full (used when Ferrari encounters degeneracy).
   pure subroutine eigh4_jacobi(A, lam, V)
     real(RK), intent(in)  :: A(4, 4)
     real(RK), intent(out) :: lam(4), V(4, 4)
@@ -862,24 +860,27 @@ contains
            + K(6)*q(2)*q(3) + K(7)*q(2)*q(4) + K(9)*q(3)*q(4))
   end function qtKq
 
-!| Wrapper: unpack K(10) → K(4,4) and call eigh4.
-  pure subroutine eigh4_K10(K, lam, V, W)
+!| Eigendecomposition of K(10) packed symmetric 4×4 matrix.
+  pure subroutine eigh4(K, lam, V, W)
     real(RK), intent(in)    :: K(10)
     real(RK), intent(out)   :: lam(4), V(4, 4)
     real(RK), intent(inout) :: W(*)
     real(RK) :: K44(4, 4)
-    call K10_unpack(K, K44)
-    call eigh4(K44, lam, V, W)
-  end subroutine eigh4_K10
+    K44(1,1)=K(1);  K44(1,2)=K(2);  K44(1,3)=K(3);  K44(1,4)=K(4)
+    K44(2,1)=K(2);  K44(2,2)=K(5);  K44(2,3)=K(6);  K44(2,4)=K(7)
+    K44(3,1)=K(3);  K44(3,2)=K(6);  K44(3,3)=K(8);  K44(3,4)=K(9)
+    K44(4,1)=K(4);  K44(4,2)=K(7);  K44(4,3)=K(9);  K44(4,4)=K(10)
+    call eigh4_full(K44, lam, V, W)
+  end subroutine eigh4
 
-!| Unpack K(10) upper-triangular to symmetric K(4,4).
-  pure subroutine K10_unpack(K, A)
-    real(RK), intent(in)  :: K(10)
-    real(RK), intent(out) :: A(4, 4)
-    A(1,1)=K(1);  A(1,2)=K(2);  A(1,3)=K(3);  A(1,4)=K(4)
-    A(2,1)=K(2);  A(2,2)=K(5);  A(2,3)=K(6);  A(2,4)=K(7)
-    A(3,1)=K(3);  A(3,2)=K(6);  A(3,3)=K(8);  A(3,4)=K(9)
-    A(4,1)=K(4);  A(4,2)=K(7);  A(4,3)=K(9);  A(4,4)=K(10)
-  end subroutine K10_unpack
+!| Matrix-vector product K(10) @ q for packed symmetric 4×4 K.
+  pure function K10_mv(K, q) result(Kq)
+    real(RK), intent(in) :: K(10), q(4)
+    real(RK) :: Kq(4)
+    Kq(1) = K(1)*q(1) + K(2)*q(2) + K(3)*q(3) + K(4)*q(4)
+    Kq(2) = K(2)*q(1) + K(5)*q(2) + K(6)*q(3) + K(7)*q(4)
+    Kq(3) = K(3)*q(1) + K(6)*q(2) + K(8)*q(3) + K(9)*q(4)
+    Kq(4) = K(4)*q(1) + K(7)*q(2) + K(9)*q(3) + K(10)*q(4)
+  end function K10_mv
 
 end module mod_constrained_rotation

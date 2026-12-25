@@ -12,7 +12,7 @@
 !
 !  δ_proxy = min over halfplanes of |axis · q*|  ≈ sin(θ_boundary) ≈ θ for small θ.
 program test_gap_scaling
-  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper => constrained_upper_flat
+  use mod_constrained_rotation, only: build_K, eigh4, K10_mv, qtKq, constrained_upper => constrained_upper_flat
   use mod_so3_axis, only: sb_init, sb_axis, sb_update
   use mod_params, only: IK, RK, RZERO, RONE
   implicit none
@@ -27,9 +27,9 @@ program test_gap_scaling
   real(RK) :: X(3, NMOL), Y(3, NMOL)       ! atom positions (napm=1)
   real(RK) :: CX(3), CY(3)                 ! centers of mass
   real(RK) :: C_pair(3,3, NMOL,NMOL)       ! cross-covariance C_{i,j}
-  real(RK) :: K_pair(4,4, NMOL,NMOL)       ! K matrices K_{i,j}
+  real(RK) :: K_pair(10, NMOL,NMOL)        ! K matrices K_{i,j} (packed upper-triangular)
   real(RK) :: lam_pair(4, NMOL,NMOL), V_pair(4,4, NMOL,NMOL)
-  real(RK) :: K_tot(4,4), lam_tot(4), V_tot(4,4)  ! K for σ*
+  real(RK) :: K_tot(10), lam_tot(4), V_tot(4,4)   ! K for σ*
   real(RK) :: W_e4(40)
   real(RK) :: qstar(4), ub_best
   integer  :: sigma_star(NMOL)
@@ -73,8 +73,8 @@ program test_gap_scaling
   ! 3. Build K matrices and eigendecompositions.
   do i = 1, NMOL
     do j = 1, NMOL
-      call build_K(C_pair(:,:,i,j), K_pair(:,:,i,j))
-      call eigh4(K_pair(:,:,i,j), lam_pair(:,i,j), V_pair(:,:,i,j), W_e4)
+      call build_K(C_pair(:,:,i,j), K_pair(:,i,j))
+      call eigh4(K_pair(:,i,j), lam_pair(:,i,j), V_pair(:,:,i,j), W_e4)
     end do
   end do
 
@@ -84,7 +84,7 @@ program test_gap_scaling
     K_tot = RZERO
     do i = 1, NMOL
       j = PERMS(i, ip)
-      K_tot = K_tot + K_pair(:,:,i,j)
+      K_tot = K_tot + K_pair(:,i,j)
     end do
     call eigh4(K_tot, lam_tot, V_tot, W_e4)
     if (lam_tot(4) > ub_best) then
@@ -98,7 +98,7 @@ program test_gap_scaling
   K_tot = RZERO
   do i = 1, NMOL
     j = sigma_star(i)
-    K_tot = K_tot + K_pair(:,:,i,j)
+    K_tot = K_tot + K_pair(:,i,j)
   end do
   call eigh4(K_tot, lam_tot, V_tot, W_e4)
 
@@ -106,8 +106,8 @@ program test_gap_scaling
   C_analytic = RZERO
   do i = 1, NMOL
     j = sigma_star(i)
-    fi(i) = dot_product(qstar, matmul(K_pair(:,:,i,j), qstar))
-    gi(:,i) = matmul(K_pair(:,:,i,j), qstar) - fi(i) * qstar
+    fi(i) = qtKq(K_pair(:,i,j), qstar)
+    gi(:,i) = K10_mv(K_pair(:,i,j), qstar) - fi(i) * qstar
     C_analytic = C_analytic + sqrt(dot_product(gi(:,i), gi(:,i)))
   end do
 
@@ -132,7 +132,7 @@ program test_gap_scaling
                   sign(RONE,V_pair(3,4,i,j))==real(oct(2),RK) .and. &
                   sign(RONE,V_pair(4,4,i,j))==real(oct(3),RK))
         write(*,'(I5,I5,ES12.4,ES12.4,ES12.4,ES12.4,A14)') &
-          i, j, lam_pair(4,i,j), dot_product(qstar,matmul(K_pair(:,:,i,j),qstar)), &
+          i, j, lam_pair(4,i,j), qtKq(K_pair(:,i,j),qstar), &
           angle_deg, dot_v4, merge('YES (same oct)', 'no            ', in_oct)
       end do
     end do
@@ -180,7 +180,7 @@ program test_gap_scaling
     do i = 1, NMOL
       best_cu_i = -HUGE(RZERO)
       do j = 1, NMOL
-        call constrained_upper(K_pair(:,:,i,j), lam_pair(:,i,j), V_pair(:,:,i,j), &
+        call constrained_upper(K_pair(:,i,j), lam_pair(:,i,j), V_pair(:,:,i,j), &
             cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
             RZERO, RONE, SO3_TOL, cu_ij, W_cu)
         if (cu_ij > best_cu_i) best_cu_i = cu_ij
@@ -205,12 +205,12 @@ program test_gap_scaling
         do i = 1, NMOL
           write(*,'(A,I0,A)', advance='no') '    pair i=', i, '  CU(K_{i,j},CS): '
           do jp = 1, NMOL
-            call constrained_upper(K_pair(:,:,i,jp), lam_pair(:,i,jp), V_pair(:,:,i,jp), &
+            call constrained_upper(K_pair(:,i,jp), lam_pair(:,i,jp), V_pair(:,:,i,jp), &
                 cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
                 RZERO, RONE, SO3_TOL, cu_ij, W_cu)
             write(*,'(ES10.3,A)', advance='no') cu_ij, '  '
           end do
-          cu_star_i = dot_product(qstar, matmul(K_pair(:,:,i,sigma_star(i)), qstar))
+          cu_star_i = qtKq(K_pair(:,i,sigma_star(i)), qstar)
           write(*,'(A,ES10.3,A,ES10.3)') &
             '| f_i(q*)=', cu_star_i, '  g_i=', sqrt(dot_product(gi(:,i),gi(:,i)))
         end do
@@ -223,7 +223,7 @@ program test_gap_scaling
           do i = 1, NMOL
             best_cu_i = -HUGE(RZERO)
             do jp = 1, NMOL
-              cu_ij = dot_product(qstar, matmul(K_pair(:,:,i,jp), qstar))
+              cu_ij = qtKq(K_pair(:,i,jp), qstar)
               if (cu_ij > best_cu_i) best_cu_i = cu_ij
             end do
             lap_at_qstar = lap_at_qstar + best_cu_i

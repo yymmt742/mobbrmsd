@@ -11,7 +11,7 @@
 !       theta_exact  = binary search along optimal geodesic  [exact]
 !  Hypothesis H1: theta_exact is small -> q* is near a sigma-boundary
 program test_sigma_boundary
-  use mod_constrained_rotation, only: build_K, eigh4
+  use mod_constrained_rotation, only: build_K, eigh4, K10_mv, qtKq
   use mod_params, only: IK, RK, RZERO
   implicit none
 
@@ -25,13 +25,13 @@ program test_sigma_boundary
 
   real(RK) :: X(NMOL*3), Y(NMOL*3)
   real(RK) :: COM_X(3), COM_Y(3)
-  real(RK) :: C(3,3), K_pair(4,4,NMOL,NMOL), K_sigma(4,4,6)
+  real(RK) :: C(3,3), K_pair(10,NMOL,NMOL), K_sigma(10,6)
   real(RK) :: lam(4), V(4,4), W_e4(40)
   real(RK) :: cc(6), best_cc, second_cc, q_star(4)
   integer   :: best_perm, second_perm
   real(RK) :: q4(4), qnorm, score(6)
   integer   :: sigma_count(6)
-  real(RK) :: delta(4,4), gap, grad_vec(4), grad_norm
+  real(RK) :: delta(10), gap, grad_vec(4), grad_norm
   real(RK) :: theta_1st, theta_exact, vol_tot
   integer   :: ia, ib, ic, is, ig, is2, winner, n_seen
   integer   :: seen_idx(6)
@@ -65,19 +65,19 @@ program test_sigma_boundary
       do ic = 1, 3
         C(ic, :) = X(3*(ia-1)+ic) * Y(3*(ib-1)+1:3*ib)
       end do
-      call build_K(C, K_pair(:,:,ia,ib))
+      call build_K(C, K_pair(:,ia,ib))
     end do
   end do
 
   ! Build K_sigma for all 6 permutations and get max eigenvalue
   cc = -1.0E30_RK
   do is = 1, 6
-    K_sigma(:,:,is) = RZERO
+    K_sigma(:,is) = RZERO
     do ia = 1, NMOL
       ib = PERMS(ia, is)
-      K_sigma(:,:,is) = K_sigma(:,:,is) + K_pair(:,:,ia,ib)
+      K_sigma(:,is) = K_sigma(:,is) + K_pair(:,ia,ib)
     end do
-    call eigh4(K_sigma(:,:,is), lam, V, W_e4)
+    call eigh4(K_sigma(:,is), lam, V, W_e4)
     cc(is) = lam(4)
   end do
 
@@ -91,7 +91,7 @@ program test_sigma_boundary
   end do
 
   ! q* = top eigenvector of K_{sigma*}
-  call eigh4(K_sigma(:,:,best_perm), lam, V, W_e4)
+  call eigh4(K_sigma(:,best_perm), lam, V, W_e4)
   q_star = V(:,4)
 
   write(*,'(A,I2,A,F10.6,A,I2,A,F10.6,A,E10.3)') &
@@ -109,7 +109,7 @@ program test_sigma_boundary
     if (qnorm < 1.0E-10_RK) cycle
     q4 = q4 / qnorm
     do is = 1, 6
-      score(is) = dot_product(q4, matmul(K_sigma(:,:,is), q4))
+      score(is) = qtKq(K_sigma(:,is), q4)
     end do
     winner = maxloc(score, 1)
     sigma_count(winner) = sigma_count(winner) + 1
@@ -140,13 +140,13 @@ program test_sigma_boundary
       is  = seen_idx(ia)
       is2 = seen_idx(ib)
 
-      delta = K_sigma(:,:,is) - K_sigma(:,:,is2)
+      delta = K_sigma(:,is) - K_sigma(:,is2)
 
       ! Gap at q*
-      gap = dot_product(q_star, matmul(delta, q_star))
+      gap = qtKq(delta, q_star)
 
       ! Tangent gradient: grad = Delta q* - gap * q*
-      grad_vec = matmul(delta, q_star) - gap * q_star
+      grad_vec = K10_mv(delta, q_star) - gap * q_star
       grad_norm = sqrt(sum(grad_vec**2))
 
       ! First-order arc-length distance [radians]
@@ -167,7 +167,7 @@ program test_sigma_boundary
         ta = 0.0_RK; tb = PI
         ! Check f(pi): q(pi) = -q*, f(pi) = gap (same, since q^T Delta q = (-q)^T Delta (-q))
         ! Check f(pi/2): q(pi/2) = -sign(gap)*nhat, f(pi/2) = nhat^T Delta nhat
-        Dnhat = matmul(delta, nhat)
+        Dnhat = K10_mv(delta, nhat)
         fb = dot_product(nhat, Dnhat)  ! f(pi/2) if gap > 0
         ! Binary search in [0, pi/2] if f(0)*f(pi/2) < 0, else [pi/2, pi]
         if (gap * fb < 0.0_RK) then
@@ -183,7 +183,7 @@ program test_sigma_boundary
         do ig = 1, 60
           tmid = (ta + tb) / 2.0_RK
           q4 = cos(tmid)*q_star - sign(1.0_RK,real(gap,RK))*sin(tmid)*nhat
-          fmid = dot_product(q4, matmul(delta, q4))
+          fmid = qtKq(delta, q4)
           if (fmid * fa > 0.0_RK) then
             ta = tmid; fa = fmid
           else

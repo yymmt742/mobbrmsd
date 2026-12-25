@@ -32,7 +32,7 @@
 module mod_so3_ao
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_dimspec_functions, only: DD
-  use mod_constrained_rotation, only: build_K, eigh4_K10, qtKq
+  use mod_constrained_rotation, only: build_K, eigh4, qtKq
   implicit none
   private
   public :: so3_ao_run, so3_ao_memsize_r, so3_ao_memsize_i
@@ -151,7 +151,7 @@ contains
         koff = koff + kind_cl(k) * nmol_k
       end do
 
-      call eigh4_K10(K_tot, lam4, V4, W_e4)
+      call eigh4(K_tot, lam4, V4, W_e4)
       q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
       val_new = lam4(4)
 

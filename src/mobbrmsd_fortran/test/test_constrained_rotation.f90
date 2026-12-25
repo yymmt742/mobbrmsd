@@ -12,7 +12,7 @@
 !
 !  Compile-time tuning knob: set NREP at the top of the file.
 program test_constrained_rotation
-  use mod_constrained_rotation, only: build_K, eigh4, eigh4_K10, qtKq, constrained_upper_flat, constrained_upper_nc
+  use mod_constrained_rotation, only: build_K, eigh4, qtKq, constrained_upper_flat, constrained_upper_nc
   use mod_params, only: IK, RK
   implicit none
 
@@ -29,7 +29,7 @@ program test_constrained_rotation
 
   ! ── local ────────────────────────────────────────────────────────────────
   integer  :: trial, i, j, fail4, ncs
-  real(RK) :: A4(4, 4), lam4(4), V4(4, 4), W_e4(40)
+  real(RK) :: A4(4, 4), A4_packed(10), lam4(4), V4(4, 4), W_e4(40)
   real(RK) :: Av4(4), res, ortho, rr
   real(RK) :: s(12)
 
@@ -53,7 +53,10 @@ program test_constrained_rotation
     A4(2, 3) = s(7);  A4(3, 2) = s(7)
     A4(2, 4) = s(8);  A4(4, 2) = s(8)
     A4(3, 4) = s(9);  A4(4, 3) = s(9)
-    call eigh4(A4, lam4, V4, W_e4)
+    A4_packed(1)=A4(1,1); A4_packed(2)=A4(1,2); A4_packed(3)=A4(1,3); A4_packed(4)=A4(1,4)
+    A4_packed(5)=A4(2,2); A4_packed(6)=A4(2,3); A4_packed(7)=A4(2,4)
+    A4_packed(8)=A4(3,3); A4_packed(9)=A4(3,4); A4_packed(10)=A4(4,4)
+    call eigh4(A4_packed, lam4, V4, W_e4)
     do i = 1, 4
       Av4 = matmul(A4, V4(:, i)) - lam4(i) * V4(:, i)
       res = sqrt(dot_product(Av4, Av4))
@@ -87,7 +90,7 @@ program test_constrained_rotation
   call random_number(C)
   C = C * 2.0_RK - 1.0_RK
   call build_K(C, K)
-  call eigh4_K10(K, lam, V, W_e4)
+  call eigh4(K, lam, V, W_e4)
 
   call random_number(constraints)
   constraints = constraints * 2.0_RK - 1.0_RK
@@ -190,7 +193,7 @@ program test_constrained_rotation
       call random_number(Ccu)
       Ccu = Ccu * 2.0_RK - 1.0_RK
       call build_K(Ccu, Kcu)
-      call eigh4_K10(Kcu, lamcu, Vcu, W_e4cu)
+      call eigh4(Kcu, lamcu, Vcu, W_e4cu)
 
       ! (a) ncs=0 exact: ub == lam(4)
       call constrained_upper_flat(Kcu, lamcu, Vcu, &

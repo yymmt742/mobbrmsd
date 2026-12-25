@@ -34,7 +34,7 @@
 !  - `S(*)` 窶・integer state: best permutation (1-indexed position for each mol)
 module mod_so3_bb
   use mod_dimspec_functions, only: D, DD, compute_com
-  use mod_constrained_rotation, only: build_K, eigh4_K10, qtKq, constrained_upper_flat, constrained_upper_nc
+  use mod_constrained_rotation, only: build_K, eigh4, qtKq, constrained_upper_flat, constrained_upper_nc
   ! mod_Hungarian is NOT imported here: gfortran 10.x cannot access PURE module
   ! procedures via only:, and without only: generates wrong calling conventions.
   ! Private copies bb_get_piv / bb_hungarian_perm are embedded below instead.
@@ -795,7 +795,7 @@ contains
           G_flat(off_k + ia, off_k + ib) = W(addr)
           Cij = RESHAPE(W(addr + 1:addr + 9), [3, 3])
           call build_K(Cij, Kij)
-          call eigh4_K10(Kij, lij, Vij, W_e4)
+          call eigh4(Kij, lij, Vij, W_e4)
           S_lam(off_k + ia, off_k + ib) = lij(4)
         end do
       end do
@@ -887,7 +887,7 @@ contains
             end do
             perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
           end do
-          call eigh4_K10(K_tot, lam4, V4, W_e4)
+          call eigh4(K_tot, lam4, V4, W_e4)
           q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
           val_new = lam4(4)
           if (val_new > val_best) then
@@ -1058,7 +1058,7 @@ contains
               end do
               perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
             end do
-            call eigh4_K10(K_tot, lam4, V4, W_e4)
+            call eigh4(K_tot, lam4, V4, W_e4)
             q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
             val_new = lam4(4)
             if (val_new > val_best + ISO_TOL) then
@@ -1619,12 +1619,12 @@ contains
                + kind_cb_arr(ka)*(ia_loc - 1) + DD*(isym - 1) + 1
           Cij_ws = RESHAPE(W(addr:addr + 8), [3, 3])
           call build_K(Cij_ws, Kij_ws)
-          call eigh4_K10(Kij_ws, lam4_ws, V4_ws, W_e4)
+          call eigh4(Kij_ws, lam4_ws, V4_ws, W_e4)
           if (lam4_ws(4) > lam_pair) then; lam_pair = lam4_ws(4); Kij_best = Kij_ws; end if
         end do
         K_tot = K_tot + Kij_best
       end do
-      call eigh4_K10(K_tot, lam4_ws, V4_ws, W_e4)
+      call eigh4(K_tot, lam4_ws, V4_ws, W_e4)
       q_best = V4_ws(:, 4); if (q_best(1) < RZERO) q_best = -q_best
       val_best = lam4_ws(4)
       do ia = 1, ntot; perm_best(ia) = flat_local_arr(prm_rem(ia)); end do
@@ -1697,7 +1697,7 @@ contains
 
       ! Compute upper bound: UB = cu_prefix + xL_rem
       if (fr_slvl > 0) then
-        call eigh4_K10(fr_Kp, lam4, V4, W_e4)
+        call eigh4(fr_Kp, lam4, V4, W_e4)
         call constrained_upper_flat(fr_Kp, lam4, V4, &
             cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
             RZERO, RONE, TOL, cu_pref, W_cu)
@@ -1763,7 +1763,7 @@ contains
           call build_K(Cij, Kij)
           K_tot  = K_tot + Kij
         end do
-        call eigh4_K10(K_tot, lam4, V4, W_e4)
+        call eigh4(K_tot, lam4, V4, W_e4)
         val_leaf = lam4(4)
 
         ! Update global best if this Kabsch value exceeds the current UB
@@ -1965,7 +1965,7 @@ contains
       end if
 
       if (fr_slvl > 0) then
-        call eigh4_K10(fr_Kp, lam4, V4, W_e4)
+        call eigh4(fr_Kp, lam4, V4, W_e4)
         call constrained_upper_flat(fr_Kp, lam4, V4, &
             cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
             RZERO, RONE, TOL, cu_pref, W_cu)
@@ -2357,7 +2357,7 @@ contains
             end do
             perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
           end do
-          call eigh4_K10(K_tot, lam4, V4, W_e4)
+          call eigh4(K_tot, lam4, V4, W_e4)
           q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
           val_new = lam4(4)
           if (val_new > val_best) then
@@ -2403,7 +2403,7 @@ contains
         addr = woff_k + cl_k*(ib_loc - 1) + cb_k*(ia_loc - 1) + 1
         Cij  = RESHAPE(W(addr : addr + DD - 1), [3, 3])
         call build_K(Cij, Kpre(:, ia, ib))
-        call eigh4_K10(Kpre(:, ia, ib), lampre(:, ia, ib), Vpre(:, :, ia, ib), W_e4)
+        call eigh4(Kpre(:, ia, ib), lampre(:, ia, ib), Vpre(:, :, ia, ib), W_e4)
         pair_active(ia, ib) = .true.
         if (kind_nsym_arr(kb) > 1_IK) then
           ! For nsym>1 symmetry copies, keep the K that gives the highest
@@ -2488,7 +2488,7 @@ contains
             K_tot_ch = K_tot_ch + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
           end do
         end do
-        call eigh4_K10(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
+        call eigh4(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
 
         ! CUF LB: max_{q ∈ CS} q^T K_tot q.  q_hint_ch = argmax ∈ CS → AO start.
         ! ub_node = achievable val in CS for sigma_LAP → valid LB on node optimum.
@@ -2535,7 +2535,7 @@ contains
               K_tot_ch = K_tot_ch + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
             end do
           end do
-          call eigh4_K10(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
+          call eigh4(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
           q_cur = V4_ch(:, 4)
           if (q_cur(1) < RZERO) q_cur = -q_cur
           if (lam4_ch(4) > -W(W_UPPERBOUND) + ISO_TOL) then
@@ -2626,7 +2626,7 @@ contains
           K_tot = K_tot + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
         end do
       end do
-      call eigh4_K10(K_tot, lam4, V4, W_e4)
+      call eigh4(K_tot, lam4, V4, W_e4)
 
       ! Constrained max of K_tot over CS: ub_node = max_{q∈CS} q^T K_tot q.
       ! q_hint_ch = argmax ∈ CS → use as radial split direction q_split_dir.
@@ -2688,7 +2688,7 @@ contains
               K_tot = K_tot + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
             end do
           end do
-          call eigh4_K10(K_tot, lam4, V4, W_e4)
+          call eigh4(K_tot, lam4, V4, W_e4)
           q_cur = V4(:, 4)
           if (q_cur(1) < RZERO) q_cur = -q_cur
           if (lam4(4) > -W(W_UPPERBOUND) + ISO_TOL) then
@@ -3092,7 +3092,7 @@ contains
             end do
             perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
           end do
-          call eigh4_K10(K_tot, lam4, V4, W_e4)
+          call eigh4(K_tot, lam4, V4, W_e4)
           q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
           val_new = lam4(4)
           if (val_new > val_best) then
@@ -3138,7 +3138,7 @@ contains
         addr = woff_k + cl_k*(ib_loc - 1) + cb_k*(ia_loc - 1) + 1
         Cij  = RESHAPE(W(addr : addr + DD - 1), [3, 3])
         call build_K(Cij, Kpre(:, ia, ib))
-        call eigh4_K10(Kpre(:, ia, ib), lampre(:, ia, ib), Vpre(:, :, ia, ib), W_e4)
+        call eigh4(Kpre(:, ia, ib), lampre(:, ia, ib), Vpre(:, :, ia, ib), W_e4)
         pair_active(ia, ib) = .true.
         if (kind_nsym_arr(kb) > 1_IK) then
           ! For nsym>1 symmetry copies, keep the K that gives the highest
@@ -3223,7 +3223,7 @@ contains
             K_tot_ch = K_tot_ch + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
           end do
         end do
-        call eigh4_K10(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
+        call eigh4(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
 
         ! CUF LB: max_{q ∈ CS} q^T K_tot q.  q_hint_ch = argmax ∈ CS → AO start.
         ! ub_node = achievable val in CS for sigma_LAP → valid LB on node optimum.
@@ -3270,7 +3270,7 @@ contains
               K_tot_ch = K_tot_ch + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
             end do
           end do
-          call eigh4_K10(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
+          call eigh4(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
           q_cur = V4_ch(:, 4)
           if (q_cur(1) < RZERO) q_cur = -q_cur
           if (lam4_ch(4) > -W(W_UPPERBOUND) + ISO_TOL) then
@@ -3361,7 +3361,7 @@ contains
           K_tot = K_tot + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
         end do
       end do
-      call eigh4_K10(K_tot, lam4, V4, W_e4)
+      call eigh4(K_tot, lam4, V4, W_e4)
 
       ! Constrained max of K_tot over CS: ub_node = max_{q∈CS} q^T K_tot q.
       ! q_hint_ch = argmax ∈ CS → use as radial split direction q_split_dir.
@@ -3423,7 +3423,7 @@ contains
               K_tot = K_tot + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
             end do
           end do
-          call eigh4_K10(K_tot, lam4, V4, W_e4)
+          call eigh4(K_tot, lam4, V4, W_e4)
           q_cur = V4(:, 4)
           if (q_cur(1) < RZERO) q_cur = -q_cur
           if (lam4(4) > -W(W_UPPERBOUND) + ISO_TOL) then

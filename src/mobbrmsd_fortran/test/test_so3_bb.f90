@@ -393,7 +393,7 @@ contains
   end subroutine test_one_size
 
   subroutine debug_failure(nmol, X, Y, S, bb_ub, bf_ub)
-    use mod_constrained_rotation, only: build_K, eigh4_K10, constrained_upper_flat
+    use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat
     integer(IK), intent(in) :: nmol, S(*)
     real(RK),    intent(in) :: X(*), Y(*), bb_ub, bf_ub
     integer(IK) :: perm(nmol), i, tmp, ii, jj
@@ -425,7 +425,7 @@ contains
       end do; end do
     end do
     call build_K(Cmat, Kmat)
-    call eigh4_K10(Kmat, lam, V, W_e4)
+    call eigh4(Kmat, lam, V, W_e4)
     lam_S = lam(4)
     write(*,'(a,f12.8,a,f12.8)') '  max_eig(K_{S})=', lam_S, '  vs bb_ub=', bb_ub
 
@@ -443,7 +443,7 @@ contains
         end do; end do
       end do
       call build_K(Cmat, Kmat)
-      call eigh4_K10(Kmat, lam, V, W_e4)
+      call eigh4(Kmat, lam, V, W_e4)
       write(*,'(a,*(i2))', advance='no') '    perm=', (perm(i), i=1,nmol)
       write(*,'(a,f12.8)') '  max_eig=', lam(4)
       ! next_permutation
@@ -477,7 +477,7 @@ contains
         end do; end do
       end do
       call build_K(Cmat, Kmat)
-      call eigh4_K10(Kmat, lam, V, W_e4)
+      call eigh4(Kmat, lam, V, W_e4)
       if (lam(4) > best_lam_overall) then
         best_lam_overall = lam(4)
         best_perm(1:nmol) = perm(1:nmol)
@@ -509,7 +509,7 @@ contains
       end do; end do
     end do
     call build_K(Cmat, Kmat)
-    call eigh4_K10(Kmat, lam, V, W_e4)
+    call eigh4(Kmat, lam, V, W_e4)
     root_CS(:,1) = [1.0_RK, 0.0_RK, 0.0_RK, 0.0_RK]
     call constrained_upper_flat(Kmat, lam, V, root_CS(:,1), &
         [0.0_RK,0.0_RK,0.0_RK,0.0_RK], [0.0_RK,0.0_RK,0.0_RK,0.0_RK], &
@@ -576,7 +576,7 @@ contains
   end subroutine brute_force_max
 
   subroutine eval_perm(nmol, X, Y, CX, CY, perm, Kmat, lam, V, best_lam)
-    use mod_constrained_rotation, only: build_K, eigh4_K10
+    use mod_constrained_rotation, only: build_K, eigh4
     integer(IK), intent(in)    :: nmol, perm(nmol)
     real(RK),    intent(in)    :: X(*), Y(*), CX(3), CY(3)
     real(RK),    intent(inout) :: Kmat(10), lam(4), V(4,4), best_lam
@@ -592,7 +592,7 @@ contains
       end do; end do
     end do
     call build_K(Cmat, Kmat)
-    call eigh4_K10(Kmat, lam, V, W_e4)
+    call eigh4(Kmat, lam, V, W_e4)
     if (lam(4) > best_lam) best_lam = lam(4)
   end subroutine eval_perm
 
@@ -632,7 +632,7 @@ contains
   end subroutine test_correctness_two_kinds
 
   subroutine brute_force_two_kinds(nm1, nm2, X, Y, best_lam)
-    use mod_constrained_rotation, only: build_K, eigh4_K10
+    use mod_constrained_rotation, only: build_K, eigh4
     integer(IK), intent(in)  :: nm1, nm2
     real(RK),    intent(in)  :: X(*), Y(*)   ! (3,nm1) kind1 then (3,nm2) kind2
     real(RK),    intent(out) :: best_lam
@@ -669,7 +669,7 @@ contains
               (X(3*nm1+3*i-2+a-1)-CX(a)) * (Y(3*nm1+3*j-2+bc-1)-CY(bc))
           end do; end do
         end do
-        call build_K(Cmat, Ktot); call eigh4_K10(Ktot, lam, V, W_e4)
+        call build_K(Cmat, Ktot); call eigh4(Ktot, lam, V, W_e4)
         if (lam(4) > best_lam) best_lam = lam(4)
         ! next perm2
         ii = nm2 - 1
@@ -730,7 +730,7 @@ contains
   end subroutine test_correctness_napm2
 
   subroutine brute_force_max_napm(nmol, napm, X, Y, best_lam)
-    use mod_constrained_rotation, only: build_K, eigh4_K10
+    use mod_constrained_rotation, only: build_K, eigh4
     integer(IK), intent(in)  :: nmol, napm
     real(RK),    intent(in)  :: X(*), Y(*)   ! layout: (D*napm) per mol, nmol mols
     real(RK),    intent(out) :: best_lam
@@ -761,7 +761,7 @@ contains
           end do; end do
         end do
       end do
-      call build_K(Cmat, Kmat); call eigh4_K10(Kmat, lam, V, W_e4)
+      call build_K(Cmat, Kmat); call eigh4(Kmat, lam, V, W_e4)
       if (lam(4) > best_lam) best_lam = lam(4)
       ! next_permutation
       ii = nmol - 1

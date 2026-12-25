@@ -78,7 +78,7 @@ contains
     real(RK), intent(in)  :: X(*), Y(*)
     real(RK), intent(out) :: best_lam
     integer(IK) :: perm(nmol_in), i, tmp, ii, jj
-    real(RK)    :: CX(3), CY(3), Cmat(3, 3), Kmat(4, 4), lam(4), V(4, 4)
+    real(RK)    :: CX(3), CY(3), Cmat(3, 3), Kmat(10), lam(4), V(4, 4)
     real(RK)    :: xi(3), yj(3), W_e4(40)
     integer(IK) :: ja, jb
     CX = RZERO; CY = RZERO

@@ -27,7 +27,7 @@
 module mod_so3_cs
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_dimspec_functions, only: DD
-  use mod_constrained_rotation, only: build_K, eigh4_K10, constrained_upper_flat
+  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat
   implicit none
   private
   public :: so3_cs_build_fa
@@ -185,7 +185,7 @@ contains
     real(RK) :: Cij(3, 3), Kij(10), lam(4), V(4, 4), W_e4(40), W_cu(95), cs_pad(4, 6)
     Cij = RESHAPE(Cflat, [3, 3])
     call build_K(Cij, Kij)
-    call eigh4_K10(Kij, lam, V, W_e4)
+    call eigh4(Kij, lam, V, W_e4)
     cs_pad = RZERO
     cs_pad(:, 1:min(n_cs, 6_IK)) = normals(:, 1:min(n_cs, 6_IK))
     call constrained_upper_flat(Kij, lam, V, &
