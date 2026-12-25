@@ -4,7 +4,11 @@
 !    1) eigh4 (Ferrari) correctness         — random traceless 4×4, 10000 trials
 !    2) constrained_upper_flat timing       — random K, ncs = 0..6, NREP repeats
 !    3) build_K correctness                 — q^T K q == tr[R(q)C], 10000 trials
-!    4) constrained_upper_flat correctness  — UB property vs brute-force, 200 trials
+!    4) constrained_upper_flat correctness  — UB property vs brute-force, ncs=1..6, 600 trials
+!       (a) ncs=0 exact: ub == lam(4)
+!       (b) monotone:    ub <= lam(4) + TOL
+!       (c) flat == nc:  |ub_flat - ub_nc| <= TOL
+!       (d) UB valid:    ub >= brute-force max over feasible S^3 samples
 !
 !  Compile-time tuning knob: set NREP at the top of the file.
 program test_constrained_rotation
@@ -154,19 +158,22 @@ program test_constrained_rotation
   end block
 
   ! ── 4. constrained_upper_flat correctness ─────────────────────────────────
-  !  (a) ncs=0: UB must equal lam(4) exactly.
-  !  (b) ncs>0: UB must be an upper bound over a brute-force sample of S^3.
+  !  (a) ncs=0 exact:  ub == lam(4)
+  !  (b) monotone:     ub <= lam(4) + TOL  (constraints reduce the maximum)
+  !  (c) flat == nc:   |ub_flat - ub_nc| <= TOL  (two impls agree)
+  !  (d) UB valid:     ub >= brute-force max over feasible S^3 samples
+  !  ncs cycles 1..6 so each constraint count gets 100 trials.
   write(*, '(a)') '=== constrained_upper_flat correctness ==='
   block
-    integer, parameter :: N_CU = 200
+    integer, parameter :: N_CU = 600
     integer, parameter :: N_BF = 50000
     real(RK) :: Ccu(3,3), Kcu(4,4), lamcu(4), Vcu(4,4), W_e4cu(40), W_cu_cu(95)
     real(RK) :: cscu(4,6), qsample(4), val_s, bf_max, ub_cu, bf_q(4)
     real(RK) :: cs_zero(4), ub_nc, W_nc(400)
-    integer  :: fail_cu, fail_ub, ncs_cu, kk, bf
+    integer  :: fail_cu, fail_mono, fail_agree, fail_ub, ncs_cu, kk, bf
     logical  :: feas, feas_pos, feas_neg
 
-    fail_cu = 0; fail_ub = 0
+    fail_cu = 0; fail_mono = 0; fail_agree = 0; fail_ub = 0
     cs_zero = 0.0_RK
     block
       integer :: seed_sz, kk2
@@ -183,30 +190,48 @@ program test_constrained_rotation
       call build_K(Ccu, Kcu)
       call eigh4(Kcu, lamcu, Vcu, W_e4cu)
 
-      ! (a) unconstrained: UB must equal lam(4)
+      ! (a) ncs=0 exact: ub == lam(4)
       call constrained_upper_flat(Kcu, lamcu, Vcu, &
           cs_zero, cs_zero, cs_zero, cs_zero, cs_zero, cs_zero, &
           0.0_RK, 1.0_RK, 1.0e-10_RK, ub_cu, W_cu_cu)
       if (abs(ub_cu - lamcu(4)) > TOL) then
         fail_cu = fail_cu + 1
         if (fail_cu <= 3) write(*, '(2x,a,i5,a,2es12.4)') &
-          'UB-unconstrained FAIL trial=', trial, '  ub,lam4=', ub_cu, lamcu(4)
+          'ncs=0 FAIL trial=', trial, '  ub,lam4=', ub_cu, lamcu(4)
       end if
 
-      ! (b) random constraints: UB >= brute-force max over feasible samples
+      ! Build random unit constraints; cycle ncs = 1..6
       call random_number(cscu)
       cscu = cscu * 2.0_RK - 1.0_RK
-      ncs_cu = 1 + mod(trial, 4)   ! 1..4 active constraints
+      ncs_cu = 1 + mod(trial - 1, 6)   ! 1..6 active constraints
       do kk = 1, ncs_cu
         cscu(:,kk) = cscu(:,kk) / sqrt(sum(cscu(:,kk)**2))
       end do
       do kk = ncs_cu+1, 6
         cscu(:,kk) = 0.0_RK
       end do
+
       call constrained_upper_flat(Kcu, lamcu, Vcu, &
           cscu(:,1), cscu(:,2), cscu(:,3), cscu(:,4), cscu(:,5), cscu(:,6), &
           0.0_RK, 1.0_RK, 1.0e-10_RK, ub_cu, W_cu_cu)
 
+      ! (b) monotone: ub <= lam(4) (constraints cannot increase the maximum)
+      if (ub_cu > lamcu(4) + TOL) then
+        fail_mono = fail_mono + 1
+        if (fail_mono <= 3) write(*, '(2x,a,i5,a,i0,a,2es12.4)') &
+          'monotone FAIL trial=', trial, '  ncs=', ncs_cu, '  ub,lam4=', ub_cu, lamcu(4)
+      end if
+
+      ! (c) flat == nc: both implementations must agree
+      call constrained_upper_nc(Kcu, lamcu, Vcu, cscu, ncs_cu, &
+          0.0_RK, 1.0_RK, 1.0e-10_RK, ub_nc, W_nc)
+      if (abs(ub_cu - ub_nc) > TOL) then
+        fail_agree = fail_agree + 1
+        if (fail_agree <= 3) write(*, '(2x,a,i5,a,i0,a,2es12.4)') &
+          'flat/nc disagree FAIL trial=', trial, '  ncs=', ncs_cu, '  ub_flat,ub_nc=', ub_cu, ub_nc
+      end if
+
+      ! (d) UB valid: ub >= brute-force max over feasible samples on S^3
       bf_max = -huge(0.0_RK); bf_q = 0.0_RK
       do bf = 1, N_BF
         call random_number(qsample)
@@ -228,26 +253,21 @@ program test_constrained_rotation
       end do
       if (bf_max > -huge(0.0_RK) * 0.5_RK .and. ub_cu < bf_max - TOL) then
         fail_ub = fail_ub + 1
-        ! compare with constrained_upper_nc
-        call constrained_upper_nc(Kcu, lamcu, Vcu, cscu, ncs_cu, &
-            0.0_RK, 1.0_RK, 1.0e-10_RK, ub_nc, W_nc)
         if (fail_ub <= 3) then
-          write(*, '(2x,a,i5,a,3es12.4)') &
-            'UB-below-brute-force FAIL trial=', trial, '  ub_flat,ub_nc,bf_max=', ub_cu, ub_nc, bf_max
+          write(*, '(2x,a,i5,a,i0,a,3es12.4)') &
+            'UB-below-bf FAIL trial=', trial, '  ncs=', ncs_cu, '  ub,ub_nc,bf_max=', ub_cu, ub_nc, bf_max
           write(*, '(4x,a,4es11.4)') 'bf_q=', bf_q
-          write(*, '(4x,a,i0,a)') 'ncs_cu=', ncs_cu, '  cs_dot_bfq:'
-          do kk = 1, ncs_cu
-            write(*, '(6x,a,i0,a,es11.4)') 'cs', kk, ':', dot_product(cscu(:,kk), bf_q)
-          end do
           write(*, '(4x,a,4es11.4)') 'lamcu=', lamcu
         end if
       end if
     end do
-    if (fail_cu == 0 .and. fail_ub == 0) then
+    if (fail_cu == 0 .and. fail_mono == 0 .and. fail_agree == 0 .and. fail_ub == 0) then
       write(*, '(2x,i0,a)') N_CU, ' trials PASSED'
     else
-      if (fail_cu > 0) write(*, '(2x,i0,a,i0,a)') fail_cu, ' unconstrained failures / ', N_CU, ' trials'
-      if (fail_ub > 0) write(*, '(2x,i0,a,i0,a)') fail_ub, ' UB-bound failures / ', N_CU, ' trials'
+      if (fail_cu    > 0) write(*, '(2x,i0,a,i0,a)') fail_cu,    ' ncs=0-exact failures / ',     N_CU, ' trials'
+      if (fail_mono  > 0) write(*, '(2x,i0,a,i0,a)') fail_mono,  ' monotone failures / ',        N_CU, ' trials'
+      if (fail_agree > 0) write(*, '(2x,i0,a,i0,a)') fail_agree, ' flat/nc-disagree failures / ', N_CU, ' trials'
+      if (fail_ub    > 0) write(*, '(2x,i0,a,i0,a)') fail_ub,    ' UB-below-bf failures / ',     N_CU, ' trials'
       stop 1
     end if
   end block
