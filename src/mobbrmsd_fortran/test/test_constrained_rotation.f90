@@ -20,9 +20,11 @@ program test_constrained_rotation
   integer, parameter :: NREP   = 100000
   integer, parameter :: NTRIAL = 10000
 #ifdef USE_REAL32
-  real(RK), parameter :: TOL = 2.0e-1_RK
+  real(RK), parameter :: TOL    = 2.0e-1_RK
+  real(RK), parameter :: TOL_CU = 1.0e-4_RK   ! tol passed to constrained_upper: >= sqrt(eps_sp)~3.5e-4
 #else
-  real(RK), parameter :: TOL = 1.0e-8_RK
+  real(RK), parameter :: TOL    = 1.0e-8_RK
+  real(RK), parameter :: TOL_CU = 1.0e-10_RK
 #endif
 
   ! ── local ────────────────────────────────────────────────────────────────
@@ -100,7 +102,7 @@ program test_constrained_rotation
     do trial = 1, NREP
       call constrained_upper_flat(K, lam, V, &
           cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
-          0.0_RK, 1.0_RK, 1.0e-10_RK, ub, W_cu)
+          0.0_RK, 1.0_RK, TOL_CU, ub, W_cu)
     end do
     call cpu_time(cpu1)
     dt_ns = real(cpu1 - cpu0, RK) / real(NREP, RK) * 1.0e9_RK
@@ -193,7 +195,7 @@ program test_constrained_rotation
       ! (a) ncs=0 exact: ub == lam(4)
       call constrained_upper_flat(Kcu, lamcu, Vcu, &
           cs_zero, cs_zero, cs_zero, cs_zero, cs_zero, cs_zero, &
-          0.0_RK, 1.0_RK, 1.0e-10_RK, ub_cu, W_cu_cu)
+          0.0_RK, 1.0_RK, TOL_CU, ub_cu, W_cu_cu)
       if (abs(ub_cu - lamcu(4)) > TOL) then
         fail_cu = fail_cu + 1
         if (fail_cu <= 3) write(*, '(2x,a,i5,a,2es12.4)') &
@@ -213,7 +215,7 @@ program test_constrained_rotation
 
       call constrained_upper_flat(Kcu, lamcu, Vcu, &
           cscu(:,1), cscu(:,2), cscu(:,3), cscu(:,4), cscu(:,5), cscu(:,6), &
-          0.0_RK, 1.0_RK, 1.0e-10_RK, ub_cu, W_cu_cu)
+          0.0_RK, 1.0_RK, TOL_CU, ub_cu, W_cu_cu)
 
       ! (b) monotone: ub <= lam(4) (constraints cannot increase the maximum)
       if (ub_cu > lamcu(4) + TOL) then
@@ -224,7 +226,7 @@ program test_constrained_rotation
 
       ! (c) flat == nc: both implementations must agree
       call constrained_upper_nc(Kcu, lamcu, Vcu, cscu, ncs_cu, &
-          0.0_RK, 1.0_RK, 1.0e-10_RK, ub_nc, W_nc)
+          0.0_RK, 1.0_RK, TOL_CU, ub_nc, W_nc)
       if (abs(ub_cu - ub_nc) > TOL) then
         fail_agree = fail_agree + 1
         if (fail_agree <= 3) write(*, '(2x,a,i5,a,i0,a,2es12.4)') &

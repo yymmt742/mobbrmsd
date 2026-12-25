@@ -552,6 +552,9 @@ contains
     if (r1 <= ONE .and. ONE <= r2) then
       call try_q(V(:, 4), K, cs_loc, n_cs, tol, ub, W(40), q_out)
       if (ub >= lam(4) - tol) return
+      call try_q(V(:, 3), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+      call try_q(V(:, 2), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+      call try_q(V(:, 1), K, cs_loc, n_cs, tol, ub, W(40), q_out)
     end if
 
     W(39) = tol * tol
