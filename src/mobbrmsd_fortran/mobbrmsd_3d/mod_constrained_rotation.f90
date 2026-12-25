@@ -9,9 +9,11 @@ module mod_constrained_rotation
   private
 
   public :: build_K
+  public :: eigh4_worksize
   public :: eigh4
   public :: constrained_upper_worksize
   public :: constrained_upper
+  public :: constrained_upper_nc_worksize
   public :: constrained_upper_nc
 
   real(RK), parameter :: ZERO = 0.0_RK
@@ -45,19 +47,27 @@ contains
     !! Cross-covariance matrix C = Σ xᵢ yᵢᵀ.
     real(RK), intent(out) :: K(4, 4)
     !! Output 4×4 symmetric K matrix.
-    K(1, 1) = C(1, 1) + C(2, 2) + C(3, 3)
+    K(2, 2) = C(2, 2) + C(3, 3)
+    K(4, 4) = C(2, 2) - C(3, 3)
+    K(1, 1) = C(1, 1) + K(2, 2)
     K(2, 1) = C(2, 3) - C(3, 2)
     K(3, 1) = C(3, 1) - C(1, 3)
     K(4, 1) = C(1, 2) - C(2, 1)
-    K(1, 2) = K(2, 1); K(1, 3) = K(3, 1); K(1, 4) = K(4, 1)
-    K(2, 2) = C(1, 1) - C(2, 2) - C(3, 3)
+    K(1, 2) = K(2, 1)
+    K(1, 3) = K(3, 1)
+    K(1, 4) = K(4, 1)
+    K(2, 2) = C(1, 1) - K(2, 2)
+    !K(2, 2) = C(1, 1) - C(2, 2) - C(3, 3)
     K(3, 2) = C(1, 2) + C(2, 1)
     K(4, 2) = C(3, 1) + C(1, 3)
-    K(2, 3) = K(3, 2); K(2, 4) = K(4, 2)
-    K(3, 3) = -C(1, 1) + C(2, 2) - C(3, 3)
+    K(2, 3) = K(3, 2)
+    K(2, 4) = K(4, 2)
+    !K(3, 3) = -C(1, 1) + C(2, 2) - C(3, 3)
+    K(3, 3) = -C(1, 1) + K(4, 4)
     K(4, 3) = C(2, 3) + C(3, 2)
     K(3, 4) = K(4, 3)
-    K(4, 4) = -C(1, 1) - C(2, 2) + C(3, 3)
+    !K(4, 4) = -C(1, 1) - C(2, 2) + C(3, 3)
+    K(4, 4) = -C(1, 1) - K(4, 4)
   end subroutine build_K
 
 !| Inquire function for memory size of eigh4.
@@ -163,10 +173,14 @@ contains
       W(27) = W(3); W(28) = W(4); W(29) = W(5); W(31) = W(7); W(32) = W(8); W(34) = W(10)
 
       ! Column 1 of adj(B)
-      W(36) = W(30) * (W(33) * W(35) - W(34)**2) - W(31) * (W(31) * W(35) - W(32) * W(34)) + W(32) * (W(31) * W(34) - W(32) * W(33))
-   W(37) = -(W(27) * (W(33) * W(35) - W(34)**2) - W(31) * (W(28) * W(35) - W(29) * W(34)) + W(32) * (W(28) * W(34) - W(29) * W(33)))
- W(38) = W(27) * (W(31) * W(35) - W(32) * W(34)) - W(30) * (W(28) * W(35) - W(29) * W(34)) + W(32) * (W(28) * W(32) - W(29) * W(31))
-      W(39) = -(W(27)*(W(31)*W(34) - W(32)*W(33)) - W(30)*(W(28)*W(34) - W(29)*W(33)) + W(31)*(W(28)*W(32) - W(29)*W(31)))
+      W(36) = W(30) * (W(33) * W(35) - W(34)**2) - W(31) * (W(31) * W(35) &
+     &      - W(32) * W(34)) + W(32) * (W(31) * W(34) - W(32) * W(33))
+      W(37) = -(W(27) * (W(33) * W(35) - W(34)**2) - W(31) * (W(28) * W(35) &
+     &      - W(29) * W(34)) + W(32) * (W(28) * W(34) - W(29) * W(33)))
+      W(38) = W(27) * (W(31) * W(35) - W(32) * W(34)) - W(30) * (W(28) * W(35) &
+     &      - W(29) * W(34)) + W(32) * (W(28) * W(32) - W(29) * W(31))
+      W(39) = -(W(27) * (W(31) * W(34) - W(32) * W(33)) - W(30) * (W(28) * W(34) - W(29) * W(33)) &
+     &      + W(31) * (W(28) * W(32) - W(29) * W(31)))
       W(40) = W(36)**2 + W(37)**2 + W(38)**2 + W(39)**2
       if (W(40) > JACOBI_EPS) then
         W(40) = ONE / SQRT(W(40))
@@ -175,10 +189,18 @@ contains
       end if
 
       ! Column 2 of adj(B)
-   W(36) = -(W(27) * (W(33) * W(35) - W(34)**2) - W(28) * (W(31) * W(35) - W(32) * W(34)) + W(29) * (W(31) * W(34) - W(32) * W(33)))
-      W(37) = W(26) * (W(33) * W(35) - W(34)**2) - W(28) * (W(28) * W(35) - W(29) * W(34)) + W(29) * (W(28) * W(34) - W(29) * W(33))
-      W(38) = -(W(26)*(W(31)*W(35) - W(32)*W(34)) - W(27)*(W(28)*W(35) - W(29)*W(34)) + W(29)*(W(28)*W(32) - W(29)*W(31)))
- W(39) = W(26) * (W(31) * W(34) - W(32) * W(33)) - W(27) * (W(28) * W(34) - W(29) * W(33)) + W(28) * (W(28) * W(32) - W(29) * W(31))
+      W(36) = -(W(27) * (W(33) * W(35) - W(34)**2) &
+     &      - W(28) * (W(31) * W(35) - W(32) * W(34)) &
+     &      + W(29) * (W(31) * W(34) - W(32) * W(33)))
+      W(37) = W(26) * (W(33) * W(35) - W(34)**2) &
+     &      - W(28) * (W(28) * W(35) - W(29) * W(34)) &
+     &      + W(29) * (W(28) * W(34) - W(29) * W(33))
+      W(38) = -(W(26) * (W(31) * W(35) - W(32) * W(34)) &
+     &      - W(27) * (W(28) * W(35) - W(29) * W(34)) &
+     &      + W(29) * (W(28) * W(32) - W(29) * W(31)))
+      W(39) = W(26) * (W(31) * W(34) - W(32) * W(33)) &
+     &      - W(27) * (W(28) * W(34) - W(29) * W(33)) &
+     &      + W(28) * (W(28) * W(32) - W(29) * W(31))
       W(40) = W(36)**2 + W(37)**2 + W(38)**2 + W(39)**2
       if (W(40) > JACOBI_EPS) then
         W(40) = ONE / SQRT(W(40))
@@ -402,7 +424,7 @@ contains
   pure elemental function constrained_upper_worksize() result(res)
     integer(IK) :: res
     !! The minimum memory size required by constrained_upper.
-    res = 71
+    res = 95
   end function constrained_upper_worksize
 
 !| Upper bound on max_{q∈A} q^T K q subject to half-space and radial constraints.
@@ -416,7 +438,7 @@ contains
 !  on each constraint face, (iii) sinusoidal maxima along each pair of constraint
 !  face normals (edges), and (iv) intersection points of three faces (vertices).
 !  Returns the tightest upper bound found over all candidates.
-!  W layout (71 elements):
+!  W layout (95 elements):
 !    W(1:12)  = U(4,3) col-major: U(:,k) = W(4k-3:4k)
 !    W(13:21) = B(3,3) col-major: B(i,j) = W(12+3*(j-1)+i)
 !    W(22:24) = evals(3)
@@ -425,49 +447,55 @@ contains
 !    W(38)    = face_max
 !    W(39)    = tol2  (= tol*tol, precomputed once)
 !    W(40:71) = callee scratch (max 32 elements)
+!    W(72:95) = cs_loc(4,6) col-major: cs_loc(:,k) = W(71+4*(k-1)+1:71+4*k)
   pure subroutine constrained_upper(K, lam, V, a1, a2, b1, b2, c1, c2, r1, r2, tol, ub, W, q_out)
     real(RK), intent(in) :: K(4, 4), lam(4), V(4, 4)
     !! K matrix, its eigenvalues and eigenvectors (from eigh4).
     real(RK), intent(in) :: a1(4), a2(4), b1(4), b2(4), c1(4), c2(4)
-    !! Halfplane normals defining A: each \(v_i\cdot q \ge 0\).  Zero vector means inactive.
+    !! Halfplane normals defining A: each vi·q ≥ 0.  Zero vector = inactive.
     real(RK), intent(in) :: r1, r2
-    !! Radial bounds: \( r_1 \le |q| \le r_2\). Placeholder: r1=0, r2=1.
+    !! Radial bounds: r1 ≤ |q| ≤ r2.  Placeholder: r1=0, r2=1.
     real(RK), intent(in) :: tol
     !! Numerical tolerance.
     real(RK), intent(out) :: ub
-    !! Upper bound on \(\max_{q\in A} q^\top K q\).
+    !! Upper bound on max_{q∈A} q^T K q.
     real(RK), intent(inout) :: W(*)
-    !! Working memory; at least 71 elements required (see W layout in doc comment).
+    !! Working memory; at least 95 elements required (see W layout in doc comment).
     real(RK), intent(out), optional :: q_out(4)
     !! Optional: on exit, the feasible quaternion achieving ub.
-    real(RK) :: cs_loc(4, 6)
+    integer(IK), parameter :: CS_OFF = 71_IK  ! cs_loc(4,6) stored at W(CS_OFF+1:CS_OFF+24)
     integer(IK) :: i, j, jj, kk, ii, n_cs
     logical :: ok
 
-    ! Pack active halfplane constraints; skip zero-norm vectors.
-    n_cs = 0_IK; cs_loc = ZERO
-    if (ANY(a1 /= ZERO)) then; n_cs = n_cs + 1_IK; cs_loc(:, n_cs) = a1; end if
-    if (ANY(a2 /= ZERO)) then; n_cs = n_cs + 1_IK; cs_loc(:, n_cs) = a2; end if
-    if (ANY(b1 /= ZERO)) then; n_cs = n_cs + 1_IK; cs_loc(:, n_cs) = b1; end if
-    if (ANY(b2 /= ZERO)) then; n_cs = n_cs + 1_IK; cs_loc(:, n_cs) = b2; end if
-    if (ANY(c1 /= ZERO)) then; n_cs = n_cs + 1_IK; cs_loc(:, n_cs) = c1; end if
-    if (ANY(c2 /= ZERO)) then; n_cs = n_cs + 1_IK; cs_loc(:, n_cs) = c2; end if
+    ! Pack active halfplane constraints into W(CS_OFF+1:CS_OFF+24); skip zero-norm vectors.
+    n_cs = 0_IK; W(CS_OFF + 1:CS_OFF + 24) = ZERO
+    if (ANY(a1 /= ZERO)) then; n_cs = n_cs + 1_IK; W(CS_OFF + 4 * n_cs - 3:CS_OFF + 4 * n_cs) = a1; end if
+    if (ANY(a2 /= ZERO)) then; n_cs = n_cs + 1_IK; W(CS_OFF + 4 * n_cs - 3:CS_OFF + 4 * n_cs) = a2; end if
+    if (ANY(b1 /= ZERO)) then; n_cs = n_cs + 1_IK; W(CS_OFF + 4 * n_cs - 3:CS_OFF + 4 * n_cs) = b1; end if
+    if (ANY(b2 /= ZERO)) then; n_cs = n_cs + 1_IK; W(CS_OFF + 4 * n_cs - 3:CS_OFF + 4 * n_cs) = b2; end if
+    if (ANY(c1 /= ZERO)) then; n_cs = n_cs + 1_IK; W(CS_OFF + 4 * n_cs - 3:CS_OFF + 4 * n_cs) = c1; end if
+    if (ANY(c2 /= ZERO)) then; n_cs = n_cs + 1_IK; W(CS_OFF + 4 * n_cs - 3:CS_OFF + 4 * n_cs) = c2; end if
 
     ub = -HUGE(ub)
     if (PRESENT(q_out)) q_out = V(:, 4)
     if (n_cs == 0_IK) then
       ub = lam(4); return
     end if
-    ! Unconstrained maximizer: |V(:,4)|=1; radial check r1 <= 1 <= r2.
+    ! Unconstrained maximizers: check all 4 eigenvectors (KKT interior critical points).
+    ! The global unconstrained max is V(:,4), but if V(:,4) is infeasible, V(:,3..1)
+    ! can be the constrained maximum as interior KKT points.
     if (r1 <= ONE .and. ONE <= r2) then
-      call try_q(V(:, 4), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+      call try_q(V(:, 4), K, W(CS_OFF + 1), n_cs, tol, ub, W(40), q_out)
       if (ub >= lam(4) - tol) return
+      call try_q(V(:, 3), K, W(CS_OFF + 1), n_cs, tol, ub, W(40), q_out)
+      call try_q(V(:, 2), K, W(CS_OFF + 1), n_cs, tol, ub, W(40), q_out)
+      call try_q(V(:, 1), K, W(CS_OFF + 1), n_cs, tol, ub, W(40), q_out)
     end if
 
     W(39) = tol * tol
     W(38) = -HUGE(ub)
     do j = 1, n_cs
-      call constraint_null_basis(cs_loc(:, j), W(39), W(1), ok)
+      call constraint_null_basis(W(CS_OFF + 4 * (j - 1) + 1), W(39), W(1), ok)
       if (.not. ok) cycle
       ! Compute KU(4,3) into W(40:51): KU(ii,jj) = K(ii,:) . U(:,jj)
       do jj = 1, 3
@@ -494,7 +522,7 @@ contains
                        + W(8 + ii) * W(24 + 3 * (i - 1) + 3)
         end do
         if (r1 <= ONE .and. ONE <= r2) then
-          call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+          call try_q(W(34), K, W(CS_OFF + 1), n_cs, tol, ub, W(40), q_out)
           if (ub >= lam(4) - tol) return
         end if
       end do
@@ -504,10 +532,10 @@ contains
     if (n_cs >= 2) then
       do j = 1, n_cs - 1
         do kk = j + 1, n_cs
-          call edge_candidate(K, cs_loc(:, j), cs_loc(:, kk), W(39), W(34), W(40))
+          call edge_candidate(K, W(CS_OFF + 4 * (j - 1) + 1), W(CS_OFF + 4 * (kk - 1) + 1), W(39), W(34), W(40))
           call dot_product_4(W(34), W(34), W(40))  ! W(40) = |q|^2
-          if (W(40) > HALF .and. W(40) >= r1 * r1 .and. W(40) <= r2 * r2) then
-            call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+          if (W(40) > HALF .and. W(40) >= r1 * r1 .and. W(40) <= r2 * r2 + tol) then
+            call try_q(W(34), K, W(CS_OFF + 1), n_cs, tol, ub, W(40), q_out)
             if (ub >= lam(4) - tol) return
           end if
         end do
@@ -518,11 +546,11 @@ contains
       do j = 1, n_cs - 2
         do jj = j + 1, n_cs - 1
           do kk = jj + 1, n_cs
-            call vertex_candidate(cs_loc(:, j), cs_loc(:, jj), &
-                &                  cs_loc(:, kk), W(39), W(34), W(40))
+            call vertex_candidate(W(CS_OFF + 4 * (j - 1) + 1), W(CS_OFF + 4 * (jj - 1) + 1), &
+                &                  W(CS_OFF + 4 * (kk - 1) + 1), W(39), W(34), W(40))
             call dot_product_4(W(34), W(34), W(40))  ! W(40) = |q|^2
-            if (W(40) > HALF .and. W(40) >= r1 * r1 .and. W(40) <= r2 * r2) then
-              call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+            if (W(40) > HALF .and. W(40) >= r1 * r1 .and. W(40) <= r2 * r2 + tol) then
+              call try_q(W(34), K, W(CS_OFF + 1), n_cs, tol, ub, W(40), q_out)
               if (ub >= lam(4) - tol) return
             end if
           end do
@@ -531,17 +559,28 @@ contains
     end if
   end subroutine constrained_upper
 
+!| Inquire function for memory size of constrained_upper.
+  pure elemental function constrained_upper_nc_worksize() result(res)
+    integer(IK) :: res
+    !! The minimum memory size required by constrained_upper.
+    res = 71
+  end function constrained_upper_nc_worksize
+
 !| Generalized constrained upper bound: accepts normals(4,n_cs_in) directly (up to 20).
-!  Same algorithm as constrained_upper but without the 6-constraint limit.
+!  Same algorithm as constrained_upper_flat but without the 6-constraint limit.
 !  Used by so3_cuf_bb to accumulate constraints across DFS levels.
-  pure subroutine constrained_upper_nc(K, lam, V, normals, n_cs_in, r1, r2, tol, ub, W)
+  pure subroutine constrained_upper_nc(K, lam, V, normals, n_cs_in, r1, r2, tol, ub, W, q_out)
     real(RK), intent(in)    :: K(4, 4), lam(4), V(4, 4)
     real(RK), intent(in)    :: normals(4, *)
     integer(IK), intent(in) :: n_cs_in
     real(RK), intent(in)    :: r1, r2, tol
     real(RK), intent(out)   :: ub
     real(RK), intent(inout) :: W(*)
-    integer(IK), parameter :: N_CS_MAX = 20
+    real(RK), intent(out), optional :: q_out(4)
+    ! N_CS_MAX must be >= MAX_NCS_CUF (mod_so3_bb.f90).
+    ! C(N,3) vertex checks: N=20 → 1140, N=100 → 161700. Deep nodes are rare with
+    ! unconditional undo (degenerate) so the average n_cs stays small in practice.
+    integer(IK), parameter :: N_CS_MAX = 100
     real(RK) :: cs_loc(4, N_CS_MAX)
     integer(IK) :: i, j, jj, kk, ii, n_cs
     logical :: ok
@@ -550,12 +589,16 @@ contains
     cs_loc(:, 1:n_cs) = normals(:, 1:n_cs)
 
     ub = -HUGE(ub)
+    if (PRESENT(q_out)) q_out = V(:, 4)
     if (n_cs == 0_IK) then
       ub = lam(4); return
     end if
     if (r1 <= ONE .and. ONE <= r2) then
-      call try_q(V(:, 4), K, cs_loc, n_cs, tol, ub, W(40))
+      call try_q(V(:, 4), K, cs_loc, n_cs, tol, ub, W(40), q_out)
       if (ub >= lam(4) - tol) return
+      call try_q(V(:, 3), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+      call try_q(V(:, 2), K, cs_loc, n_cs, tol, ub, W(40), q_out)
+      call try_q(V(:, 1), K, cs_loc, n_cs, tol, ub, W(40), q_out)
     end if
 
     W(39) = tol * tol
@@ -585,7 +628,7 @@ contains
                        + W(8 + ii) * W(24 + 3 * (i - 1) + 3)
         end do
         if (r1 <= ONE .and. ONE <= r2) then
-          call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40))
+          call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40), q_out)
           if (ub >= lam(4) - tol) return
         end if
       end do
@@ -597,8 +640,8 @@ contains
         do kk = j + 1, n_cs
           call edge_candidate(K, cs_loc(:, j), cs_loc(:, kk), W(39), W(34), W(40))
           call dot_product_4(W(34), W(34), W(40))
-          if (W(40) > HALF .and. W(40) >= r1 * r1 .and. W(40) <= r2 * r2) then
-            call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40))
+          if (W(40) > HALF .and. W(40) >= r1 * r1 .and. W(40) <= r2 * r2 + tol) then
+            call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40), q_out)
             if (ub >= lam(4) - tol) return
           end if
         end do
@@ -612,8 +655,8 @@ contains
             call vertex_candidate(cs_loc(:, j), cs_loc(:, jj), &
                 &                  cs_loc(:, kk), W(39), W(34), W(40))
             call dot_product_4(W(34), W(34), W(40))
-            if (W(40) > HALF .and. W(40) >= r1 * r1 .and. W(40) <= r2 * r2) then
-              call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40))
+            if (W(40) > HALF .and. W(40) >= r1 * r1 .and. W(40) <= r2 * r2 + tol) then
+              call try_q(W(34), K, cs_loc, n_cs, tol, ub, W(40), q_out)
               if (ub >= lam(4) - tol) return
             end if
           end do
