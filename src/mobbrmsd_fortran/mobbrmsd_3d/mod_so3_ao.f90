@@ -32,7 +32,7 @@
 module mod_so3_ao
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_dimspec_functions, only: DD
-  use mod_constrained_rotation, only: build_K, eigh4
+  use mod_constrained_rotation, only: build_K, eigh4_K10, qtKq
   implicit none
   private
   public :: so3_ao_run, so3_ao_memsize_r, so3_ao_memsize_i
@@ -104,7 +104,7 @@ contains
 
     integer(IK) :: it, k, ia, ib, off_k, nmol_k, koff
     real(RK)    :: q_cur(4), q_new(4), q_cjg(4)
-    real(RK)    :: K_tot(4, 4), Kij(4, 4), Cij(3, 3), lam4(4), V4(4, 4)
+    real(RK)    :: K_tot(10), Kij(10), Cij(3, 3), lam4(4), V4(4, 4)
     real(RK)    :: val_new, val_lcl, W_e4(40)
 
     associate( &
@@ -151,7 +151,7 @@ contains
         koff = koff + kind_cl(k) * nmol_k
       end do
 
-      call eigh4(K_tot, lam4, V4, W_e4)
+      call eigh4_K10(K_tot, lam4, V4, W_e4)
       q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
       val_new = lam4(4)
 
@@ -215,9 +215,9 @@ contains
   pure subroutine ao_eval_one(Cij, q_c, val)
     real(RK), intent(in)  :: Cij(3, 3), q_c(4)
     real(RK), intent(out) :: val
-    real(RK) :: Kij(4, 4)
+    real(RK) :: Kij(10)
     call build_K(Cij, Kij)
-    val = DOT_PRODUCT(q_c, MATMUL(Kij, q_c))
+    val = qtKq(Kij, q_c)
   end subroutine ao_eval_one
 
   !! Solve minimisation LAP on `Fa(1..nm, 1..nm)` with leading dimension `max_nmol`.

@@ -34,7 +34,7 @@
 !  - `S(*)` 窶・integer state: best permutation (1-indexed position for each mol)
 module mod_so3_bb
   use mod_dimspec_functions, only: D, DD, compute_com
-  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper_flat, constrained_upper_nc
+  use mod_constrained_rotation, only: build_K, eigh4_K10, qtKq, constrained_upper_flat, constrained_upper_nc
   ! mod_Hungarian is NOT imported here: gfortran 10.x cannot access PURE module
   ! procedures via only:, and without only: generates wrong calling conventions.
   ! Private copies bb_get_piv / bb_hungarian_perm are embedded below instead.
@@ -516,7 +516,7 @@ contains
     real(RK), intent(in)    :: W(*), q_c(4)
     real(RK), intent(out)   :: Fa(MAX_NMOL, MAX_NMOL)
     integer(IK) :: nsym, cb_k, cl_k, woff, ia, ib, s, addr
-    real(RK)    :: Kij(4, 4), Cij(3, 3), val_s, val_max
+    real(RK)    :: Kij(10), Cij(3, 3), val_s, val_max
     nsym = kind_nsym(q, k)
     cb_k = xcov_cb(q, k)
     cl_k = xcov_cl(q, k)
@@ -528,7 +528,7 @@ contains
           addr = woff + cl_k * (rem_pos(ib) - 1) + cb_k * (rem_mols(ia) - 1) + 9 * (s - 1) + 1
           Cij = RESHAPE(W(addr:addr + 8), [3, 3])
           call build_K(Cij, Kij)
-          val_s = DOT_PRODUCT(q_c, MATMUL(Kij, q_c))
+          val_s = qtKq(Kij, q_c)
           if (val_s > val_max) val_max = val_s
         end do
         Fa(ia, ib) = -val_max
@@ -729,9 +729,9 @@ contains
     real(RK)    :: sum_sq
     real(RK)    :: Fa_inf(MAX_NMOL, MAX_NMOL)
     integer(IK) :: perm_tmp(MAX_NMOL), perm_best(MAX_NMOL)
-    real(RK)    :: Cij(3, 3), Kij(4, 4), lij(4), Vij(4, 4)
+    real(RK)    :: Cij(3, 3), Kij(10), lij(4), Vij(4, 4)
     real(RK)    :: q_cur(4), q_new(4), lam4(4), V4(4, 4)
-    real(RK)    :: K_tot(4, 4), val_new, val_best
+    real(RK)    :: K_tot(10), val_new, val_best
     real(RK)    :: r3_node(3), d_node
     real(RK)    :: cc(3), cc_norm, q0c(4), th, child_diam, ub_c
     real(RK)    :: R_c(3, 3), RA_c_flat(3, MAX_NMOL)
@@ -795,7 +795,7 @@ contains
           G_flat(off_k + ia, off_k + ib) = W(addr)
           Cij = RESHAPE(W(addr + 1:addr + 9), [3, 3])
           call build_K(Cij, Kij)
-          call eigh4(Kij, lij, Vij, W_e4)
+          call eigh4_K10(Kij, lij, Vij, W_e4)
           S_lam(off_k + ia, off_k + ib) = lij(4)
         end do
       end do
@@ -887,7 +887,7 @@ contains
             end do
             perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
           end do
-          call eigh4(K_tot, lam4, V4, W_e4)
+          call eigh4_K10(K_tot, lam4, V4, W_e4)
           q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
           val_new = lam4(4)
           if (val_new > val_best) then
@@ -1058,7 +1058,7 @@ contains
               end do
               perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
             end do
-            call eigh4(K_tot, lam4, V4, W_e4)
+            call eigh4_K10(K_tot, lam4, V4, W_e4)
             q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
             val_new = lam4(4)
             if (val_new > val_best + ISO_TOL) then
@@ -1511,15 +1511,15 @@ contains
     integer(IK) :: mols_k(MAX_NMOL), pos_k(MAX_NMOL), perm_k(MAX_NMOL)
     real(RK)    :: Fa_k(MAX_NMOL, MAX_NMOL)
     real(RK)    :: q_cur(4), q_new(4), lam4_ws(4), V4_ws(4, 4)
-    real(RK)    :: K_tot(4, 4), val_new, val_best
+    real(RK)    :: K_tot(10), val_new, val_best
     integer(IK) :: perm_tmp(MAX_NMOL), perm_best(MAX_NMOL), perm_prev(MAX_NMOL)
-    real(RK)    :: q_cjg(4), Cij_ws(3, 3), Kij_ws(4, 4), W_e4(40), W_cu(95), cs_pad(4, 6)
+    real(RK)    :: q_cjg(4), Cij_ws(3, 3), Kij_ws(10), W_e4(40), W_cu(95), cs_pad(4, 6)
 
     ! DFS stack frame locals
     integer(IK) :: stkp
     real(RK)    :: fr_norm(4, SO3_DFS_MAX_CS)
     integer(IK) :: fr_ncs, fr_sd, fr_slvl, fr_nr
-    real(RK)    :: fr_Kp(4, 4)
+    real(RK)    :: fr_Kp(10)
     integer(IK) :: fr_rm(MAX_NMOL), fr_rp(MAX_NMOL), fr_pm(MAX_NMOL)
     logical     :: fr_faok
     real(RK)    :: fr_Fa(MAX_NMOL, MAX_NMOL)
@@ -1539,14 +1539,14 @@ contains
     real(RK)    :: Fa_no_mol(MAX_NMOL, MAX_NMOL), Fa_ch(MAX_NMOL, MAX_NMOL)
     real(RK)    :: Fa_neg(MAX_NMOL, MAX_NMOL), Wh(2 * MAX_NMOL + 10)
     integer(IK) :: prm_rem(MAX_NMOL)
-    real(RK)    :: Kadd(4, 4), Cij(3, 3), Kij(4, 4)
+    real(RK)    :: Kadd(10), Cij(3, 3), Kij(10)
     integer(IK) :: ka, ia_loc, ib_loc, addr
     integer(IK) :: k, off_k, nmol_k, woff_k, cb_k, cl_k
     real(RK)    :: Fa_init(MAX_NMOL, MAX_NMOL)
     real(RK)    :: norm_hem(4, 1)
     logical     :: use_greedy
     integer(IK) :: isym, pos_g
-    real(RK)    :: lam_pair, Kij_best(4, 4)
+    real(RK)    :: lam_pair, Kij_best(10)
     real(RK)    :: vc_arg, vuc_arg, vd_arg   ! cutoff/ub_cutoff/difflim in val domain
 
     ! --- 1. Setup per-kind lookup tables ---
@@ -1619,12 +1619,12 @@ contains
                + kind_cb_arr(ka)*(ia_loc - 1) + DD*(isym - 1) + 1
           Cij_ws = RESHAPE(W(addr:addr + 8), [3, 3])
           call build_K(Cij_ws, Kij_ws)
-          call eigh4(Kij_ws, lam4_ws, V4_ws, W_e4)
+          call eigh4_K10(Kij_ws, lam4_ws, V4_ws, W_e4)
           if (lam4_ws(4) > lam_pair) then; lam_pair = lam4_ws(4); Kij_best = Kij_ws; end if
         end do
         K_tot = K_tot + Kij_best
       end do
-      call eigh4(K_tot, lam4_ws, V4_ws, W_e4)
+      call eigh4_K10(K_tot, lam4_ws, V4_ws, W_e4)
       q_best = V4_ws(:, 4); if (q_best(1) < RZERO) q_best = -q_best
       val_best = lam4_ws(4)
       do ia = 1, ntot; perm_best(ia) = flat_local_arr(prm_rem(ia)); end do
@@ -1646,7 +1646,7 @@ contains
     wr = w_dfs                            ! frame 1: wr+1..wr+RFRAME
     si = s_dfs + 2_IK                     ! frame 1: si+IO_NCS..
     W(wr + 1 : wr + 4) = [RONE, RZERO, RZERO, RZERO]
-    W(wr + SO3_DFS_RO_KPREF + 1 : wr + SO3_DFS_RO_KPREF + 16) = RZERO
+    W(wr + SO3_DFS_RO_KPREF + 1 : wr + SO3_DFS_RO_KPREF + 10) = RZERO
     if (ntot > 0) W(wr + SO3_DFS_RO_FA + 1 : wr + SO3_DFS_RO_FA + ntot * ntot) = &
         RESHAPE(Fa_init(1:ntot, 1:ntot), [ntot * ntot])
     S(si + SO3_DFS_IO_NCS)  = 1_IK
@@ -1673,7 +1673,7 @@ contains
       fr_slvl = S(si + SO3_DFS_IO_SLVL)
       fr_faok = (S(si + SO3_DFS_IO_FAOK) /= 0_IK)
       fr_norm(:, 1:fr_ncs) = RESHAPE(W(wr + 1 : wr + 4 * fr_ncs), [4, fr_ncs])
-      fr_Kp = RESHAPE(W(wr + SO3_DFS_RO_KPREF + 1 : wr + SO3_DFS_RO_KPREF + 16), [4, 4])
+      fr_Kp = W(wr + SO3_DFS_RO_KPREF + 1 : wr + SO3_DFS_RO_KPREF + 10)
       if (fr_nr > 0) then
         fr_rm(1:fr_nr) = S(si + SO3_DFS_IO_REMM : si + SO3_DFS_IO_REMM + fr_nr - 1)
         fr_rp(1:fr_nr) = S(si + SO3_DFS_IO_REMP : si + SO3_DFS_IO_REMP + fr_nr - 1)
@@ -1697,7 +1697,7 @@ contains
 
       ! Compute upper bound: UB = cu_prefix + xL_rem
       if (fr_slvl > 0) then
-        call eigh4(fr_Kp, lam4, V4, W_e4)
+        call eigh4_K10(fr_Kp, lam4, V4, W_e4)
         call constrained_upper_flat(fr_Kp, lam4, V4, &
             cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
             RZERO, RONE, TOL, cu_pref, W_cu)
@@ -1763,7 +1763,7 @@ contains
           call build_K(Cij, Kij)
           K_tot  = K_tot + Kij
         end do
-        call eigh4(K_tot, lam4, V4, W_e4)
+        call eigh4_K10(K_tot, lam4, V4, W_e4)
         val_leaf = lam4(4)
 
         ! Update global best if this Kabsch value exceeds the current UB
@@ -1820,7 +1820,7 @@ contains
       si_p = s_dfs + 2_IK + (stkp - 1_IK) * SO3_DFS_IFRAME
       W(wr_p + 1 : wr_p + 4 * fr_ncs)        = RESHAPE(fr_norm(:, 1:fr_ncs), [4 * fr_ncs])
       W(wr_p + 4 * fr_ncs + 1 : wr_p + 4 * (fr_ncs + 1)) = new_norm
-      W(wr_p + SO3_DFS_RO_KPREF + 1 : wr_p + SO3_DFS_RO_KPREF + 16) = RESHAPE(fr_Kp, [16])
+      W(wr_p + SO3_DFS_RO_KPREF + 1 : wr_p + SO3_DFS_RO_KPREF + 10) = fr_Kp
       S(si_p + SO3_DFS_IO_NCS)  = fr_ncs + 1_IK
       S(si_p + SO3_DFS_IO_SD)   = fr_sd + 1_IK
       S(si_p + SO3_DFS_IO_NREM) = n_rem_in
@@ -1863,7 +1863,7 @@ contains
     integer(IK) :: stkp
     real(RK)    :: fr_norm(4, SO3_DFS_MAX_CS)
     integer(IK) :: fr_ncs, fr_sd, fr_slvl, fr_nr
-    real(RK)    :: fr_Kp(4, 4)
+    real(RK)    :: fr_Kp(10)
     integer(IK) :: fr_rm(MAX_NMOL), fr_rp(MAX_NMOL), fr_pm(MAX_NMOL)
     logical     :: fr_faok
     real(RK)    :: fr_Fa(MAX_NMOL, MAX_NMOL)
@@ -1881,7 +1881,7 @@ contains
     real(RK)    :: Fa_no_mol(MAX_NMOL, MAX_NMOL), Fa_ch(MAX_NMOL, MAX_NMOL)
     real(RK)    :: Fa_neg(MAX_NMOL, MAX_NMOL), Wh(2 * MAX_NMOL + 10)
     integer(IK) :: prm_rem(MAX_NMOL)
-    real(RK)    :: Kadd(4, 4), Cij(3, 3), Kij(4, 4)
+    real(RK)    :: Kadd(10), Cij(3, 3), Kij(10)
     integer(IK) :: ka, ia_loc, ib_loc, addr
     integer(IK) :: k, off_k, nmol_k, woff_k, cb_k, cl_k
     real(RK)    :: val_best
@@ -1943,7 +1943,7 @@ contains
       fr_slvl = S(si + SO3_DFS_IO_SLVL)
       fr_faok = (S(si + SO3_DFS_IO_FAOK) /= 0_IK)
       fr_norm(:, 1:fr_ncs) = RESHAPE(W(wr + 1 : wr + 4 * fr_ncs), [4, fr_ncs])
-      fr_Kp = RESHAPE(W(wr + SO3_DFS_RO_KPREF + 1 : wr + SO3_DFS_RO_KPREF + 16), [4, 4])
+      fr_Kp = W(wr + SO3_DFS_RO_KPREF + 1 : wr + SO3_DFS_RO_KPREF + 10)
       if (fr_nr > 0) then
         fr_rm(1:fr_nr) = S(si + SO3_DFS_IO_REMM : si + SO3_DFS_IO_REMM + fr_nr - 1)
         fr_rp(1:fr_nr) = S(si + SO3_DFS_IO_REMP : si + SO3_DFS_IO_REMP + fr_nr - 1)
@@ -1965,7 +1965,7 @@ contains
       end if
 
       if (fr_slvl > 0) then
-        call eigh4(fr_Kp, lam4, V4, W_e4)
+        call eigh4_K10(fr_Kp, lam4, V4, W_e4)
         call constrained_upper_flat(fr_Kp, lam4, V4, &
             cs_pad(:,1), cs_pad(:,2), cs_pad(:,3), cs_pad(:,4), cs_pad(:,5), cs_pad(:,6), &
             RZERO, RONE, TOL, cu_pref, W_cu)
@@ -2038,7 +2038,7 @@ contains
           wr_c = w_dfs + (stkp - 1_IK) * SO3_DFS_RFRAME
           si_c = s_dfs + 2_IK + (stkp - 1_IK) * SO3_DFS_IFRAME
           W(wr_c + 1 : wr_c + 4 * fr_ncs) = RESHAPE(fr_norm(:, 1:fr_ncs), [4 * fr_ncs])
-          W(wr_c + SO3_DFS_RO_KPREF + 1 : wr_c + SO3_DFS_RO_KPREF + 16) = RESHAPE(fr_Kp + Kadd, [16])
+          W(wr_c + SO3_DFS_RO_KPREF + 1 : wr_c + SO3_DFS_RO_KPREF + 10) = fr_Kp + Kadd
           if (nr_next > 0) then
             W(wr_c + SO3_DFS_RO_FA + 1 : wr_c + SO3_DFS_RO_FA + nr_next * nr_next) = &
                 RESHAPE(Fa_ch(1:nr_next, 1:nr_next), [nr_next * nr_next])
@@ -2103,7 +2103,7 @@ contains
       si_p = s_dfs + 2_IK + (stkp - 1_IK) * SO3_DFS_IFRAME
       W(wr_p + 1 : wr_p + 4 * fr_ncs)        = RESHAPE(fr_norm(:, 1:fr_ncs), [4 * fr_ncs])
       W(wr_p + 4 * fr_ncs + 1 : wr_p + 4 * (fr_ncs + 1)) = new_norm
-      W(wr_p + SO3_DFS_RO_KPREF + 1 : wr_p + SO3_DFS_RO_KPREF + 16) = RESHAPE(fr_Kp, [16])
+      W(wr_p + SO3_DFS_RO_KPREF + 1 : wr_p + SO3_DFS_RO_KPREF + 10) = fr_Kp
       S(si_p + SO3_DFS_IO_NCS)  = fr_ncs + 1_IK
       S(si_p + SO3_DFS_IO_SD)   = fr_sd + 1_IK
       S(si_p + SO3_DFS_IO_NREM) = n_rem_in
@@ -2247,9 +2247,9 @@ contains
     real(RK)    :: ub_node                        ! tight CUF upper bound on current node
     real(RK)    :: W_cu_dfs(71)                  ! workspace for constrained_upper_nc in DFS
     integer(IK) :: perm_tmp(MAX_NMOL), perm_prev(MAX_NMOL), perm_best(MAX_NMOL)
-    real(RK)    :: Cij(3, 3), Kij(4, 4)
+    real(RK)    :: Cij(3, 3), Kij(10)
     real(RK)    :: q_cur(4), q_cjg(4), q_new(4), lam4(4), V4(4, 4), V4_initial(4, 4)
-    real(RK)    :: K_tot(4, 4), K_tot_ch(4, 4), lam4_ch(4), V4_ch(4, 4), W_e4_ch(40)
+    real(RK)    :: K_tot(10), K_tot_ch(10), lam4_ch(4), V4_ch(4, 4), W_e4_ch(40)
     real(RK)    :: val_best, val_new, par_ub, ub_ch, sum_sq
     real(RK)    :: W_e4(40)
     logical     :: all_napm1
@@ -2262,7 +2262,7 @@ contains
     ! Precomputed K, lam, V for each pair (ia, ib): computed once before DFS.
     ! Saves repeated eigh4 calls vs recomputing inside so3_cs_build_fa per node.
     ! Heap-allocated to avoid stack overflow for large nmol (nmol=20 → ~200 KB on stack).
-    real(RK),    allocatable :: Kpre(:, :, :, :)   ! (4,4,nmol,nmol)
+    real(RK),    allocatable :: Kpre(:, :, :)       ! (10,nmol,nmol)
     real(RK),    allocatable :: lampre(:, :, :)     ! (4,nmol,nmol)
     real(RK),    allocatable :: Vpre(:, :, :, :)   ! (4,4,nmol,nmol)
     logical,     allocatable :: pair_active(:, :)  ! (nmol,nmol) true if same kind
@@ -2357,7 +2357,7 @@ contains
             end do
             perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
           end do
-          call eigh4(K_tot, lam4, V4, W_e4)
+          call eigh4_K10(K_tot, lam4, V4, W_e4)
           q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
           val_new = lam4(4)
           if (val_new > val_best) then
@@ -2384,7 +2384,7 @@ contains
     !   These depend only on the cross-covariance W, which is fixed throughout
     !   the DFS.  Sharing them across all 16 children per node saves 15/16 of
     !   the eigh4 calls that so3_cs_build_fa would otherwise repeat per child.
-    allocate(Kpre(4, 4, nmol_total, nmol_total))
+    allocate(Kpre(10, nmol_total, nmol_total))
     allocate(lampre(4, nmol_total, nmol_total))
     allocate(Vpre(4, 4, nmol_total, nmol_total))
     allocate(pair_active(nmol_total, nmol_total))
@@ -2402,8 +2402,8 @@ contains
         ! nsym=1 assumed; general nsym handled by taking the max below
         addr = woff_k + cl_k*(ib_loc - 1) + cb_k*(ia_loc - 1) + 1
         Cij  = RESHAPE(W(addr : addr + DD - 1), [3, 3])
-        call build_K(Cij, Kpre(:, :, ia, ib))
-        call eigh4(Kpre(:, :, ia, ib), lampre(:, ia, ib), Vpre(:, :, ia, ib), W_e4)
+        call build_K(Cij, Kpre(:, ia, ib))
+        call eigh4_K10(Kpre(:, ia, ib), lampre(:, ia, ib), Vpre(:, :, ia, ib), W_e4)
         pair_active(ia, ib) = .true.
         if (kind_nsym_arr(kb) > 1_IK) then
           ! For nsym>1 symmetry copies, keep the K that gives the highest
@@ -2459,7 +2459,7 @@ contains
             if (.not. pair_active(ia, ib)) then
               Fa_cuf(ia, ib) = lampre(4, ia, ib)
             else
-              call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+              call constrained_upper_nc(Kpre(:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
                                          cs_child, 4_IK, RZERO, RONE, ISO_TOL, &
                                          Fa_cuf(ia, ib), W_cu_dfs)
             end if
@@ -2485,10 +2485,10 @@ contains
         do k = 1, nkind
           off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
           do ia = 1, nmol_k
-            K_tot_ch = K_tot_ch + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+            K_tot_ch = K_tot_ch + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
           end do
         end do
-        call eigh4(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
+        call eigh4_K10(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
 
         ! CUF LB: max_{q ∈ CS} q^T K_tot q.  q_hint_ch = argmax ∈ CS → AO start.
         ! ub_node = achievable val in CS for sigma_LAP → valid LB on node optimum.
@@ -2515,7 +2515,7 @@ contains
           do ib_ao = 1, nmol_total
             do ia_ao = 1, nmol_total
               if (.not. pair_active(ia_ao, ib_ao)) cycle
-              Fa_cuf(ia_ao, ib_ao) = DOT_PRODUCT(q_cur, MATMUL(Kpre(:,:,ia_ao,ib_ao), q_cur))
+              Fa_cuf(ia_ao, ib_ao) = qtKq(Kpre(:,ia_ao,ib_ao), q_cur)
             end do
           end do
           do k = 1, nkind
@@ -2532,10 +2532,10 @@ contains
           do k = 1, nkind
             off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
             do ia = 1, nmol_k
-              K_tot_ch = K_tot_ch + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+              K_tot_ch = K_tot_ch + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
             end do
           end do
-          call eigh4(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
+          call eigh4_K10(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
           q_cur = V4_ch(:, 4)
           if (q_cur(1) < RZERO) q_cur = -q_cur
           if (lam4_ch(4) > -W(W_UPPERBOUND) + ISO_TOL) then
@@ -2603,7 +2603,7 @@ contains
           if (.not. pair_active(ia, ib)) then
             Fa_cuf(ia, ib) = lampre(4, ia, ib)
           else
-            call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+            call constrained_upper_nc(Kpre(:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
                                        cs_node, min(n_cs_node, 5_IK), RZERO, RONE, ISO_TOL, &
                                        Fa_cuf(ia, ib), W_cu_dfs)
           end if
@@ -2623,10 +2623,10 @@ contains
       do k = 1, nkind
         off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
         do ia = 1, nmol_k
-          K_tot = K_tot + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+          K_tot = K_tot + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
         end do
       end do
-      call eigh4(K_tot, lam4, V4, W_e4)
+      call eigh4_K10(K_tot, lam4, V4, W_e4)
 
       ! Constrained max of K_tot over CS: ub_node = max_{q∈CS} q^T K_tot q.
       ! q_hint_ch = argmax ∈ CS → use as radial split direction q_split_dir.
@@ -2670,7 +2670,7 @@ contains
           do ib = 1, nmol_total
             do ia = 1, nmol_total
               if (.not. pair_active(ia, ib)) cycle
-              Fa_cuf(ia, ib) = DOT_PRODUCT(q_cur, MATMUL(Kpre(:,:,ia,ib), q_cur))
+              Fa_cuf(ia, ib) = qtKq(Kpre(:,ia,ib), q_cur)
             end do
           end do
           do k = 1, nkind
@@ -2685,10 +2685,10 @@ contains
           do k = 1, nkind
             off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
             do ia = 1, nmol_k
-              K_tot = K_tot + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+              K_tot = K_tot + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
             end do
           end do
-          call eigh4(K_tot, lam4, V4, W_e4)
+          call eigh4_K10(K_tot, lam4, V4, W_e4)
           q_cur = V4(:, 4)
           if (q_cur(1) < RZERO) q_cur = -q_cur
           if (lam4(4) > -W(W_UPPERBOUND) + ISO_TOL) then
@@ -2768,7 +2768,7 @@ contains
             if (.not. pair_active(ia, ib)) then
               Fa_cuf(ia, ib) = lampre(4, ia, ib)
             else
-              call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+              call constrained_upper_nc(Kpre(:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
                                          cs_5, 5_IK, RZERO, RONE, ISO_TOL, &
                                          Fa_cuf(ia, ib), W_cu_dfs)
             end if
@@ -2859,7 +2859,7 @@ contains
                 if (.not. pair_active(ia, ib)) then
                   Fa_cuf(ia, ib) = lampre(4, ia, ib)
                 else
-                  call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+                  call constrained_upper_nc(Kpre(:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
                                              cs_5, 5_IK, RZERO, RONE, ISO_TOL, &
                                              Fa_cuf(ia, ib), W_cu_dfs)
                 end if
@@ -2982,9 +2982,9 @@ contains
     real(RK)    :: ub_node                        ! tight CUF upper bound on current node
     real(RK)    :: W_cu_dfs(71)                  ! workspace for constrained_upper_nc in DFS
     integer(IK) :: perm_tmp(MAX_NMOL), perm_prev(MAX_NMOL), perm_best(MAX_NMOL)
-    real(RK)    :: Cij(3, 3), Kij(4, 4)
+    real(RK)    :: Cij(3, 3), Kij(10)
     real(RK)    :: q_cur(4), q_cjg(4), q_new(4), lam4(4), V4(4, 4), V4_initial(4, 4)
-    real(RK)    :: K_tot(4, 4), K_tot_ch(4, 4), lam4_ch(4), V4_ch(4, 4), W_e4_ch(40)
+    real(RK)    :: K_tot(10), K_tot_ch(10), lam4_ch(4), V4_ch(4, 4), W_e4_ch(40)
     real(RK)    :: val_best, val_new, par_ub, ub_ch, sum_sq
     real(RK)    :: W_e4(40)
     logical     :: all_napm1
@@ -2997,7 +2997,7 @@ contains
     ! Precomputed K, lam, V for each pair (ia, ib): computed once before DFS.
     ! Saves repeated eigh4 calls vs recomputing inside so3_cs_build_fa per node.
     ! Heap-allocated to avoid stack overflow for large nmol (nmol=20 → ~200 KB on stack).
-    real(RK),    allocatable :: Kpre(:, :, :, :)   ! (4,4,nmol,nmol)
+    real(RK),    allocatable :: Kpre(:, :, :)       ! (10,nmol,nmol)
     real(RK),    allocatable :: lampre(:, :, :)     ! (4,nmol,nmol)
     real(RK),    allocatable :: Vpre(:, :, :, :)   ! (4,4,nmol,nmol)
     logical,     allocatable :: pair_active(:, :)  ! (nmol,nmol) true if same kind
@@ -3092,7 +3092,7 @@ contains
             end do
             perm_tmp(off_k + 1:off_k + nmol_k) = perm_k(1:nmol_k)
           end do
-          call eigh4(K_tot, lam4, V4, W_e4)
+          call eigh4_K10(K_tot, lam4, V4, W_e4)
           q_new   = V4(:, 4); if (q_new(1) < RZERO) q_new = -q_new
           val_new = lam4(4)
           if (val_new > val_best) then
@@ -3119,7 +3119,7 @@ contains
     !   These depend only on the cross-covariance W, which is fixed throughout
     !   the DFS.  Sharing them across all 16 children per node saves 15/16 of
     !   the eigh4 calls that so3_cs_build_fa would otherwise repeat per child.
-    allocate(Kpre(4, 4, nmol_total, nmol_total))
+    allocate(Kpre(10, nmol_total, nmol_total))
     allocate(lampre(4, nmol_total, nmol_total))
     allocate(Vpre(4, 4, nmol_total, nmol_total))
     allocate(pair_active(nmol_total, nmol_total))
@@ -3137,8 +3137,8 @@ contains
         ! nsym=1 assumed; general nsym handled by taking the max below
         addr = woff_k + cl_k*(ib_loc - 1) + cb_k*(ia_loc - 1) + 1
         Cij  = RESHAPE(W(addr : addr + DD - 1), [3, 3])
-        call build_K(Cij, Kpre(:, :, ia, ib))
-        call eigh4(Kpre(:, :, ia, ib), lampre(:, ia, ib), Vpre(:, :, ia, ib), W_e4)
+        call build_K(Cij, Kpre(:, ia, ib))
+        call eigh4_K10(Kpre(:, ia, ib), lampre(:, ia, ib), Vpre(:, :, ia, ib), W_e4)
         pair_active(ia, ib) = .true.
         if (kind_nsym_arr(kb) > 1_IK) then
           ! For nsym>1 symmetry copies, keep the K that gives the highest
@@ -3194,7 +3194,7 @@ contains
             if (.not. pair_active(ia, ib)) then
               Fa_cuf(ia, ib) = lampre(4, ia, ib)
             else
-              call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+              call constrained_upper_nc(Kpre(:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
                                          cs_child, 4_IK, RZERO, RONE, ISO_TOL, &
                                          Fa_cuf(ia, ib), W_cu_dfs)
             end if
@@ -3220,10 +3220,10 @@ contains
         do k = 1, nkind
           off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
           do ia = 1, nmol_k
-            K_tot_ch = K_tot_ch + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+            K_tot_ch = K_tot_ch + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
           end do
         end do
-        call eigh4(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
+        call eigh4_K10(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
 
         ! CUF LB: max_{q ∈ CS} q^T K_tot q.  q_hint_ch = argmax ∈ CS → AO start.
         ! ub_node = achievable val in CS for sigma_LAP → valid LB on node optimum.
@@ -3250,7 +3250,7 @@ contains
           do ib_ao = 1, nmol_total
             do ia_ao = 1, nmol_total
               if (.not. pair_active(ia_ao, ib_ao)) cycle
-              Fa_cuf(ia_ao, ib_ao) = DOT_PRODUCT(q_cur, MATMUL(Kpre(:,:,ia_ao,ib_ao), q_cur))
+              Fa_cuf(ia_ao, ib_ao) = qtKq(Kpre(:,ia_ao,ib_ao), q_cur)
             end do
           end do
           do k = 1, nkind
@@ -3267,10 +3267,10 @@ contains
           do k = 1, nkind
             off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
             do ia = 1, nmol_k
-              K_tot_ch = K_tot_ch + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+              K_tot_ch = K_tot_ch + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
             end do
           end do
-          call eigh4(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
+          call eigh4_K10(K_tot_ch, lam4_ch, V4_ch, W_e4_ch)
           q_cur = V4_ch(:, 4)
           if (q_cur(1) < RZERO) q_cur = -q_cur
           if (lam4_ch(4) > -W(W_UPPERBOUND) + ISO_TOL) then
@@ -3338,7 +3338,7 @@ contains
           if (.not. pair_active(ia, ib)) then
             Fa_cuf(ia, ib) = lampre(4, ia, ib)
           else
-            call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+            call constrained_upper_nc(Kpre(:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
                                        cs_node, min(n_cs_node, 5_IK), RZERO, RONE, ISO_TOL, &
                                        Fa_cuf(ia, ib), W_cu_dfs)
           end if
@@ -3358,10 +3358,10 @@ contains
       do k = 1, nkind
         off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
         do ia = 1, nmol_k
-          K_tot = K_tot + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+          K_tot = K_tot + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
         end do
       end do
-      call eigh4(K_tot, lam4, V4, W_e4)
+      call eigh4_K10(K_tot, lam4, V4, W_e4)
 
       ! Constrained max of K_tot over CS: ub_node = max_{q∈CS} q^T K_tot q.
       ! q_hint_ch = argmax ∈ CS → use as radial split direction q_split_dir.
@@ -3405,7 +3405,7 @@ contains
           do ib = 1, nmol_total
             do ia = 1, nmol_total
               if (.not. pair_active(ia, ib)) cycle
-              Fa_cuf(ia, ib) = DOT_PRODUCT(q_cur, MATMUL(Kpre(:,:,ia,ib), q_cur))
+              Fa_cuf(ia, ib) = qtKq(Kpre(:,ia,ib), q_cur)
             end do
           end do
           do k = 1, nkind
@@ -3420,10 +3420,10 @@ contains
           do k = 1, nkind
             off_k = kind_off_arr(k); nmol_k = kind_nmol_arr(k)
             do ia = 1, nmol_k
-              K_tot = K_tot + Kpre(:,:, off_k+ia, off_k+perm_tmp(off_k+ia))
+              K_tot = K_tot + Kpre(:, off_k+ia, off_k+perm_tmp(off_k+ia))
             end do
           end do
-          call eigh4(K_tot, lam4, V4, W_e4)
+          call eigh4_K10(K_tot, lam4, V4, W_e4)
           q_cur = V4(:, 4)
           if (q_cur(1) < RZERO) q_cur = -q_cur
           if (lam4(4) > -W(W_UPPERBOUND) + ISO_TOL) then
@@ -3503,7 +3503,7 @@ contains
             if (.not. pair_active(ia, ib)) then
               Fa_cuf(ia, ib) = lampre(4, ia, ib)
             else
-              call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+              call constrained_upper_nc(Kpre(:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
                                          cs_5, 5_IK, RZERO, RONE, ISO_TOL, &
                                          Fa_cuf(ia, ib), W_cu_dfs)
             end if
@@ -3594,7 +3594,7 @@ contains
                 if (.not. pair_active(ia, ib)) then
                   Fa_cuf(ia, ib) = lampre(4, ia, ib)
                 else
-                  call constrained_upper_nc(Kpre(:,:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
+                  call constrained_upper_nc(Kpre(:,ia,ib), lampre(:,ia,ib), Vpre(:,:,ia,ib), &
                                              cs_5, 5_IK, RZERO, RONE, ISO_TOL, &
                                              Fa_cuf(ia, ib), W_cu_dfs)
                 end if

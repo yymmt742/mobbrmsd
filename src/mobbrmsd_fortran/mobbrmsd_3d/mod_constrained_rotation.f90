@@ -10,6 +10,8 @@ module mod_constrained_rotation
 
   public :: build_K
   public :: eigh4
+  public :: eigh4_K10
+  public :: qtKq
   public :: constrained_upper_flat
   public :: constrained_upper_nc
 
@@ -35,28 +37,29 @@ module mod_constrained_rotation
 
 contains
 
-!| Build the 4×4 Horn/Coutsias correlation matrix K from cross-covariance C(3,3).
+!| Build the Horn/Coutsias K matrix from cross-covariance C(3,3), packed upper-triangular.
 !
 !  For any rotation R (represented by unit quaternion q), tr[RC] = q^T K q.
 !  K is real symmetric; its maximum eigenvalue equals max_{R∈SO(3)} tr[RC].
+!  Packed storage (row-major upper triangle):
+!    K(1)=K11, K(2)=K12, K(3)=K13, K(4)=K14,
+!    K(5)=K22, K(6)=K23, K(7)=K24, K(8)=K33, K(9)=K34, K(10)=K44.
   pure subroutine build_K(C, K)
     real(RK), intent(in)  :: C(3, 3)
     !! Cross-covariance matrix C = Σ xᵢ yᵢᵀ.
-    real(RK), intent(out) :: K(4, 4)
-    !! Output 4×4 symmetric K matrix.
-    K(1, 1) = C(1, 1) + C(2, 2) + C(3, 3)
-    K(2, 1) = C(2, 3) - C(3, 2)
-    K(3, 1) = C(3, 1) - C(1, 3)
-    K(4, 1) = C(1, 2) - C(2, 1)
-    K(1, 2) = K(2, 1); K(1, 3) = K(3, 1); K(1, 4) = K(4, 1)
-    K(2, 2) = C(1, 1) - C(2, 2) - C(3, 3)
-    K(3, 2) = C(1, 2) + C(2, 1)
-    K(4, 2) = C(3, 1) + C(1, 3)
-    K(2, 3) = K(3, 2); K(2, 4) = K(4, 2)
-    K(3, 3) = -C(1, 1) + C(2, 2) - C(3, 3)
-    K(4, 3) = C(2, 3) + C(3, 2)
-    K(3, 4) = K(4, 3)
-    K(4, 4) = -C(1, 1) - C(2, 2) + C(3, 3)
+    real(RK), intent(out) :: K(10)
+    !! Packed upper-triangular K(10): K(1)=K11, K(2)=K12, K(3)=K13, K(4)=K14,
+    !!   K(5)=K22, K(6)=K23, K(7)=K24, K(8)=K33, K(9)=K34, K(10)=K44.
+    K(1)  =  C(1, 1) + C(2, 2) + C(3, 3)
+    K(2)  =  C(2, 3) - C(3, 2)
+    K(3)  =  C(3, 1) - C(1, 3)
+    K(4)  =  C(1, 2) - C(2, 1)
+    K(5)  =  C(1, 1) - C(2, 2) - C(3, 3)
+    K(6)  =  C(1, 2) + C(2, 1)
+    K(7)  =  C(3, 1) + C(1, 3)
+    K(8)  = -C(1, 1) + C(2, 2) - C(3, 3)
+    K(9)  =  C(2, 3) + C(3, 2)
+    K(10) = -C(1, 1) - C(2, 2) + C(3, 3)
   end subroutine build_K
 
 !| Symmetric eigensystem of a real 4×4 traceless matrix via Ferrari's method.
@@ -412,8 +415,8 @@ contains
 !    W(40:71) = callee scratch (max 32 elements)
 !    W(72:95) = cs_loc(4,6) col-major: cs_loc(:,k) = W(71+4*(k-1)+1:71+4*k)
   pure subroutine constrained_upper_flat(K, lam, V, a1, a2, b1, b2, c1, c2, r1, r2, tol, ub, W, q_out)
-    real(RK), intent(in) :: K(4, 4), lam(4), V(4, 4)
-    !! K matrix, its eigenvalues and eigenvectors (from eigh4).
+    real(RK), intent(in) :: K(10), lam(4), V(4, 4)
+    !! K matrix (packed upper-triangular K(10)), its eigenvalues and eigenvectors.
     real(RK), intent(in) :: a1(4), a2(4), b1(4), b2(4), c1(4), c2(4)
     !! Halfplane normals defining A: each vi·q ≥ 0.  Zero vector = inactive.
     real(RK), intent(in) :: r1, r2
@@ -460,12 +463,12 @@ contains
     do j = 1, n_cs
       call constraint_null_basis(W(CS_OFF + 4*(j-1) + 1), W(39), W(1), ok)
       if (.not. ok) cycle
-      ! Compute KU(4,3) into W(40:51): KU(ii,jj) = K(ii,:) . U(:,jj)
+      ! Compute KU(4,3) into W(40:51): KU(ii,jj) = K(ii,:) . U(:,jj), K symmetric packed
       do jj = 1, 3
-        do ii = 1, 4
-          W(39 + 4 * (jj - 1) + ii) = K(ii, 1) * W(4 * jj - 3) + K(ii, 2) * W(4 * jj - 2) &
-                                      + K(ii, 3) * W(4 * jj - 1) + K(ii, 4) * W(4 * jj)
-        end do
+        W(39+4*(jj-1)+1) = K(1)*W(4*jj-3) + K(2)*W(4*jj-2) + K(3)*W(4*jj-1) + K(4)*W(4*jj)
+        W(39+4*(jj-1)+2) = K(2)*W(4*jj-3) + K(5)*W(4*jj-2) + K(6)*W(4*jj-1) + K(7)*W(4*jj)
+        W(39+4*(jj-1)+3) = K(3)*W(4*jj-3) + K(6)*W(4*jj-2) + K(8)*W(4*jj-1) + K(9)*W(4*jj)
+        W(39+4*(jj-1)+4) = K(4)*W(4*jj-3) + K(7)*W(4*jj-2) + K(9)*W(4*jj-1) + K(10)*W(4*jj)
       end do
       ! Compute B(3,3) = U^T KU into W(13:21): B(ii,jj) = U(:,ii) . KU(:,jj)
       do jj = 1, 3
@@ -526,7 +529,7 @@ contains
 !  Same algorithm as constrained_upper_flat but without the 6-constraint limit.
 !  Used by so3_cuf_bb to accumulate constraints across DFS levels.
   pure subroutine constrained_upper_nc(K, lam, V, normals, n_cs_in, r1, r2, tol, ub, W, q_out)
-    real(RK), intent(in)    :: K(4, 4), lam(4), V(4, 4)
+    real(RK), intent(in)    :: K(10), lam(4), V(4, 4)
     real(RK), intent(in)    :: normals(4, *)
     integer(IK), intent(in) :: n_cs_in
     real(RK), intent(in)    :: r1, r2, tol
@@ -563,10 +566,10 @@ contains
       call constraint_null_basis(cs_loc(:, j), W(39), W(1), ok)
       if (.not. ok) cycle
       do jj = 1, 3
-        do ii = 1, 4
-          W(39 + 4 * (jj - 1) + ii) = K(ii, 1) * W(4 * jj - 3) + K(ii, 2) * W(4 * jj - 2) &
-                                      + K(ii, 3) * W(4 * jj - 1) + K(ii, 4) * W(4 * jj)
-        end do
+        W(39+4*(jj-1)+1) = K(1)*W(4*jj-3) + K(2)*W(4*jj-2) + K(3)*W(4*jj-1) + K(4)*W(4*jj)
+        W(39+4*(jj-1)+2) = K(2)*W(4*jj-3) + K(5)*W(4*jj-2) + K(6)*W(4*jj-1) + K(7)*W(4*jj)
+        W(39+4*(jj-1)+3) = K(3)*W(4*jj-3) + K(6)*W(4*jj-2) + K(8)*W(4*jj-1) + K(9)*W(4*jj)
+        W(39+4*(jj-1)+4) = K(4)*W(4*jj-3) + K(7)*W(4*jj-2) + K(9)*W(4*jj-1) + K(10)*W(4*jj)
       end do
       do jj = 1, 3
         do ii = 1, 3
@@ -643,7 +646,7 @@ contains
   end subroutine constraint_null_basis
 
   pure subroutine try_q(q_in, K, constraints, n_cs, tol, ub, W, q_out)
-    real(RK), intent(in)     :: q_in(4), K(4, 4), constraints(4, *), tol
+    real(RK), intent(in)     :: q_in(4), K(10), constraints(4, *), tol
     integer(IK), intent(in)  :: n_cs
     real(RK), intent(inout)  :: ub, W(*)
     real(RK), intent(inout), optional :: q_out(4)
@@ -655,9 +658,9 @@ contains
       W(3) = sign_ * q_in(3); W(4) = sign_ * q_in(4)
       call feasible(W(1), constraints, n_cs, tol, ok)
       if (ok) then
-        W(5) = K(1, 1) * W(1)**2 + K(2, 2) * W(2)**2 + K(3, 3) * W(3)**2 + K(4, 4) * W(4)**2 &
-               + 2 * (K(1, 2) * W(1) * W(2) + K(1, 3) * W(1) * W(3) + K(1, 4) * W(1) * W(4) &
-                      + K(2, 3) * W(2) * W(3) + K(2, 4) * W(2) * W(4) + K(3, 4) * W(3) * W(4))
+        W(5) = K(1)*W(1)**2 + K(5)*W(2)**2 + K(8)*W(3)**2 + K(10)*W(4)**2 &
+               + 2*(K(2)*W(1)*W(2) + K(3)*W(1)*W(3) + K(4)*W(1)*W(4) &
+                  + K(6)*W(2)*W(3) + K(7)*W(2)*W(4) + K(9)*W(3)*W(4))
         if (W(5) > ub) then
           ub = W(5)
           if (present(q_out)) q_out(1:4) = W(1:4)
@@ -668,7 +671,7 @@ contains
   end subroutine try_q
 
   pure subroutine edge_candidate(K, ci, cj, tol2, q, W)
-    real(RK), intent(in)    :: K(4, 4), ci(4), cj(4), tol2
+    real(RK), intent(in)    :: K(10), ci(4), cj(4), tol2
     real(RK), intent(out)   :: q(4)
     real(RK), intent(inout) :: W(*)
     ! W layout (32 elements):
@@ -681,17 +684,17 @@ contains
     if (W(9) < HALF) return
     ! B_coef = HALF * (u^T K u - v^T K v)
     W(9) = HALF * ( &
-           K(1, 1) * W(1)**2 + K(2, 2) * W(2)**2 + K(3, 3) * W(3)**2 + K(4, 4) * W(4)**2 &
-           + 2 * (K(1, 2) * W(1) * W(2) + K(1, 3) * W(1) * W(3) + K(1, 4) * W(1) * W(4) &
-                  + K(2, 3) * W(2) * W(3) + K(2, 4) * W(2) * W(4) + K(3, 4) * W(3) * W(4)) &
-           - K(1, 1) * W(5)**2 - K(2, 2) * W(6)**2 - K(3, 3) * W(7)**2 - K(4, 4) * W(8)**2 &
-           - 2 * (K(1, 2) * W(5) * W(6) + K(1, 3) * W(5) * W(7) + K(1, 4) * W(5) * W(8) &
-                  + K(2, 3) * W(6) * W(7) + K(2, 4) * W(6) * W(8) + K(3, 4) * W(7) * W(8)))
+           K(1)*W(1)**2 + K(5)*W(2)**2 + K(8)*W(3)**2 + K(10)*W(4)**2 &
+           + 2*(K(2)*W(1)*W(2) + K(3)*W(1)*W(3) + K(4)*W(1)*W(4) &
+              + K(6)*W(2)*W(3) + K(7)*W(2)*W(4) + K(9)*W(3)*W(4)) &
+           - K(1)*W(5)**2 - K(5)*W(6)**2 - K(8)*W(7)**2 - K(10)*W(8)**2 &
+           - 2*(K(2)*W(5)*W(6) + K(3)*W(5)*W(7) + K(4)*W(5)*W(8) &
+              + K(6)*W(6)*W(7) + K(7)*W(6)*W(8) + K(9)*W(7)*W(8)))
     ! C_coef = u^T K v (symmetric bilinear form)
-    W(10) = K(1, 1) * W(1) * W(5) + K(2, 2) * W(2) * W(6) + K(3, 3) * W(3) * W(7) + K(4, 4) * W(4) * W(8) &
-            + K(1, 2) * (W(1) * W(6) + W(2) * W(5)) + K(1, 3) * (W(1) * W(7) + W(3) * W(5)) &
-            + K(1, 4) * (W(1) * W(8) + W(4) * W(5)) + K(2, 3) * (W(2) * W(7) + W(3) * W(6)) &
-            + K(2, 4) * (W(2) * W(8) + W(4) * W(6)) + K(3, 4) * (W(3) * W(8) + W(4) * W(7))
+    W(10) = K(1)*W(1)*W(5) + K(5)*W(2)*W(6) + K(8)*W(3)*W(7) + K(10)*W(4)*W(8) &
+           + K(2)*(W(1)*W(6)+W(2)*W(5)) + K(3)*(W(1)*W(7)+W(3)*W(5)) &
+           + K(4)*(W(1)*W(8)+W(4)*W(5)) + K(6)*(W(2)*W(7)+W(3)*W(6)) &
+           + K(7)*(W(2)*W(8)+W(4)*W(6)) + K(9)*(W(3)*W(8)+W(4)*W(7))
     W(11) = HALF * ATAN2(W(10), W(9))
     W(9) = COS(W(11)); W(10) = SIN(W(11))   ! cache; W(9,10) no longer hold B,C coefficients
     q(1) = W(9) * W(1) + W(10) * W(5)
@@ -849,5 +852,34 @@ contains
   end subroutine dot_product_4
 
 #include "cos_acos.f90"
+
+!| Packed quadratic form q^T K q for K(10) upper-triangular packed storage.
+  pure function qtKq(K, q) result(val)
+    real(RK), intent(in) :: K(10), q(4)
+    real(RK) :: val
+    val = K(1)*q(1)**2  + K(5)*q(2)**2  + K(8)*q(3)**2  + K(10)*q(4)**2 &
+        + 2*(K(2)*q(1)*q(2) + K(3)*q(1)*q(3) + K(4)*q(1)*q(4) &
+           + K(6)*q(2)*q(3) + K(7)*q(2)*q(4) + K(9)*q(3)*q(4))
+  end function qtKq
+
+!| Wrapper: unpack K(10) → K(4,4) and call eigh4.
+  pure subroutine eigh4_K10(K, lam, V, W)
+    real(RK), intent(in)    :: K(10)
+    real(RK), intent(out)   :: lam(4), V(4, 4)
+    real(RK), intent(inout) :: W(*)
+    real(RK) :: K44(4, 4)
+    call K10_unpack(K, K44)
+    call eigh4(K44, lam, V, W)
+  end subroutine eigh4_K10
+
+!| Unpack K(10) upper-triangular to symmetric K(4,4).
+  pure subroutine K10_unpack(K, A)
+    real(RK), intent(in)  :: K(10)
+    real(RK), intent(out) :: A(4, 4)
+    A(1,1)=K(1);  A(1,2)=K(2);  A(1,3)=K(3);  A(1,4)=K(4)
+    A(2,1)=K(2);  A(2,2)=K(5);  A(2,3)=K(6);  A(2,4)=K(7)
+    A(3,1)=K(3);  A(3,2)=K(6);  A(3,3)=K(8);  A(3,4)=K(9)
+    A(4,1)=K(4);  A(4,2)=K(7);  A(4,3)=K(9);  A(4,4)=K(10)
+  end subroutine K10_unpack
 
 end module mod_constrained_rotation

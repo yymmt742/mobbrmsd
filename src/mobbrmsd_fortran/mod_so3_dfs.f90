@@ -44,9 +44,9 @@ module mod_so3_dfs
   integer(IK), parameter, public :: SO3_DFS_MAX_NM  = 20_IK
 
   !! Real slots per DFS frame:
-  !! `normals(4, MAX_CS)` + `K_pref(4,4)` + `Fa(MAX_NM, MAX_NM)` = 4*68 + 16 + 400 = 688
+  !! `normals(4, MAX_CS)` + `K_pref(10)` + `Fa(MAX_NM, MAX_NM)` = 4*68 + 10 + 400 = 682
   integer(IK), parameter, public :: SO3_DFS_RFRAME = &
-      4_IK*SO3_DFS_MAX_CS + 16_IK + SO3_DFS_MAX_NM*SO3_DFS_MAX_NM
+      4_IK*SO3_DFS_MAX_CS + 10_IK + SO3_DFS_MAX_NM*SO3_DFS_MAX_NM
 
   !! Integer slots per DFS frame:
   !! `n_cs(1)` + `so3dep(1)` + `n_rem(1)` + `slvl(1)` + `fa_ok(1)`
@@ -56,8 +56,8 @@ module mod_so3_dfs
   !! Real offset (0-based) of K_pref within a frame: `4*SO3_DFS_MAX_CS` = 272.
   integer(IK), parameter, public :: SO3_DFS_RO_KPREF = 4_IK*SO3_DFS_MAX_CS
 
-  !! Real offset (0-based) of Fa within a frame: `4*SO3_DFS_MAX_CS + 16` = 288.
-  integer(IK), parameter, public :: SO3_DFS_RO_FA    = 4_IK*SO3_DFS_MAX_CS + 16_IK
+  !! Real offset (0-based) of Fa within a frame: `4*SO3_DFS_MAX_CS + 10` = 282.
+  integer(IK), parameter, public :: SO3_DFS_RO_FA    = 4_IK*SO3_DFS_MAX_CS + 10_IK
 
   !! Integer offset (0-based) of `n_cs` within a frame.
   integer(IK), parameter, public :: SO3_DFS_IO_NCS  = 0_IK
