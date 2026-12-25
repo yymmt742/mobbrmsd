@@ -14,6 +14,7 @@ module mod_constrained_rotation
   public :: qtKq
   public :: constrained_upper_flat
   public :: constrained_upper_nc
+  public :: find_a_cubic_root
 
   real(RK), parameter :: ZERO = 0.0_RK
   real(RK), parameter :: HALF = 0.5_RK

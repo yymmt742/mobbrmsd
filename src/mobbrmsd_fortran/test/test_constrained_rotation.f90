@@ -2,6 +2,7 @@
 !
 !  Sections:
 !    1) eigh4 (Ferrari) correctness         — random traceless 4×4, 10000 trials
+!    1b) find_a_cubic_root correctness      — spot checks + 10000 random trials
 !    2) constrained_upper_flat timing       — random K, ncs = 0..6, NREP repeats
 !    3) build_K correctness                 — q^T K q == tr[R(q)C], 10000 trials
 !    4) constrained_upper_flat correctness  — UB property vs brute-force, ncs=1..6, 600 trials
@@ -12,7 +13,8 @@
 !
 !  Compile-time tuning knob: set NREP at the top of the file.
 program test_constrained_rotation
-  use mod_constrained_rotation, only: build_K, eigh4, qtKq, constrained_upper_flat, constrained_upper_nc
+  use mod_constrained_rotation, only: build_K, eigh4, qtKq, constrained_upper_flat, constrained_upper_nc, &
+      find_a_cubic_root
   use mod_params, only: IK, RK
   implicit none
 
@@ -82,6 +84,121 @@ program test_constrained_rotation
     write(*, '(2x,i0,a,i0,a)') fail4, ' failures / ', NTRIAL, ' trials'
     stop 1
   end if
+
+  ! ── 1b. find_a_cubic_root correctness ────────────────────────────────────
+  !  Verifies x^3 + p*x + q ≈ 0 for every branch:
+  !    invcbrt (p≈0), sqrt (q≈0), trig (p<0, 2ρ³≥|q|),
+  !    cosh (p<0, 2ρ³<|q|), sinh (p>0).
+  !
+  !  Precision characteristics:
+  !    invcbrt: ~1e-8 residual (2 NR steps from R4 bit-hack, by design)
+  !    cosh_acosh: machine precision (convergence-tested NR loop)
+  !    cos_acos: machine precision except near double roots (φ→0 or π),
+  !              where Newton diverges due to f'(t*)≈0; residual up to ~1e-6.
+  !    sinh_asinh: ~1e-7 residual (2 fixed NR steps, no convergence test).
+  !                The comment "Two steps suffice for double precision" is
+  !                incorrect for inputs |w| ≈ 1.3; actual accuracy ~8 sig. digits.
+  write(*, '(a)') '=== find_a_cubic_root correctness ==='
+  block
+    integer, parameter :: N_CR = 10000
+    ! Branch-specific tolerances reflecting actual achievable precision:
+    !   TOL_EXACT : branches with Newton convergence check → ~machine epsilon
+    !   TOL_INVCB : invcbrt (R4 bit-hack + 2 NR steps, by design ~1e-8 relative)
+    !   TOL_DROOT : cos_acos at exact double root (f'=0 → linear Newton, ~1e-6)
+    !   TOL_RAND  : random trials (includes near-double-root cos_acos cases)
+#ifdef USE_REAL32
+    real(RK), parameter :: TOL_EXACT = 1.0E-4_RK
+    real(RK), parameter :: TOL_INVCB = 1.0E-3_RK
+    real(RK), parameter :: TOL_DROOT = 1.0E-3_RK
+    real(RK), parameter :: TOL_RAND  = 1.0E-3_RK
+#else
+    real(RK), parameter :: TOL_EXACT = 1.0E-10_RK
+    real(RK), parameter :: TOL_INVCB = 1.0E-7_RK
+    real(RK), parameter :: TOL_DROOT = 1.0E-5_RK
+    real(RK), parameter :: TOL_RAND  = 1.0E-5_RK
+#endif
+    real(RK) :: p_cr, q_cr, x_cr, w_cr(4), res_cr, s_cr(2)
+    integer  :: fail_cr, itrial
+
+    fail_cr = 0
+
+    ! invcbrt branch: p≈0, q=±8  → x=∓2
+    ! Precision limited by invcbrt design (~1e-8 relative from R4 bit-hack + 2 NR steps)
+    call find_a_cubic_root(0.0_RK, 8.0_RK, x_cr, w_cr(1),w_cr(2),w_cr(3),w_cr(4))
+    res_cr = abs(x_cr**3 + 8.0_RK)
+    if (res_cr > TOL_INVCB) then; fail_cr = fail_cr + 1
+      write(*,'(2x,a,2es12.4)') 'FAIL invcbrt (p=0,q=8) x,res=',x_cr,res_cr; end if
+
+    call find_a_cubic_root(0.0_RK, -8.0_RK, x_cr, w_cr(1),w_cr(2),w_cr(3),w_cr(4))
+    res_cr = abs(x_cr**3 - 8.0_RK)
+    if (res_cr > TOL_INVCB) then; fail_cr = fail_cr + 1
+      write(*,'(2x,a,2es12.4)') 'FAIL invcbrt (p=0,q=-8) x,res=',x_cr,res_cr; end if
+
+    ! sqrt branch: q≈0, p=-4  → t³-4t=0, x=2
+    call find_a_cubic_root(-4.0_RK, 0.0_RK, x_cr, w_cr(1),w_cr(2),w_cr(3),w_cr(4))
+    res_cr = abs(x_cr**3 - 4.0_RK*x_cr)
+    if (res_cr > TOL_EXACT) then; fail_cr = fail_cr + 1
+      write(*,'(2x,a,2es12.4)') 'FAIL sqrt (p=-4,q=0) x,res=',x_cr,res_cr; end if
+
+    ! trig branch: (t-1)²(t+2)=0  → p=-3, q=2, largest root x=1
+    ! Double root at x=1: cos_acos Newton diverges (f'=0); linear convergence only
+    call find_a_cubic_root(-3.0_RK, 2.0_RK, x_cr, w_cr(1),w_cr(2),w_cr(3),w_cr(4))
+    res_cr = abs(x_cr**3 - 3.0_RK*x_cr + 2.0_RK)
+    if (res_cr > TOL_DROOT) then; fail_cr = fail_cr + 1
+      write(*,'(2x,a,2es12.4)') 'FAIL trig double root (p=-3,q=2) x,res=',x_cr,res_cr; end if
+
+    ! trig branch: (t+1)²(t-2)=0  → p=-3, q=-2, largest root x=2 (simple root, full prec)
+    call find_a_cubic_root(-3.0_RK, -2.0_RK, x_cr, w_cr(1),w_cr(2),w_cr(3),w_cr(4))
+    res_cr = abs(x_cr**3 - 3.0_RK*x_cr - 2.0_RK)
+    if (res_cr > TOL_EXACT) then; fail_cr = fail_cr + 1
+      write(*,'(2x,a,2es12.4)') 'FAIL trig simple root (p=-3,q=-2) x,res=',x_cr,res_cr; end if
+
+    ! cosh branch: p=-1, q=-5 (2ρ³≈0.385 < |q|=5), unique real root ≈1.904
+    call find_a_cubic_root(-1.0_RK, -5.0_RK, x_cr, w_cr(1),w_cr(2),w_cr(3),w_cr(4))
+    res_cr = abs(x_cr**3 - x_cr - 5.0_RK)
+    if (res_cr > TOL_EXACT) then; fail_cr = fail_cr + 1
+      write(*,'(2x,a,2es12.4)') 'FAIL cosh (p=-1,q=-5) x,res=',x_cr,res_cr; end if
+
+    ! cosh branch: p=-1, q=5 (q>0, root is negative ≈-1.904)
+    call find_a_cubic_root(-1.0_RK, 5.0_RK, x_cr, w_cr(1),w_cr(2),w_cr(3),w_cr(4))
+    res_cr = abs(x_cr**3 - x_cr + 5.0_RK)
+    if (res_cr > TOL_EXACT) then; fail_cr = fail_cr + 1
+      write(*,'(2x,a,2es12.4)') 'FAIL cosh (p=-1,q=5) x,res=',x_cr,res_cr; end if
+
+    ! sinh branch: p=3, q=-2  (one real root ≈0.596) — machine precision after conv. fix
+    call find_a_cubic_root(3.0_RK, -2.0_RK, x_cr, w_cr(1),w_cr(2),w_cr(3),w_cr(4))
+    res_cr = abs(x_cr**3 + 3.0_RK*x_cr - 2.0_RK)
+    if (res_cr > TOL_EXACT) then; fail_cr = fail_cr + 1
+      write(*,'(2x,a,2es12.4)') 'FAIL sinh (p=3,q=-2) x,res=',x_cr,res_cr; end if
+
+    ! sinh branch: p=3, q=2  (one real root ≈-0.596) — machine precision after conv. fix
+    call find_a_cubic_root(3.0_RK, 2.0_RK, x_cr, w_cr(1),w_cr(2),w_cr(3),w_cr(4))
+    res_cr = abs(x_cr**3 + 3.0_RK*x_cr + 2.0_RK)
+    if (res_cr > TOL_EXACT) then; fail_cr = fail_cr + 1
+      write(*,'(2x,a,2es12.4)') 'FAIL sinh (p=3,q=2) x,res=',x_cr,res_cr; end if
+
+    ! Random trials over p∈[-2,2], q∈[-2,2] — exercises all branches stochastically
+    ! TOL_RAND covers near-double-root cos_acos cases (~1e-6 residual at discriminant≈0)
+    do itrial = 1, N_CR
+      call random_number(s_cr)
+      p_cr = (s_cr(1) - 0.5_RK) * 4.0_RK
+      q_cr = (s_cr(2) - 0.5_RK) * 4.0_RK
+      call find_a_cubic_root(p_cr, q_cr, x_cr, w_cr(1),w_cr(2),w_cr(3),w_cr(4))
+      res_cr = abs(x_cr**3 + p_cr*x_cr + q_cr)
+      if (res_cr > TOL_RAND) then
+        fail_cr = fail_cr + 1
+        if (fail_cr <= 3) write(*,'(2x,a,i6,a,4es12.4)') &
+          'FAIL random itrial=',itrial,' p,q,x,res=',p_cr,q_cr,x_cr,res_cr
+      end if
+    end do
+
+    if (fail_cr == 0) then
+      write(*, '(2x,i0,a)') N_CR, ' trials PASSED'
+    else
+      write(*, '(2x,i0,a)') fail_cr, ' failures'
+      stop 1
+    end if
+  end block
 
   ! ── 2. constrained_upper_flat timing ────────────────────────────────────
   write(*, '(a)') '=== constrained_upper_flat timing ==='
