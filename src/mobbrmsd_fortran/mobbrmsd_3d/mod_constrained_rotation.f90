@@ -79,17 +79,15 @@ contains
 !    W(24..25) = d1,d2  (discriminants of two quadratics)
 !    W(26..35) = b11..b44  (B = A - lam(k)*I, upper triangle, reused per k)
 !    W(36..40) = col(4),nrm  (adjugate column and squared norm, reused per k)
-  pure subroutine eigh4_full(A, lam, V, W)
-    real(RK), intent(in)    :: A(4, 4)
+  pure subroutine eigh4(K, lam, V, W)
+    real(RK), intent(in)    :: K(10)
     real(RK), intent(out)   :: lam(4), V(4, 4)
     real(RK), intent(inout) :: W(*)
     !! Working memory; at least 40 elements required (see W layout in doc comment).
-    integer(IK) :: k
+    integer(IK) :: ik
 
-    W(2)  = A(1, 1); W(6)  = A(2, 2); W(9)  = A(3, 3); W(11) = A(4, 4)
-    W(3)  = HALF * (A(1, 2) + A(2, 1)); W(4)  = HALF * (A(1, 3) + A(3, 1))
-    W(5)  = HALF * (A(1, 4) + A(4, 1)); W(7)  = HALF * (A(2, 3) + A(3, 2))
-    W(8)  = HALF * (A(2, 4) + A(4, 2)); W(10) = HALF * (A(3, 4) + A(4, 3))
+    W(2) = K(1); W(6) = K(5); W(9) = K(8); W(11) = K(10)
+    W(3) = K(2); W(4) = K(3); W(5) = K(4); W(7) = K(6); W(8) = K(7); W(10) = K(9)
 
     ! Shift diagonal to traceless form; eigenvalues of original = eigenvalues + shift.
     W(1) = (W(2) + W(6) + W(9) + W(11)) * 0.25_RK
@@ -130,14 +128,14 @@ contains
     ! Ferrari factors: (lam^2+beta*lam+(m+c))(lam^2-beta*lam+(m-c))
     W(23) = TWO * W(20) - W(12)   ! f = 2*m - p
     if (W(23) < -JACOBI_EPS) then
-      call eigh4_jacobi(A, lam, V); return
+      call eigh4_jacobi(K, lam, V); return
     end if
     W(21) = SQRT(MAX(ZERO, W(23)))   ! beta
     if (W(21) > JACOBI_EPS) then
       W(22) = -W(13) / (TWO * W(21))   ! c_val = -q/(2*beta)
     else
       if (ABS(W(13)) > JACOBI_EPS) then
-        call eigh4_jacobi(A, lam, V); return
+        call eigh4_jacobi(K, lam, V); return
       end if
       W(22) = ZERO
     end if
@@ -150,9 +148,9 @@ contains
     lam(4) = HALF * (W(21) + W(25))
     call sort_lam4(lam)
 
-    ! Eigenvectors via adjugate of B = A_shifted - lam(k)*I
-    do k = 1, 4
-      W(26) = W(2) - lam(k); W(30) = W(6) - lam(k); W(33) = W(9) - lam(k); W(35) = W(11) - lam(k)
+    ! Eigenvectors via adjugate of B = A_shifted - lam(ik)*I
+    do ik = 1, 4
+      W(26) = W(2) - lam(ik); W(30) = W(6) - lam(ik); W(33) = W(9) - lam(ik); W(35) = W(11) - lam(ik)
       W(27) = W(3); W(28) = W(4); W(29) = W(5); W(31) = W(7); W(32) = W(8); W(34) = W(10)
 
       ! Column 1 of adj(B)
@@ -163,7 +161,7 @@ contains
       W(40) = W(36)**2 + W(37)**2 + W(38)**2 + W(39)**2
       if (W(40) > JACOBI_EPS) then
         W(40) = ONE / SQRT(W(40))
-        V(1, k) = W(36)*W(40); V(2, k) = W(37)*W(40); V(3, k) = W(38)*W(40); V(4, k) = W(39)*W(40)
+        V(1,ik) = W(36)*W(40); V(2,ik) = W(37)*W(40); V(3,ik) = W(38)*W(40); V(4,ik) = W(39)*W(40)
         cycle
       end if
 
@@ -175,27 +173,26 @@ contains
       W(40) = W(36)**2 + W(37)**2 + W(38)**2 + W(39)**2
       if (W(40) > JACOBI_EPS) then
         W(40) = ONE / SQRT(W(40))
-        V(1, k) = W(36)*W(40); V(2, k) = W(37)*W(40); V(3, k) = W(38)*W(40); V(4, k) = W(39)*W(40)
+        V(1,ik) = W(36)*W(40); V(2,ik) = W(37)*W(40); V(3,ik) = W(38)*W(40); V(4,ik) = W(39)*W(40)
         cycle
       end if
 
       ! Degenerate (2+ fold repeated eigenvalue): fall back entirely to Jacobi
-      call eigh4_jacobi(A, lam, V); return
+      call eigh4_jacobi(K, lam, V); return
     end do
     lam = lam + W(1)   ! restore eigenvalues of original (non-shifted) A
-  end subroutine eigh4_full
+  end subroutine eigh4
 
-!| Cyclic Jacobi fallback for eigh4_full (used when Ferrari encounters degeneracy).
-  pure subroutine eigh4_jacobi(A, lam, V)
-    real(RK), intent(in)  :: A(4, 4)
+!| Cyclic Jacobi fallback (used when Ferrari encounters degeneracy).
+  pure subroutine eigh4_jacobi(K, lam, V)
+    real(RK), intent(in)  :: K(10)
     real(RK), intent(out) :: lam(4), V(4, 4)
     real(RK) :: B(4, 4), g, h, t, tau, c, s
     integer(IK) :: i, p, q, sweep
-    do p = 1, 4
-      do q = 1, 4
-        B(p, q) = HALF * (A(p, q) + A(q, p))
-      end do
-    end do
+    B(1,1)=K(1);  B(1,2)=K(2);  B(1,3)=K(3);  B(1,4)=K(4)
+    B(2,1)=K(2);  B(2,2)=K(5);  B(2,3)=K(6);  B(2,4)=K(7)
+    B(3,1)=K(3);  B(3,2)=K(6);  B(3,3)=K(8);  B(3,4)=K(9)
+    B(4,1)=K(4);  B(4,2)=K(7);  B(4,3)=K(9);  B(4,4)=K(10)
     V = ZERO
     do i = 1, 4
       V(i, i) = ONE
@@ -859,19 +856,6 @@ contains
         + 2*(K(2)*q(1)*q(2) + K(3)*q(1)*q(3) + K(4)*q(1)*q(4) &
            + K(6)*q(2)*q(3) + K(7)*q(2)*q(4) + K(9)*q(3)*q(4))
   end function qtKq
-
-!| Eigendecomposition of K(10) packed symmetric 4×4 matrix.
-  pure subroutine eigh4(K, lam, V, W)
-    real(RK), intent(in)    :: K(10)
-    real(RK), intent(out)   :: lam(4), V(4, 4)
-    real(RK), intent(inout) :: W(*)
-    real(RK) :: K44(4, 4)
-    K44(1,1)=K(1);  K44(1,2)=K(2);  K44(1,3)=K(3);  K44(1,4)=K(4)
-    K44(2,1)=K(2);  K44(2,2)=K(5);  K44(2,3)=K(6);  K44(2,4)=K(7)
-    K44(3,1)=K(3);  K44(3,2)=K(6);  K44(3,3)=K(8);  K44(3,4)=K(9)
-    K44(4,1)=K(4);  K44(4,2)=K(7);  K44(4,3)=K(9);  K44(4,4)=K(10)
-    call eigh4_full(K44, lam, V, W)
-  end subroutine eigh4
 
 !| Matrix-vector product K(10) @ q for packed symmetric 4×4 K.
   pure function K10_mv(K, q) result(Kq)
