@@ -24,15 +24,17 @@ module mod_constrained_rotation
   real(RK), parameter :: SIX = 6.0_RK
   real(RK), parameter :: EIGHT = 8.0_RK
   real(RK), parameter :: ONETHIRD = 1.0_RK / 3.0_RK
-  real(RK), parameter :: SQR3H = SQRT(THREE) * HALF  ! sqrt(3)/2, for Cardano addition formula
+
 #ifdef USE_REAL32
   real(RK), parameter :: JACOBI_EPS = 1.0E-7_RK
   real(RK), parameter :: THRESHOLD = 1.0E-6_RK
   real(RK), parameter :: DEGENERACY = 1.0E-3_RK
+  real(RK), parameter :: SQR3H = SQRT(THREE) * HALF
 #else
   real(RK), parameter :: JACOBI_EPS = 1.0E-15_RK
   real(RK), parameter :: THRESHOLD = 1.0E-12_RK
   real(RK), parameter :: DEGENERACY = 1.0E-6_RK
+  real(RK), parameter :: SQR3H = SQRT(THREE) * HALF
 #endif
   integer(IK), parameter :: MAX_SWEEP = 50_IK
   integer(IK), parameter :: MAXITER = 10_IK
