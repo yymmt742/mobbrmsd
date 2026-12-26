@@ -9,6 +9,9 @@
     ${sources}
     ${CMAKE_CURRENT_SOURCE_DIR}/test_quartic.f90
     )
+  target_include_directories(test_quartic_${prec} PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d
+    )
   ADDTEST(test_group_permutation_${prec} xd ${prec} 32 "" "" ${moddir} ""
     ${sources}
     ${CMAKE_CURRENT_SOURCE_DIR}/../mod_group_permutation.f90

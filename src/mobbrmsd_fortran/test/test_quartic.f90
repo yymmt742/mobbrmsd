@@ -1,483 +1,324 @@
-module mod_quatic
+!| Unit tests for mobbrmsd_3d primitive subroutines:
+!  invcbrt, cos_acos, cosh_acosh, sinh_asinh, find_a_cubic_root.
+!
+!  Each subroutine is included directly so it can be tested in isolation,
+!  without going through mod_constrained_rotation.
+module mod_prim_test
   use mod_kinds
   use mod_params, only: RK, IK
   implicit none
   private
-  public :: cos_acos
-  public :: cosh_acosh
-  public :: sinh_asinh
-  public :: solve_quartic
-  public :: solve_quartic_tuned
-  public :: solve_quartic_newton
-!
-  real(RK), parameter    :: ZERO = 0.0_RK
-  real(RK), parameter    :: ONE = 1.0_RK
-  real(RK), parameter    :: TWO = 2.0_RK
-  real(RK), parameter    :: THREE = 3.0_RK
-  real(RK), parameter    :: FOUR = 4.0_RK
-  real(RK), parameter    :: SIX = 6.0_RK
-  real(RK), parameter    :: EIGHT = 8.0_RK
-  real(RK), parameter    :: NINE = 9.0_RK
-  real(RK), parameter    :: HALF = 0.5_RK
+  public :: cos_acos, cosh_acosh, sinh_asinh, invcbrt, find_a_cubic_root
+  real(RK), parameter    :: ZERO     = 0.0_RK
+  real(RK), parameter    :: ONE      = 1.0_RK
+  real(RK), parameter    :: TWO      = 2.0_RK
+  real(RK), parameter    :: THREE    = 3.0_RK
   real(RK), parameter    :: ONETHIRD = 1.0_RK / 3.0_RK
-  real(RK), parameter    :: ONESIX = 1.0_RK / 6.0_RK
-  real(RK), parameter    :: ONEQUARTER = 0.25_RK
-  real(RK), parameter    :: ONEEIGHT = 0.125_RK
-  real(RK), parameter    :: SQRT3 = SQRT(3.0_RK)
 #ifdef USE_REAL32
   real(RK), parameter    :: THRESHOLD = 1E-6_RK
-  real(RK), parameter    :: DEGENERACY = 1E-4_RK
 #else
   real(RK), parameter    :: THRESHOLD = 1E-12_RK
-  real(RK), parameter    :: DEGENERACY = 1E-6_RK
 #endif
-  integer(IK), parameter :: MAXITER = 1000
-!
+  integer(IK), parameter :: MAXITER  = 10
 contains
-  pure elemental subroutine solve_quartic_tuned(k1, k0, X)
-    real(RK), intent(in)        :: k1, k0
-    real(RK), intent(inout)     :: x
-    real(RK)                    :: D, k11, k22
-    real(RK)                    :: c1, c0, minima
-    if (ABS(k1) < 1.E-1) then
-      ! quasi biquadratic equations.
-      k11 = k1 * k1
-      k22 = 4._RK
-      D = k0 - ONE
-      minima = k1 + k0 - ONE
-      if (minima >= ZERO) then
-        ! multiple root
-        x = ONE
-      elseif (minima > -1.E-4) then
-        c0 = k0 * ONEQUARTER - ONEQUARTER
-        if (ABS(c0) < 1.E-8) then
-          ! Second order Taylor expansion around the maximum local minima (x=1).
-          ! f2(x) = x**2 - (2 - 1/4*k1) * x + (k0 + 3) / 4
-          x = ONE - (k1 - SQRT(k11 - minima * 16._RK)) * ONEEIGHT
-        else
-          ! Third order Taylor expansion around the maximum local minima (x=1).
-          c1 = ONE - ONEQUARTER * k1
-          call find_a_cubic_root(c1, c0, x)
-        end if
-      else
-        x = SQRT(MAX(ONE + SQRT(MAX(ONE - k0, 0._RK)), 0._RK))
-        call newton(k1, k0, X, 5)
-      end if
-    else
-      call exact(k1, k0, X)
-    end if
-  end subroutine solve_quartic_tuned
-!
-  pure elemental subroutine solve_quartic_newton(k1, k0, X)
-    real(RK), intent(in)        :: k1, k0
-    real(RK), intent(inout)     :: x
-    real(RK)                    :: D, k11, k22
-    real(RK)                    :: c1, c0, minima
-    if (ABS(k1) < 1.E-1) then
-      ! quasi biquadratic equations.
-      k11 = k1 * k1
-      k22 = 4._RK
-      D = k0 - ONE
-      minima = k1 + k0 - ONE
-      if (minima >= ZERO) then
-        ! multiple root
-        x = ONE
-      elseif (minima > -1.E-4) then
-        c0 = k0 * ONEQUARTER - ONEQUARTER
-        if (ABS(c0) < 1.E-8) then
-          ! Second order Taylor expansion around the maximum local minima (x=1).
-          ! f2(x) = x**2 - (2 - 1/4*k1) * x + (k0 + 3) / 4
-          x = ONE - (k1 - SQRT(k11 - minima * 16._RK)) * ONEEIGHT
-        else
-          ! Third order Taylor expansion around the maximum local minima (x=1).
-          c1 = ONE - ONEQUARTER * k1
-          call find_a_cubic_root(c1, c0, x)
-        end if
-      else
-        x = SQRT(MAX(ONE + SQRT(MAX(ONE - k0, 0._RK)), 0._RK))
-        call newton(k1, k0, X, 5)
-      end if
-    else
-      x = SQRT(MAX(ONE + SQRT(MAX(ONE - k0, 0._RK)), 0._RK))
-      call newton(k1, k0, X, 50000)
-    end if
-  end subroutine solve_quartic_newton
-!
-  subroutine solve_quartic(k1, k0, X, Z)
-    real(RK), intent(in)        :: k1, k0
-    real(RK), intent(inout)     :: x
-    character(2), intent(inout) :: Z
-    real(RK)                    :: D, k11, k22
-    real(RK)                    :: c1, c0, minima
-    if (ABS(k1) < 1.E-1) then
-      ! quasi biquadratic equations.
-      k11 = k1 * k1
-      k22 = 4._RK
-      D = k0 - ONE
-      minima = k1 + k0 - ONE
-      if (minima >= ZERO) then
-        ! multiple root
-        x = ONE
-        Z = 'A0'
-      elseif (minima > -1.E-4) then
-        c0 = k0 * ONEQUARTER - ONEQUARTER
-        !print *, minima, c0
-        if (ABS(c0) < 1.E-8) then
-          ! Second order Taylor expansion around the maximum local minima (x=1).
-          ! f2(x) = x**2 - (2 - 1/4*k1) * x + (k0 + 3) / 4
-          x = ONE - (k1 - SQRT(k11 - minima * 16._RK)) * ONEEIGHT
-          Z = 'A1'
-        else
-          ! Third order Taylor expansion around the maximum local minima (x=1).
-          c1 = ONE - ONEQUARTER * k1
-          call find_a_cubic_root(c1, c0, x)
-          Z = 'A2'
-        end if
-      else
-        x = SQRT(MAX(ONE + SQRT(MAX(ONE - k0, 0._RK)), 0._RK))
-        call newton(k1, k0, X, 50)
-        Z = 'A5'
-      end if
-    else
-      ! Solve by resolvent cubic.
-      call exact(k1, k0, X)
-      Z = 'A6'
-    end if
-  end subroutine solve_quartic
-!
-  pure subroutine exact(k1, k0, X)
-    real(RK), intent(in)    :: k1, k0
-    real(RK), intent(inout) :: x
-    real(RK)                :: c1, c0
-    real(RK)                :: A, S, B
-    ! Solve resolvent cubic y**3 - 2 * y**2 + (1 - k0) * y - k1**2 / 8
-    ! Must be k1 > epsilon
-    c1 = ONE - k0
-    c0 = -k1 * k1 * ONEEIGHT
-!   c1 = FOUR * (ONE - k0)
-!   c0 = -k1 * k1
-    call find_a_cubic_root(c1, c0, x)
-    X = TWO * X
-    if (X >= ZERO) then
-      ! if X<0.0, solve the largest real root of x**4 + k2 * x**2 - k1 * x + k0 = 0.
-      S = SQRT(X)
-      A = FOUR - X
-      B = TWO * k1 / S
-      if (A > ABS(B)) then
-        X = HALF * MAX(S + SQRT(A - B), -S + SQRT(A + B))
-      elseif (A > B) then
-        X = HALF * (S + SQRT(A - B))
-      else
-        X = HALF * (-S + SQRT(A + B))
-      end if
-    else
-      ! if X<0.0, solve the smallest real root of x**4 + k2 * x**2 - k1 * x + k0 = 0.
-      S = SQRT(-X)
-      A = TWO + X
-      B = -TWO * k1 / S
-      if (A > ABS(B)) then
-        X = -HALF * MAX(S - SQRT(A - B), -S - SQRT(A + B))
-      elseif (A > B) then
-        X = -HALF * (S - SQRT(A - B))
-      else
-        X = -HALF * (-S - SQRT(A + B))
-      end if
-    end if
-    A = X * X
-    B = -TWO + A
-    S = A * B + k1 * X + k0
-    x = x - S / (k1 + TWO * X * (A + B))
-  end subroutine exact
-!
-  pure subroutine newton(k1, k0, x, maxiter)
-    real(RK), intent(in)    :: k1, k0
-    real(RK), intent(inout) :: x
-    integer, intent(in)     :: maxiter
-    real(RK)                :: s, xx, a, f, df
-    integer                 :: i
-    do i = 1, maxiter
-      xx = x * x
-      a = -TWO + xx
-      f = a * xx + k1 * x + k0
-      df = (k1 + (x + x) * (a + xx))
-      if (ABS(f) < THRESHOLD) exit
-      if (ABS(df) < THRESHOLD) exit
-      s = f / df
-      x = x - s
-      if (ABS(s) < THRESHOLD) exit
-    end do
-  end subroutine newton
-!
-! find a positive root of monic cubic equation, x^3 - 2 * x^2 + k1 * x + k0 = 0
-  pure subroutine find_a_cubic_root(k1, k0, x)
-    real(RK), intent(in)    :: k1, k0
-    real(RK), intent(inout) :: x
-    real(RK), parameter     :: EIGHTNINE = (8.0_RK / 9.0_RK)
-    real(RK), parameter     :: TWOTHIRD = (2.0_RK / 3.0_RK)
-    real(RK), parameter     :: FOURTHIRD = (4.0_RK / 3.0_RK)
-    real(RK), parameter     :: HALFSQRT3 = HALF * SQRT3
-    real(RK)                :: R, Q, H, S
-    X = TWOTHIRD
-    R = -FOUR * (-(EIGHTNINE - k1) * TWOTHIRD + k0)
-    Q = -FOURTHIRD * (k1 - FOURTHIRD)
-    if (ABS(Q) < THRESHOLD) then
-      if (ABS(R) < THRESHOLD) return
-      X = X + SIGN(ONE, R) * (ONEQUARTER * R)**(-ONETHIRD)
-    elseif (ABS(R) < THRESHOLD) then
-      if (q > ZERO) then
-        X = X + HALFSQRT3 * SQRT(q)
-      else
-        X = X - HALFSQRT3 * SQRT(-q)
-      end if
-    elseif (Q > ZERO) then
-      S = SQRT(Q)
-      Q = S * Q
-      if (ABS(R) <= Q) then
-        H = R / Q
-        X = X + S * cos_acos(H)
-      else
-        H = ABS(Q / R)
-        X = X + SIGN(ONE, R) * S * cosh_acosh(H)
-      end if
-    else
-      S = SQRT(-Q)
-      H = -R / (Q * S)
-      X = X + S * sinh_asinh(H)
-    end if
-  end subroutine find_a_cubic_root
-!
+#include "invcbrt.f90"
 #include "cos_acos.f90"
-!
-end module mod_quatic
+#include "cosh_acosh.f90"
+#include "sinh_asinh.f90"
+#include "find_cubic_root.f90"
+end module mod_prim_test
 
 program main
-  use, intrinsic :: ISO_FORTRAN_ENV, only: OUTPUT_UNIT, ERROR_UNIT
   use mod_kinds
   use mod_params, only: RK, IK
-  use mod_quatic
+  use mod_prim_test
   implicit none
-  call test2()
-  call test3()
-  call test4()
-  call test5()
-  call test6()
-contains
-!
-  subroutine test2()
-    integer(IK), parameter :: N = 5000000, M = 10
-    real(RK)               :: A(N), B(N), C(N)
-    real(RK)               :: time_begin_s, time_end_s, time1, time2, tot1, tot2
-    real(RK)               :: merr1, merr2, nerr1, nerr2
-    integer                :: i
-    tot1 = 0.0_RK
-    tot2 = 0.0_RK
-    merr1 = 0.0_RK
-    merr2 = 0.0_RK
-    nerr1 = 0.0_RK
-    nerr2 = 0.0_RK
-    print'(A)', " cos_acos          implement       intrinsic"
-    print'(A)', "            --------------------------------"
-    do i = 1, M
-      call RANDOM_NUMBER(A)
-      !A = (A - 0.5_RK) * 1.99_RK
-!
-      call CPU_TIME(time_begin_s)
-      B = cos_acos(A)
-      call CPU_TIME(time_end_s)
-      time1 = 1000 * (time_end_s - time_begin_s)
-      tot1 = tot1 + time1
-      merr1 = merr1 + mean_error((A - (4 * B**3 - 3 * B)) / MAX(ABS(A), 1.0E-8_RK))
-      nerr1 = nerr1 + norm_error(A - (4 * B**3 - 3 * B))
-!
-      call CPU_TIME(time_begin_s)
-      C = COS(ACOS(A) / 3.0_RK)
-      call CPU_TIME(time_end_s)
-      time2 = 1000 * (time_end_s - time_begin_s)
-      tot2 = tot2 + time2
-      merr2 = merr2 + mean_error((A - (4 * C**3 - 3 * C)) / MAX(ABS(A), 1.0E-8_RK))
-      nerr2 = nerr2 + norm_error((A - (4 * C**3 - 3 * C)))
-      print '(I12,2f16.3)', i, time1, time2
-    end do
-    print'(A)', "            --------------------------------"
-    print'(12X,2f16.3)', tot1, tot2
-    print'(A,2f16.9)', "  mean error", merr1 / M, merr2 / M
-    print'(A,2f16.9)', "  norm error", nerr1 / M, nerr2 / M
-    print *
-    FLUSH (OUTPUT_UNIT)
-    FLUSH (ERROR_UNIT)
-  end subroutine test2
-!
-  subroutine test3()
-    integer(IK), parameter :: N = 5000000, M = 10
-    real(RK)               :: A(N), B(N), C(N)
-    real(RK)               :: time_begin_s, time_end_s, time1, time2, tot1, tot2
-    real(RK)               :: merr1, merr2, nerr1, nerr2
-    integer                :: i
-    tot1 = 0.0_RK
-    tot2 = 0.0_RK
-    merr1 = 0.0_RK
-    merr2 = 0.0_RK
-    nerr1 = 0.0_RK
-    nerr2 = 0.0_RK
-    print'(A)', " cosh_acosh        implement       intrinsic"
-    print'(A)', "            --------------------------------"
-    do i = 1, M
-      call RANDOM_NUMBER(A)
-      A = (A + 0.001_RK) / 1.001_RK
-!
-      call CPU_TIME(time_begin_s)
-      B = cosh_acosh(A)
-      call CPU_TIME(time_end_s)
-      time1 = 1000 * (time_end_s - time_begin_s)
-      tot1 = tot1 + time1
-      merr1 = merr1 + mean_error((1.0_RK / A - (4 * B**3 - 3 * B)) / MAX(ABS(1.0_RK / A), 1.0E-8_RK))
-      nerr1 = nerr1 + norm_error((1.0_RK / A - (4 * B**3 - 3 * B)))
-!
-      call CPU_TIME(time_begin_s)
-      C = COSH(LOG(ABS(1.0_RK / A) + SQRT(1.0_RK / (A * A) - 1.0_RK)) / 3.0_RK)
-      call CPU_TIME(time_end_s)
-      time2 = 1000 * (time_end_s - time_begin_s)
-      tot2 = tot2 + time2
-      merr1 = merr1 + mean_error((1.0_RK / A - (4 * C**3 - 3 * C)) / MAX(ABS(1.0_RK / A), 1.0E-8_RK))
-      nerr1 = nerr1 + norm_error((1.0_RK / A - (4 * C**3 - 3 * C)))
-      print '(I12,2f16.3)', i, time1, time2
-    end do
-    print'(A)', "            --------------------------------"
-    print'(12X,2f16.3)', tot1, tot2
-    print'(A,2f16.9)', "  mean error", merr1 / M, merr2 / M
-    print'(A,2f16.9)', "  norm error", nerr1 / M, nerr2 / M
-    print *
-    FLUSH (OUTPUT_UNIT)
-    FLUSH (ERROR_UNIT)
-  end subroutine test3
-!
-  subroutine test4()
-    integer(IK), parameter :: N = 5000000, M = 10
-    real(RK)               :: A(N), B(N), C(N)
-    real(RK)               :: time_begin_s, time_end_s, time1, time2, tot1, tot2
-    real(RK)               :: merr1, merr2, nerr1, nerr2
-    integer                :: i
-    tot1 = 0.0_RK
-    tot2 = 0.0_RK
-    merr1 = 0.0_RK
-    merr2 = 0.0_RK
-    nerr1 = 0.0_RK
-    nerr2 = 0.0_RK
-    print'(A)', " sinh_asinh        implement       intrinsic"
-    print'(A)', "            --------------------------------"
-    do i = 1, M
-      call RANDOM_NUMBER(A)
-      A = SIGN(1.0_RK, A) * EXP((A - 0.5_RK) * 10._RK)
-!
-      call CPU_TIME(time_begin_s)
-      B = sinh_asinh(A)
-      call CPU_TIME(time_end_s)
-      time1 = 1000 * (time_end_s - time_begin_s)
-      tot1 = tot1 + time1
-      merr1 = merr1 + mean_error((A - (4 * B**3 + 3 * B)) / MAX(ABS(A), 1.0E-8_RK))
-      nerr1 = nerr1 + norm_error((A - (4 * B**3 + 3 * B)))
-!
-      call CPU_TIME(time_begin_s)
-      C = SIGN(1.0_RK, A) * SINH(LOG(ABS(A) + SQRT(A * A + 1.0_RK)) / 3.0_RK)
-      call CPU_TIME(time_end_s)
-      time2 = 1000 * (time_end_s - time_begin_s)
-      tot2 = tot2 + time2
-      merr2 = merr2 + mean_error((A - (4 * C**3 + 3 * C)) / MAX(ABS(A), 1.0E-8_RK))
-      nerr2 = nerr2 + norm_error((A - (4 * C**3 + 3 * C)))
-      print '(I12,2f16.3)', i, time1, time2
-    end do
-    print'(A)', "            --------------------------------"
-    print'(12X,2f16.3)', tot1, tot2
-    print'(A,2f16.9)', "  mean error", merr1 / M, merr2 / M
-    print'(A,2f16.9)', "  norm error", nerr1 / M, nerr2 / M
-    print *
-    FLUSH (OUTPUT_UNIT)
-    FLUSH (ERROR_UNIT)
-  end subroutine test4
-!
-  subroutine test5()
-    integer(IK), parameter :: N = 5000000, M = 10
-    real(RK)               :: K2, K1(N), K0(N), X(N), Y(N)
-    real(RK)               :: time_begin_s, time_end_s, time1, time2, tot1, tot2
-    real(RK)               :: merr1, merr2, nerr1, nerr2
-    integer                :: i
-    tot1 = 0.0_RK
-    tot2 = 0.0_RK
-    merr1 = 0.0_RK
-    merr2 = 0.0_RK
-    nerr1 = 0.0_RK
-    nerr2 = 0.0_RK
-    print'(A)', " solve_quartic     implement          newton"
-    print'(A)', "            --------------------------------"
-    K2 = -2.0_RK
-    do i = 1, M
-      call RANDOM_NUMBER(Y)
-      call RANDOM_NUMBER(K1)
-      Y = 5 * EXP(-ABS(Y) * 0.02_RK)
-      K1 = SIGN(1.0_RK, K1 - 0.5_RK) * EXP(-ABS(K1)) * 10._RK
-      K0 = -Y**4 - K2 * Y**2 - K1 * Y
-!
-      call CPU_TIME(time_begin_s)
-      call solve_quartic_tuned(K1, K0, X)
-      call CPU_TIME(time_end_s)
-      time1 = 1000 * (time_end_s - time_begin_s)
-      tot1 = tot1 + time1
-      merr1 = merr1 + mean_error(X**4 + K2 * X**2 + K1 * X + K0)
-      nerr1 = nerr1 + norm_error(X**4 + K2 * X**2 + K1 * X + K0)
-!
-      call CPU_TIME(time_begin_s)
-      call solve_quartic_newton(K1, K0, X)
-      call CPU_TIME(time_end_s)
-      time2 = 1000 * (time_end_s - time_begin_s)
-      tot2 = tot2 + time2
-      merr2 = merr2 + mean_error(X**4 + K2 * X**2 + K1 * X + K0)
-      nerr2 = nerr2 + norm_error(X**4 + K2 * X**2 + K1 * X + K0)
-      print '(I12,2f16.3)', i, time1, time2
-    end do
-    print'(A)', "            --------------------------------"
-    print'(12X,2f16.3)', tot1, tot2
-    print'(A,2f16.9)', "  mean error", merr1 / M, merr2 / M
-    print'(A,2f16.9)', "  norm error", nerr1 / M, nerr2 / M
-    print *
-    FLUSH (OUTPUT_UNIT)
-    FLUSH (ERROR_UNIT)
-  end subroutine test5
-!
-  subroutine test6()
-    real(RK)     :: X, Y, K0, K1, K2
-    character(2) :: Z
-    integer      :: i, j
-    K2 = -2.0_RK
-    do j = 1, 10
-      do i = -100, 100
-        K1 = SIGN(1, i) * 10 * EXP(-ABS(i) * 0.5_RK)
-        X = 5 * EXP(-ABS(j) * 0.02_RK)
-        Y = X
-        K0 = -X**4 - K2 * X**2 - K1 * X
-        call solve_quartic(K1, K0, X, Z)
 #ifdef USE_REAL32
-        if (ABS(X**4 + k2 * X**2 + k1 * X + k0) > 1.E-4) &
-          & print '(A,2I4,*(f16.9))', Z, i, j, k2, k1, k0, Y, X, X**4 + k2 * X**2 + k1 * X + k0
+  real(RK), parameter :: TOL_TRIG  = 1.0E-4_RK
+  real(RK), parameter :: TOL_INVCB = 1.0E-3_RK
 #else
-        if (ABS(X**4 + k2 * X**2 + k1 * X + k0) > 1.E-8) &
-          & print '(A,2I4,*(f16.9))', Z, i, j, k2, k1, k0, Y, X, X**4 + k2 * X**2 + k1 * X + k0
+  real(RK), parameter :: TOL_TRIG  = 1.0E-10_RK
+  real(RK), parameter :: TOL_INVCB = 1.0E-7_RK
 #endif
-      end do
-    end do
-    FLUSH (OUTPUT_UNIT)
-    FLUSH (ERROR_UNIT)
-  end subroutine test6
-!
-  pure function mean_error(e) result(res)
-    real(RK), intent(in) :: e(:)
-    real(RK)             :: res
-    res = SQRT(SUM((e)**2) / SIZE(e))
-  end function mean_error
-!
-  pure function norm_error(e) result(res)
-    real(RK), intent(in) :: e(:)
-    real(RK)             :: res
-    res = MAXVAL(ABS(e))
-  end function norm_error
-end program main
+  integer :: nfail_total
+  nfail_total = 0
+  call test_invcbrt(TOL_INVCB, nfail_total)
+  call test_cos_acos(TOL_TRIG, nfail_total)
+  call test_cosh_acosh(TOL_TRIG, nfail_total)
+  call test_sinh_asinh(TOL_TRIG, nfail_total)
+  call test_find_a_cubic_root(TOL_TRIG, TOL_INVCB, nfail_total)
+  if (nfail_total > 0) error stop "Some tests FAILED"
+contains
 
+  subroutine test_invcbrt(tol, nfail_total)
+    real(RK), intent(in)   :: tol
+    integer,  intent(inout):: nfail_total
+    integer, parameter     :: NTRIAL = 10000
+    real(RK) :: x, yy, c, ref, err
+    integer  :: i, nfail
+    nfail = 0
+    write(*, '(a)') "=== invcbrt correctness ==="
+    do i = 1, NTRIAL
+      call RANDOM_NUMBER(x)
+      x = x * 999.0_RK + 1.0E-3_RK  ! x ∈ [1e-3, 1000]
+      yy = 0.0_RK; c = 0.0_RK
+      call invcbrt(x, yy, c)
+      ref = x**(-1.0_RK / 3.0_RK)
+      err = ABS(yy - ref) / ref
+      if (err > tol) then
+        if (nfail == 0) write(*, '(2x, a)') "FAIL:"
+        write(*, '(4x, a, i6, 3es12.4)') "itrial=", i, x, yy, err
+        nfail = nfail + 1
+      end if
+    end do
+    if (nfail == 0) then
+      write(*, '(2x, i6, a)') NTRIAL, " trials PASSED"
+    else
+      write(*, '(2x, i6, a)') nfail, " failures"
+    end if
+    write(*, *)
+    nfail_total = nfail_total + nfail
+  end subroutine test_invcbrt
+
+  subroutine test_cos_acos(tol, nfail_total)
+    real(RK), intent(in)   :: tol
+    integer,  intent(inout):: nfail_total
+    integer, parameter     :: NTRIAL = 10000
+    real(RK) :: x, res, yy, df, residual
+    integer  :: i, nfail
+    nfail = 0
+    write(*, '(a)') "=== cos_acos correctness ==="
+    ! x=1: double root t=1, 4*1-3*1=1
+    res = 0.0_RK; yy = 0.0_RK; df = 0.0_RK
+    call cos_acos(1.0_RK, res, yy, df)
+    residual = ABS(4.0_RK * res**3 - 3.0_RK * res - 1.0_RK)
+    if (residual > tol) then
+      write(*, '(2x, a, es12.4)') "FAIL x= 1, residual=", residual; nfail = nfail + 1
+    end if
+    ! x=-1: double root t=0.5, 4*(1/8)-3*(1/2)=-1
+    res = 0.0_RK; yy = 0.0_RK; df = 0.0_RK
+    call cos_acos(-1.0_RK, res, yy, df)
+    residual = ABS(4.0_RK * res**3 - 3.0_RK * res + 1.0_RK)
+    if (residual > tol) then
+      write(*, '(2x, a, es12.4)') "FAIL x=-1, residual=", residual; nfail = nfail + 1
+    end if
+    ! x=0: simple root t=sqrt(3)/2
+    res = 0.0_RK; yy = 0.0_RK; df = 0.0_RK
+    call cos_acos(0.0_RK, res, yy, df)
+    residual = ABS(4.0_RK * res**3 - 3.0_RK * res)
+    if (residual > tol) then
+      write(*, '(2x, a, es12.4)') "FAIL x= 0, residual=", residual; nfail = nfail + 1
+    end if
+    ! random x ∈ [-1, 1]
+    do i = 1, NTRIAL
+      call RANDOM_NUMBER(x)
+      x = 2.0_RK * x - 1.0_RK
+      res = 0.0_RK; yy = 0.0_RK; df = 0.0_RK
+      call cos_acos(x, res, yy, df)
+      residual = ABS(4.0_RK * res**3 - 3.0_RK * res - x)
+      if (residual > tol) then
+        if (nfail == 3) write(*, '(2x, a)') "FAIL random:"
+        write(*, '(4x, a, i6, 2es12.4)') "itrial=", i, x, residual
+        nfail = nfail + 1
+      end if
+    end do
+    if (nfail == 0) then
+      write(*, '(2x, i6, a)') NTRIAL + 3, " trials PASSED"
+    else
+      write(*, '(2x, i6, a)') nfail, " failures"
+    end if
+    write(*, *)
+    nfail_total = nfail_total + nfail
+  end subroutine test_cos_acos
+
+  subroutine test_cosh_acosh(tol, nfail_total)
+    real(RK), intent(in)   :: tol
+    integer,  intent(inout):: nfail_total
+    integer, parameter     :: NTRIAL = 10000
+    real(RK) :: x, res, yy, df, residual
+    integer  :: i, nfail
+    nfail = 0
+    write(*, '(a)') "=== cosh_acosh correctness ==="
+    ! x=1: t=cosh(0)=1, 4*1-3*1=1=1/1 ✓
+    res = 0.0_RK; yy = 0.0_RK; df = 0.0_RK
+    call cosh_acosh(1.0_RK, res, yy, df)
+    residual = ABS(4.0_RK * res**3 - 3.0_RK * res - 1.0_RK)
+    if (residual > tol) then
+      write(*, '(2x, a, es12.4)') "FAIL x=1, residual=", residual; nfail = nfail + 1
+    end if
+    ! x=0.5: 4t³-3t=2
+    res = 0.0_RK; yy = 0.0_RK; df = 0.0_RK
+    call cosh_acosh(0.5_RK, res, yy, df)
+    residual = ABS(4.0_RK * res**3 - 3.0_RK * res - 2.0_RK)
+    if (residual > tol) then
+      write(*, '(2x, a, es12.4)') "FAIL x=0.5, residual=", residual; nfail = nfail + 1
+    end if
+    ! small x (large 1/x): x=1e-3, 4t³-3t=1000
+    res = 0.0_RK; yy = 0.0_RK; df = 0.0_RK
+    call cosh_acosh(1.0E-3_RK, res, yy, df)
+    residual = ABS(4.0_RK * res**3 - 3.0_RK * res - 1.0E3_RK)
+    if (residual > tol * 1.0E3_RK) then  ! scale tol with 1/x magnitude
+      write(*, '(2x, a, es12.4)') "FAIL x=1e-3, residual=", residual; nfail = nfail + 1
+    end if
+    ! random x ∈ [1e-4, 1]; check residual relative to 1/x
+    do i = 1, NTRIAL
+      call RANDOM_NUMBER(x)
+      x = x * (1.0_RK - 1.0E-4_RK) + 1.0E-4_RK  ! x ∈ [1e-4, 1]
+      res = 0.0_RK; yy = 0.0_RK; df = 0.0_RK
+      call cosh_acosh(x, res, yy, df)
+      residual = ABS(4.0_RK * res**3 - 3.0_RK * res - 1.0_RK / x) / (1.0_RK / x)
+      if (residual > tol) then
+        if (nfail == 3) write(*, '(2x, a)') "FAIL random:"
+        write(*, '(4x, a, i6, 2es12.4)') "itrial=", i, x, residual
+        nfail = nfail + 1
+      end if
+    end do
+    if (nfail == 0) then
+      write(*, '(2x, i6, a)') NTRIAL + 3, " trials PASSED"
+    else
+      write(*, '(2x, i6, a)') nfail, " failures"
+    end if
+    write(*, *)
+    nfail_total = nfail_total + nfail
+  end subroutine test_cosh_acosh
+
+  subroutine test_sinh_asinh(tol, nfail_total)
+    real(RK), intent(in)   :: tol
+    integer,  intent(inout):: nfail_total
+    integer, parameter     :: NTRIAL = 10000
+    real(RK) :: x, res, yy, residual, r
+    integer  :: i, nfail
+    nfail = 0
+    write(*, '(a)') "=== sinh_asinh correctness ==="
+    ! x=0: t=0, 4*0+3*0=0 ✓
+    res = 0.0_RK; yy = 0.0_RK
+    call sinh_asinh(0.0_RK, res, yy)
+    residual = ABS(4.0_RK * res**3 + 3.0_RK * res)
+    if (residual > tol) then
+      write(*, '(2x, a, es12.4)') "FAIL x=0, residual=", residual; nfail = nfail + 1
+    end if
+    ! x=2: 4t³+3t=2 → t=sinh(asinh(2)/3)
+    res = 0.0_RK; yy = 0.0_RK
+    call sinh_asinh(2.0_RK, res, yy)
+    residual = ABS(4.0_RK * res**3 + 3.0_RK * res - 2.0_RK)
+    if (residual > tol) then
+      write(*, '(2x, a, es12.4)') "FAIL x=2, residual=", residual; nfail = nfail + 1
+    end if
+    ! x=-2 (antisymmetry)
+    res = 0.0_RK; yy = 0.0_RK
+    call sinh_asinh(-2.0_RK, res, yy)
+    residual = ABS(4.0_RK * res**3 + 3.0_RK * res + 2.0_RK)
+    if (residual > tol) then
+      write(*, '(2x, a, es12.4)') "FAIL x=-2, residual=", residual; nfail = nfail + 1
+    end if
+    ! random x over wide range (log-uniform ±[1e-4, 1e4])
+    do i = 1, NTRIAL
+      call RANDOM_NUMBER(r)
+      x = SIGN(1.0_RK, r - 0.5_RK) * EXP((ABS(r - 0.5_RK) * 2.0_RK) * 9.2_RK - 4.6_RK)
+      res = 0.0_RK; yy = 0.0_RK
+      call sinh_asinh(x, res, yy)
+      residual = ABS(4.0_RK * res**3 + 3.0_RK * res - x) / MAX(ABS(x), 1.0_RK)
+      if (residual > tol) then
+        if (nfail == 3) write(*, '(2x, a)') "FAIL random:"
+        write(*, '(4x, a, i6, 2es12.4)') "itrial=", i, x, residual
+        nfail = nfail + 1
+      end if
+    end do
+    if (nfail == 0) then
+      write(*, '(2x, i6, a)') NTRIAL + 3, " trials PASSED"
+    else
+      write(*, '(2x, i6, a)') nfail, " failures"
+    end if
+    write(*, *)
+    nfail_total = nfail_total + nfail
+  end subroutine test_sinh_asinh
+
+  subroutine test_find_a_cubic_root(tol_exact, tol_invcb, nfail_total)
+    real(RK), intent(in)   :: tol_exact, tol_invcb
+    integer,  intent(inout):: nfail_total
+    integer, parameter :: NTRIAL = 10000
+#ifdef USE_REAL32
+    real(RK), parameter :: TOL_RAND = 1.0E-3_RK
+#else
+    real(RK), parameter :: TOL_RAND = 1.0E-10_RK
+#endif
+    real(RK) :: p, q, x, w(4), res, s(2)
+    integer  :: i, nfail
+    nfail = 0
+    write(*, '(a)') "=== find_a_cubic_root correctness ==="
+    ! invcbrt branch: p≈0, q=±8 → x=∓2
+    call find_a_cubic_root(0.0_RK, 8.0_RK, x, w(1),w(2),w(3),w(4))
+    res = ABS(x**3 + 8.0_RK)
+    if (res > tol_invcb) then
+      write(*,'(2x,a,2es12.4)') 'FAIL invcbrt (p=0,q=8) x,res=',x,res; nfail = nfail + 1
+    end if
+    call find_a_cubic_root(0.0_RK, -8.0_RK, x, w(1),w(2),w(3),w(4))
+    res = ABS(x**3 - 8.0_RK)
+    if (res > tol_invcb) then
+      write(*,'(2x,a,2es12.4)') 'FAIL invcbrt (p=0,q=-8) x,res=',x,res; nfail = nfail + 1
+    end if
+    ! sqrt branch: q≈0, p=-4 → x=2
+    call find_a_cubic_root(-4.0_RK, 0.0_RK, x, w(1),w(2),w(3),w(4))
+    res = ABS(x**3 - 4.0_RK*x)
+    if (res > tol_exact) then
+      write(*,'(2x,a,2es12.4)') 'FAIL sqrt (p=-4,q=0) x,res=',x,res; nfail = nfail + 1
+    end if
+    ! trig branch: double root (t-1)²(t+2)=0 → p=-3, q=2
+    call find_a_cubic_root(-3.0_RK, 2.0_RK, x, w(1),w(2),w(3),w(4))
+    res = ABS(x**3 - 3.0_RK*x + 2.0_RK)
+    if (res > tol_exact) then
+      write(*,'(2x,a,2es12.4)') 'FAIL trig double root (p=-3,q=2) x,res=',x,res; nfail = nfail + 1
+    end if
+    ! trig branch: simple root (t+1)²(t-2)=0 → p=-3, q=-2
+    call find_a_cubic_root(-3.0_RK, -2.0_RK, x, w(1),w(2),w(3),w(4))
+    res = ABS(x**3 - 3.0_RK*x - 2.0_RK)
+    if (res > tol_exact) then
+      write(*,'(2x,a,2es12.4)') 'FAIL trig simple root (p=-3,q=-2) x,res=',x,res; nfail = nfail + 1
+    end if
+    ! cosh branch: p=-1, q=-5
+    call find_a_cubic_root(-1.0_RK, -5.0_RK, x, w(1),w(2),w(3),w(4))
+    res = ABS(x**3 - x - 5.0_RK)
+    if (res > tol_exact) then
+      write(*,'(2x,a,2es12.4)') 'FAIL cosh (p=-1,q=-5) x,res=',x,res; nfail = nfail + 1
+    end if
+    ! cosh branch: p=-1, q=5
+    call find_a_cubic_root(-1.0_RK, 5.0_RK, x, w(1),w(2),w(3),w(4))
+    res = ABS(x**3 - x + 5.0_RK)
+    if (res > tol_exact) then
+      write(*,'(2x,a,2es12.4)') 'FAIL cosh (p=-1,q=5) x,res=',x,res; nfail = nfail + 1
+    end if
+    ! sinh branch: p=3, q=-2
+    call find_a_cubic_root(3.0_RK, -2.0_RK, x, w(1),w(2),w(3),w(4))
+    res = ABS(x**3 + 3.0_RK*x - 2.0_RK)
+    if (res > tol_exact) then
+      write(*,'(2x,a,2es12.4)') 'FAIL sinh (p=3,q=-2) x,res=',x,res; nfail = nfail + 1
+    end if
+    ! sinh branch: p=3, q=2
+    call find_a_cubic_root(3.0_RK, 2.0_RK, x, w(1),w(2),w(3),w(4))
+    res = ABS(x**3 + 3.0_RK*x + 2.0_RK)
+    if (res > tol_exact) then
+      write(*,'(2x,a,2es12.4)') 'FAIL sinh (p=3,q=2) x,res=',x,res; nfail = nfail + 1
+    end if
+    ! random p∈[-2,2], q∈[-2,2]
+    do i = 1, NTRIAL
+      call RANDOM_NUMBER(s)
+      p = (s(1) - 0.5_RK) * 4.0_RK
+      q = (s(2) - 0.5_RK) * 4.0_RK
+      call find_a_cubic_root(p, q, x, w(1),w(2),w(3),w(4))
+      res = ABS(x**3 + p*x + q)
+      if (res > TOL_RAND) then
+        if (nfail < 3) write(*,'(2x,a,i6,a,4es12.4)') &
+          'FAIL random itrial=',i,' p,q,x,res=',p,q,x,res
+        nfail = nfail + 1
+      end if
+    end do
+    if (nfail == 0) then
+      write(*, '(2x, i6, a)') NTRIAL + 9, " trials PASSED"
+    else
+      write(*, '(2x, i6, a)') nfail, " failures"
+    end if
+    write(*, *)
+    nfail_total = nfail_total + nfail
+  end subroutine test_find_a_cubic_root
+
+end program main
