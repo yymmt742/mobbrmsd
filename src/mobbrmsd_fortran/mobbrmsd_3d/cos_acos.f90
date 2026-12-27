@@ -1,3 +1,21 @@
+!| Compute \(\cos(\arccos(x)/3)\) for \(x \in [-1, 1]\).
+!
+!  Solves the Chebyshev identity \(4t^3 - 3t = x\) for \(t = \cos(\arccos(x)/3)\).
+!  The result satisfies \(t \in [1/2, 1]\).
+!
+!  Implementation: piecewise degree-4 polynomial initial guess over eight
+!  subintervals of \([-1, 1]\), followed by Schr\"oder refinement
+!  \(t \leftarrow t - f f' / (f'^2 - f f'')\)
+!  where \(f = 4t^3-3t-x\), \(f' = 12t^2-3\), \(f'' = 24t\),
+!  until \(|\Delta t| < \text{THRESHOLD}\).
+!  Schr\"oder's method (Newton applied to \(f/f'\)) achieves quadratic
+!  convergence at both simple and double roots, unlike plain Newton which
+!  converges only linearly at double roots (\(x = \pm 1\)).
+!
+!  Boundary behaviour: if \(x < -1\) or \(x > 1\), the subroutine returns
+!  immediately without modifying \texttt{res}; the caller is responsible for clamping.
+!
+!  Requires \texttt{THRESHOLD}, \texttt{ONE}, \texttt{MAXITER} to be in module scope.
   pure elemental subroutine cos_acos(x, res, yy, df)
     real(RK), intent(in)    :: x
     real(RK), intent(inout) :: res, yy, df
@@ -92,9 +110,10 @@
     end if
     do i = 1, MAXITER
       yy = res * res
-      df = 12.0_RK * yy - 3.0_RK
-      if (ABS(df) < 1E-18_RK) return
-      df = ((4.0_RK * yy - 3.0_RK) * res - x) / df
+      df = 12.0_RK * yy - 3.0_RK                           ! f'
+      if (ABS(df) < 1E-18_RK) return                        ! exact double root t = ±1/2
+      yy = (4.0_RK * yy - 3.0_RK) * res - x                ! f  (overwrites t²)
+      df = yy * df / (df * df - 24.0_RK * yy * res)         ! f·f'/(f'²−f·f'')
       res = res - df
       if (ABS(df) < THRESHOLD) return
     end do
