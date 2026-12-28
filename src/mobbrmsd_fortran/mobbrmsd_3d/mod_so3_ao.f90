@@ -234,10 +234,10 @@ contains
   !! @param perm_out(nm)  Output: optimal permutation `perm_out(ia) = ib` (1-indexed).
   !! @param perm_scr(nm)  Scratch permutation for brute-force enumeration.
   !! @param perm_b(nm)    Best permutation buffer for brute-force enumeration.
-  subroutine ao_lap_min(nm, max_nmol, Fa, Wh, perm_out, perm_scr, perm_b)
+  pure subroutine ao_lap_min(nm, max_nmol, Fa, Wh, perm_out, perm_scr, perm_b)
     integer(IK), intent(in)    :: nm, max_nmol
-    real(RK), intent(inout) :: Fa(max_nmol, max_nmol)
-    real(RK), intent(inout) :: Wh(2 * nm + 6)
+    real(RK), intent(inout)    :: Fa(max_nmol, max_nmol)
+    real(RK), intent(inout)    :: Wh(2 * nm + 6)
     integer(IK), intent(out)   :: perm_out(nm)
     integer(IK), intent(inout) :: perm_scr(nm), perm_b(nm)
     integer(IK) :: i, j, ia, tmp_p
@@ -281,7 +281,7 @@ contains
 
   !! Hungarian LAP with permutation output for square nm×nm cost matrix.
   !! Private to this module; avoids gfortran 10.x cross-module IMPLICIT_PURE bug.
-  subroutine ao_lap_perm(nm, Fa, Wh, perm_out)
+  pure subroutine ao_lap_perm(nm, Fa, Wh, perm_out)
     integer(IK), intent(in)    :: nm
     real(RK), intent(inout) :: Fa(nm, nm)
     real(RK), intent(inout) :: Wh(2_IK * nm + 6_IK)
