@@ -1,19 +1,20 @@
 !| Alternating-optimisation (AO) warmstart for the σ-SO3 B&B.
 !!
-!! Finds a good upper bound for `max_{σ, R∈SO(3)} Σ_i tr[R C_{i,σ(i)}]`
+!! Finds a good upper bound for
+!! \(\max_{\sigma, R\in\text{SO}(3)} \sum_i \text{tr}[R C_{i,\sigma(i)}]\)
 !! by alternating:
-!!   1. Fix q (unit quaternion) → evaluate `Fa(q)` → solve min-LAP → σ
-!!   2. Fix σ → `K_tot = Σ_i K[i,σ(i)]` → q = top eigenvector of `K_tot`
+!!   1. Fix q (unit quaternion) -> evaluate `Fa(q)` -> solve min-LAP -> sigma
+!!   2. Fix sigma → \(K_\text{tot} = \sum_i K[i,\sigma(i)]\) -> q = top eigenvector of `K_tot`
 !!
-!! Memsize query functions are `pure`; `so3_ao_run` and helpers are not pure.
 !! 3-D specific: uses `build_K` and `eigh4` from `mod_constrained_rotation`.
 !!
 !! **Cxcov layout** (1-indexed, C column-major):
 !!
-!! The caller passes `Cxcov(*) = W(W_XCOV_BASE)`, i.e. the xcov block of the
-!! working array starting at index 1.  Within `Cxcov`, each molecular species
+!! The caller passes `Cxcov(*) = W(W_XCOV_BASE)`,
+!! i.e. the xcov block of the working array starting at index 1.
+!! Within `Cxcov`, each molecular species
 !! ("kind") k occupies `kind_cl(k) * kind_nmol(k)` consecutive reals.
-!! Kinds are stored contiguously in order k = 1 … nkind.
+!! Kinds are stored contiguously in order k = 1 ,..., nkind.
 !!
 !! For kind k (with offset `koff = sum_{j<k} kind_cl(j)*kind_nmol(j)`):
 !!   - `(mol ia, pos ib)` block base: `koff + (ib-1)*cl + (ia-1)*cb + 1`
@@ -29,6 +30,7 @@
 !! The caller allocates real and integer working memory via the memsize functions
 !! and passes them as `Wr` and `Wi`.  The DFS stack area in the caller's W/S
 !! arrays is uninitialized when AO runs and can be reused directly.
+!!
 module mod_so3_ao
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_dimspec_functions, only: DD
@@ -126,9 +128,9 @@ contains
       do ia = 1, ntot; perm_prev(ia) = -1_IK; end do
 
       do it = 1, max_ao
-        q_cjg = q_cur; q_cjg(2:4) = -q_cjg(2:4)   ! conjugate quaternion
+        q_cjg = q_cur; q_cjg(2:4) = -q_cjg(2:4) ! conjugate quaternion
         K_tot = RZERO
-        koff = 0_IK                                ! running xcov offset for kind k
+        koff = 0_IK                             ! running xcov offset for kind k
 
         do k = 1, nkind
           off_k = kind_off(k)
@@ -282,13 +284,13 @@ contains
   !! Hungarian LAP with permutation output for square nm×nm cost matrix.
   !! Private to this module; avoids gfortran 10.x cross-module IMPLICIT_PURE bug.
   pure subroutine ao_lap_perm(nm, Fa, Wh, perm_out)
-    integer(IK), intent(in)    :: nm
-    real(RK), intent(inout) :: Fa(nm, nm)
-    real(RK), intent(inout) :: Wh(2_IK * nm + 6_IK)
-    integer(IK), intent(out)   :: perm_out(nm)
+    integer(IK), intent(in)  :: nm
+    real(RK), intent(inout)  :: Fa(nm, nm)
+    real(RK), intent(inout)  :: Wh(2_IK * nm + 6_IK)
+    integer(IK), intent(out) :: perm_out(nm)
     ! VLA within private subroutine of same module: no cross-module import, no gfortran bug.
-    integer(IK) :: iw(3_IK * (nm + 1_IK))
-    integer(IK) :: j
+    integer(IK)              :: iw(3_IK * (nm + 1_IK))
+    integer(IK)              :: j
     if (nm == 0_IK) then; Wh(1) = RZERO; return; end if
     call ao_get_piv(nm, nm, Fa, iw(1), iw(nm + 2), iw(2_IK * nm + 3_IK), &
                     Wh(5), Wh(nm + 5), Wh(2), Wh(3), Wh(4), Wh(1))
@@ -302,10 +304,10 @@ contains
   !! Pure copy of get_piv from mod_Hungarian; private to avoid cross-module import.
   pure subroutine ao_get_piv(m, n, C, piv, is_visited, prv, y, cij, minc, edge, cedg, res)
     integer(IK), intent(in)    :: m, n
-    real(RK), intent(in)    :: C(m, n)
+    real(RK), intent(in)       :: C(m, n)
     integer(IK), intent(inout) :: piv(*), is_visited(*), prv(*)
-    real(RK), intent(inout) :: y(*), cij(*), minc, edge, cedg, res
-    integer(IK) :: l, i, j, ic, ix
+    real(RK), intent(inout)    :: y(*), cij(*), minc, edge, cedg, res
+    integer(IK)                :: l, i, j, ic, ix
     l = n + 1
     do concurrent(i=1:l); piv(i) = -1; end do
     do concurrent(i=1:l); y(i) = RZERO; end do
