@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-root_path = Path(__file__).parent.parent.parent
+root_path = Path(__file__).parent.parent.parent.parent
 sys.path.insert(0, str(root_path.absolute()))
 
 # Configuration file for the Sphinx documentation builder.
