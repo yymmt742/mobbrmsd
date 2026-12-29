@@ -1,4 +1,4 @@
-﻿!| Rotation module for the 3D mobbrmsd driver.
+!| Rotation module for the 3D mobbrmsd driver.
 !
 !  Unconstrained optimal rotation:
 !    sdmin_worksize, estimate_rcmax, estimate_sdmin,

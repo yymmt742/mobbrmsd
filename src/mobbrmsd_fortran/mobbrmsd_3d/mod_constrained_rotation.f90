@@ -1,4 +1,4 @@
-﻿!| SO3 constrained rotation upper bound module.
+!| SO3 constrained rotation upper bound module.
 !
 !  Provides the K-matrix construction, eigensolvers (4×4 Ferrari, 3×3 Cardano),
 !  and constrained maximisation routines for the SO3 branch-and-bound.
