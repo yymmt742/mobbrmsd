@@ -62,37 +62,42 @@ contains
   !  which receives each \( C_{i_a, i_b, s} \) as an individual flat array `Cflat(DD)`.
   !  Address arithmetic (`addr`) is performed at the call site via `associate` blocks.
   !
-  !  @param n_rem      Number of remaining (unassigned) molecules.
-  !  @param n_ld       Leading dimension of `fa_out`.
-  !  @param rem_m      Global molecule indices for the remaining rows (1-indexed).
-  !  @param rem_p      Global position indices for the remaining columns (1-indexed).
-  !  @param normals    Halfplane normals `normals(4, n_cs)`.
-  !  @param n_cs       Number of halfplane constraints.
-  !  @param flat_kind  Map: global molecule index → kind index.
-  !  @param flat_local Map: global molecule index → local-within-kind index.
-  !  @param nkind      Number of molecule kinds.
-  !  @param kind_woff  Per-kind starting offset in `Cxcov` (1-indexed).
-  !  @param kind_cb    Per-kind column-block stride (`1 + DD * nsym`).
-  !  @param kind_cl    Per-kind column length (`kind_cb * nmol`).
-  !  @param kind_nsym  Per-kind number of symmetry operations.
-  !  @param Cxcov      Cross-covariance block; kind k occupies `Cxcov(kind_woff(k) : ...)`.
-  !  @param tol        Numerical tolerance for `constrained_upper`.
-  !  @param fa_out     Output `fa_out(n_ld, *)`, written for rows and cols `1..n_rem`.
   pure subroutine so3_cs_build_fa(n_rem, n_ld, rem_m, rem_p, normals, n_cs, &
                                   flat_kind, flat_local, nkind, &
                                   kind_woff, kind_cb, kind_cl, kind_nsym, &
                                   Cxcov, tol, fa_out)
-    integer(IK), intent(in)  :: n_rem, n_ld
-    integer(IK), intent(in)  :: rem_m(n_rem), rem_p(n_rem)
+    integer(IK), intent(in)  :: n_rem
+    !! Number of remaining (unassigned) molecules.
+    integer(IK), intent(in)  :: n_ld
+    !! Leading dimension of `fa_out`.
+    integer(IK), intent(in)  :: rem_m(n_rem)
+    !! Global molecule indices for the remaining rows (1-indexed).
+    integer(IK), intent(in)  :: rem_p(n_rem)
+    !! Global position indices for the remaining columns (1-indexed).
     real(RK), intent(in)     :: normals(4, *)
+    !! Halfplane normals `normals(4, n_cs)`.
     integer(IK), intent(in)  :: n_cs
-    integer(IK), intent(in)  :: flat_kind(*), flat_local(*)
+    !! Number of halfplane constraints.
+    integer(IK), intent(in)  :: flat_kind(*)
+    !! Map: global molecule index -> kind index.
+    integer(IK), intent(in)  :: flat_local(*)
+    !! Map: global molecule index -> local-within-kind index.
     integer(IK), intent(in)  :: nkind
-    integer(IK), intent(in)  :: kind_woff(nkind), kind_cb(nkind), kind_cl(nkind)
+    !! Number of molecule kinds.
+    integer(IK), intent(in)  :: kind_woff(nkind)
+    !! Per-kind starting offset in `Cxcov` (1-indexed).
+    integer(IK), intent(in)  :: kind_cb(nkind)
+    !! Per-kind column-block stride (`1 + DD * nsym`).
+    integer(IK), intent(in)  :: kind_cl(nkind)
+    !! Per-kind column length (`kind_cb * nmol`).
     integer(IK), intent(in)  :: kind_nsym(nkind)
+    !! Per-kind number of symmetry operations.
     real(RK), intent(in)     :: Cxcov(*)
+    !! Cross-covariance block; kind k occupies `Cxcov(kind_woff(k) : ...)`.
     real(RK), intent(in)     :: tol
+    !! Numerical tolerance for `constrained_upper`.
     real(RK), intent(out)    :: fa_out(n_ld, *)
+    !! Output `fa_out(n_ld, *)`, written for rows and cols `1,...,n_rem`.
 
     integer(IK) :: ia, ib, ig_m, ig_p, ka, kb, ia_loc, ib_loc, addr, s
     real(RK)    :: cu, val_max
