@@ -1,7 +1,7 @@
 !| Module for order permutation by decomposed cyclic groups. <br>
 !  This module provides swap operations on sequences equivalent to X(:, :) = X(:, perm(:)). <br>
 !  A given swap index perm(:) is decomposed into periodic substitutions. <br>
-!  @note
+!@note
 !    group permutations are encoded in header integer array, in the following. <br>
 !    \( \mathbf{q} = [S, p_2, ..., p_S, \mathbf{w}_1, \mathbf{w}_2, ..., \mathbf{w}_S] \) <br>
 !    \( S \)   :: number of permutation. <br>
@@ -18,7 +18,7 @@
 !    \( s \) :: order of cycle. <br>
 !    \( \mathbf{v}_j \) :: mapping sequence, \( v_1, v_2,\dots,v_s \). <br>
 !    - memsize is \(2 + ns\)
-!  @endnote
+!@endnote
 module mod_group_permutation
   use mod_params, only: IK, RK
   implicit none

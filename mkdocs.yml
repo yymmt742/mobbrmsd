@@ -17,6 +17,10 @@ theme:
     - search.suggest
     - search.highlight
 
+# docs/ford holds the FORD sources, which are built separately by ford.
+exclude_docs: |
+  /ford/
+
 plugins:
   - search
   - mkdocstrings:

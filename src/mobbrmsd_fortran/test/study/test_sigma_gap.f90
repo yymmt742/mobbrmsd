@@ -1,4 +1,4 @@
-﻿!| Verify hypotheses for nmol=3 DFS slowness:
+!| Verify hypotheses for nmol=3 DFS slowness:
 !   H1: optimal rotation is near a ﾏ・boundary (small sigma_gap)
 !   H2: ﾏ・boundary resolution is insufficient (DFS finds exact answer but can't prove it)
 !

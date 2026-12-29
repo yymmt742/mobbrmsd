@@ -1,4 +1,4 @@
-﻿!| Real-system test for dfs_so3_joint: larger nmol + timing.
+!| Real-system test for dfs_so3_joint: larger nmol + timing.
 !
 !  Protocol:
 !    nmol=6,7,8   : assert joint == brute-force (3-5 random trials each)

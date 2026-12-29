@@ -1,4 +1,4 @@
-﻿!| Quick convergence check for nmol=2..5 (1 trial each, napm=1, nsym=1).
+!| Quick convergence check for nmol=2..5 (1 trial each, napm=1, nsym=1).
 !  Runs DFS and reports node count + convergence.
 program test_convergence_n5
   use mod_so3_bb

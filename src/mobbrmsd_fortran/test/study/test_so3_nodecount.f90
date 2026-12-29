@@ -1,4 +1,4 @@
-﻿!| Count total DFS nodes for seed=18 hard instance (no per-node trace output).
+!| Count total DFS nodes for seed=18 hard instance (no per-node trace output).
 !  Optionally override initial W_UPPERBOUND to simulate oracle UB.
 !  Usage: test_so3_nodecount_3ddp.exe [oracle_ub_negated]
 !    oracle_ub_negated: if provided, sets W(W_UPPERBOUND) = oracle_ub_negated

@@ -1,4 +1,4 @@
-﻿!| Node count distribution study for nmol=3,4,5 (napm=1, nsym=1).
+!| Node count distribution study for nmol=3,4,5 (napm=1, nsym=1).
 !  Runs N_TRIALS random instances per nmol; records nodes at termination.
 !  Trials that hit MAX_NODES are truncated (truncated=1 in output).
 !  Output: CSV on stdout 竊・nmol,nodes,truncated

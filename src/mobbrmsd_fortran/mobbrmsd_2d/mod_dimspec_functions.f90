@@ -100,11 +100,11 @@ contains
 #ifdef USE_REAL32
 !| SGEMM for \(M=N=2\). <br>
 !  \(N\) and \(M\) are provided for compatibility with BLAS and are not used here. <br>
-!  @warning
+!@warning
 !    This is not a full-featured routine for GEMM. <br>
 !    Do not use this routine for anything other than calculating the covariance matrix. <br>
 !    Calculate only operations with \( \mathbf{C} = \mathbf{A} \mathbf{B}^\top \).
-!  @endwarning
+!@endwarning
   pure subroutine SGEMM(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC)
     use, intrinsic :: ISO_FORTRAN_ENV, only: RK => REAL32
     character, intent(in) :: TRANSA
@@ -173,11 +173,11 @@ contains
 #else
 !| DGEMM for \(M=N=2\). <br>
 !  \(N\) and \(M\) are provided for compatibility with BLAS and are not used here. <br>
-!  @warning
+!@warning
 !    This is not a full-featured routine for GEMM. <br>
 !    Do not use this routine for anything other than calculating the covariance matrix. <br>
 !    Calculate only operations with \( \mathbf{C} = \mathbf{A} \mathbf{B}^\top \).
-!  @endwarning
+!@endwarning
   pure subroutine DGEMM(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC)
     use, intrinsic :: ISO_FORTRAN_ENV, only: RK => REAL64
     character, intent(in) :: TRANSA

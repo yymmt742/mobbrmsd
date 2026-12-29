@@ -1,4 +1,4 @@
-﻿!| Termination rate + sigma-boundary 2-D slice for nmol=3 (napm=1, nsym=1).
+!| Termination rate + sigma-boundary 2-D slice for nmol=3 (napm=1, nsym=1).
 !
 !  stdout (parseable by JavaScript):
 !    TERM_RATE <natural_count> <total_count>

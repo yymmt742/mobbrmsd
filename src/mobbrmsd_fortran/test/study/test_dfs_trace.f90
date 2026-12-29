@@ -1,4 +1,4 @@
-﻿!| Run DFS on the seed=18 hard nmol=3 instance and dump per-node trace to stderr.
+!| Run DFS on the seed=18 hard nmol=3 instance and dump per-node trace to stderr.
 !  X, Y come from Python seed=18 (numpy.random.seed(18), uniform(-2,2,(3,3))).
 !  Trace line format (CSV, unit 0 = stderr):
 !    N,{node_id},{depth},{ncs},{c0_w},{c0_x},{c0_y},{c0_z},... (ncs constraints),

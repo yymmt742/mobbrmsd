@@ -198,7 +198,7 @@ contains
 !
 !| SGEMM for M=N=3. <br>
 !  N and M are provided for compatibility with BLAS and are not used here. <br>
-!  @warning
+!@warning
 !    This is not a full-featured routine for GEMM. <br>
 !    Do not use this routine for anything other than calculating the covariance matrix. <br>
 !    Calculate only operations with \( \mathbf{C} = \mathbf{A} \mathbf{B}^\top \).
@@ -343,11 +343,11 @@ contains
 #else
 !| DGEMM for M=N=3. <br>
 !  N and M are provided for compatibility with BLAS and are not used here. <br>
-!  @warning
+!@warning
 !    This is not a full-featured routine for GEMM. <br>
 !    Do not use this routine for anything other than calculating the covariance matrix. <br>
 !    Calculate only operations with \( \mathbf{C} = \mathbf{A} \mathbf{B}^\top \).
-!  @endwarning
+!@endwarning
   pure subroutine DGEMM(TRANSA, TRANSB, M, N, K, ALPHA, A, LDA, B, LDB, BETA, C, LDC)
     character, intent(in)    :: TRANSA
   !! IF TRANSA(1)='T', transpose A.

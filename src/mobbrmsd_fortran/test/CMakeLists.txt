@@ -92,6 +92,12 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_axis.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_axis.f90
         )
+      ADDTEST(test_so3_dfs_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_dfs.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_dfs_3d.f90
+        )
     endif()
     list(APPEND sources
       ${CMAKE_CURRENT_SOURCE_DIR}/../mod_group_permutation.f90

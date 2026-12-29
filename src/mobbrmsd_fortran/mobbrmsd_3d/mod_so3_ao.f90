@@ -33,14 +33,14 @@
 !
 !  This module is specific to three dimensions.
 !
-!  @note
+!@note
 !    Step 1 takes the maximum over the symmetry index \( s \),
 !    whereas step 2 always uses \( s = 1 \).
 !    The returned value is therefore attained by the returned
 !    \( (\mathbf{q}, \sigma) \) with \( s_i = 1 \) for all \( i \),
 !    and may be improvable by another choice of \( s_i \)
 !    when a species has more than one symmetry operation.
-!  @endnote
+!@endnote
 !
 !### Starting points
 !
@@ -569,10 +569,10 @@ contains
   !  Unlike `Hungarian` in `mod_Hungarian`, which returns only the minimum cost,
   !  this routine also returns the optimal permutation.
   !
-  !  @note
+  !@note
   !    The solver is kept private to this module, instead of being imported from
   !    `mod_Hungarian`, to avoid a cross-module IMPLICIT_PURE bug of gfortran 10.x.
-  !  @endnote
+  !@endnote
   !
   pure subroutine ao_lap_perm(nm, Fa, Wh, perm_out)
     integer(IK), intent(in)  :: nm

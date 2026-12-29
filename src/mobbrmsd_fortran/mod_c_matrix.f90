@@ -7,12 +7,12 @@
 !  \( \mathbf{Q}_s \) :: Molecular permutation matrix on \( n \). <br>
 !  To quickly find the rotation matrix, \( \mathbf{C}_{IJs} \) is stored with autocorrelation \( G_{IJ} \), defined by <br>
 !  \[ G_{IJ} = \text{Tr}\left[\mathbf{X}_I\mathbf{X}_I^\top\right] + \text{Tr}\left[\mathbf{Y}_J\mathbf{Y}_J^\top\right] \]
-!  @note
+!@note
 !    \( G_{IJ} \) does not change with respect to molecular symmetry permutation index, \( s \). <br>
 !    Therefore, data blocks are stored in three-dimensional array C(bs,M,M)
 !    with the leading dimension with \( \text{bs}=1 + Sd^2 \). <br>
 !    Data blocks are defined by \( \left[ G_{IJ}, \mathbf{C}_{IJ1}, \mathbf{C}_{IJ2}, \dots, \mathbf{C}_{IJS} \right] \) <br>
-!  @endnote
+!@endnote
 module mod_c_matrix
   use mod_dimspec_functions, only: D, DD, compute_cov, covcopy
   use mod_params, only: IK, RK, ONE => RONE, ZERO => RZERO, RHUGE

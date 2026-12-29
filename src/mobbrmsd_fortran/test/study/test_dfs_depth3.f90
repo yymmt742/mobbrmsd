@@ -1,4 +1,4 @@
-﻿!| Node-depth distribution study for nmol=3 (napm=1, nsym=1).
+!| Node-depth distribution study for nmol=3 (napm=1, nsym=1).
 !
 !  Runs N_TRIALS random instances; accumulates per-depth node counts across all trials.
 !  Output on stdout: depth,count_total,count_per_trial  (CSV, up to max occupied depth)

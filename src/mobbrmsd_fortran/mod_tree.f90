@@ -9,12 +9,12 @@
 !
 !   The tree informations are kept by header q(\*) and state vector s(\*). <br>
 !
-!   @note
+!@note
 !   q(\*) constant and should be treated as an immutable variable. <br>
 !   However, it is defined as an integer array
 !   so that it can be treated as part of a data structure
 !   at a higher level imprementation.
-!   @endnote
+!@endnote
 !
 !   The tree type has states \(p\) and \(\mathbf{q}^{(p)}\),
 !   where \(p=1,2,\dots,M\) is the current level
@@ -32,12 +32,12 @@
 !   The value stored in W(1, \*) is treated as a node evaluation value.
 !   (to be implemented by the user). <br>
 !
-!   @note
+!@note
 !   W can be updated dynamically,
 !   but changes to the memory referenced by nodes
 !   in the hierarchy below \(p\) will destroy the tree structure.
 !   The user should control when to update W. <br>
-!   @endnote
+!@endnote
 !
 module mod_tree
   use mod_params, only: IK, RK, ONE => RONE, TEN => RTEN, ZERO => RZERO, RHUGE, LN_TO_L10
@@ -80,9 +80,9 @@ module mod_tree
   public :: tree_queue_is_bottom
 !
 !| Factorial tree.<br>
-!   @note
+!@note
 !   This type is mainly used for passing during initialization.
-!   @endnote
+!@endnote
   type tree
     integer(IK), allocatable :: q(:)
 !!  header

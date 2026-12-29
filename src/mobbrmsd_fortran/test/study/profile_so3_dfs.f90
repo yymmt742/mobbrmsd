@@ -1,4 +1,4 @@
-﻿!| Sanity + scaling benchmark for joint sigma-SO3 DFS B&B (dfs_so3_joint).
+!| Sanity + scaling benchmark for joint sigma-SO3 DFS B&B (dfs_so3_joint).
 !
 !  Phase 1: Correctness (nmol=2..7, napm=1, nsym=1)
 !    For each nmol, run N_SANITY trials and compare B&B result to brute-force.
