@@ -1,10 +1,14 @@
 !| Splitting axes and interval bisection for the partitioning of SO(3) in the quaternion DFS.
 !
-!  A rotation is represented by a unit quaternion \( \mathbf{q} = (q_1, q_2, q_3, q_4) \) with the
-!  scalar part \( q_1 \). This module subdivides the set of rotations by two kinds of splits:
+!  A rotation is represented by a unit quaternion
+!  \( \mathbf{q} = (q_1, q_2, q_3, q_4) \)
+!  with the scalar part \( q_1 \).
+!  This module subdivides the set of rotations by two kinds of splits:
 !
-!  - Halfplane splits, which bisect the direction of the vector part \( (q_2, q_3, q_4) \) by the
-!    sign of \( \mathbf{n} \cdot \mathbf{q} \) for a 4-dimensional normal \( \mathbf{n} \).
+!  - Halfplane splits, which bisect the direction
+!    of the vector part \( (q_2, q_3, q_4) \)
+!    by the sign of \( \mathbf{n} \cdot \mathbf{q} \)
+!    for a 4-dimensional normal \( \mathbf{n} \).
 !    The normals always have a zero scalar component.
 !  - Radial splits, which bisect the rotation angle through
 !    \( r = q_2^2 + q_3^2 + q_4^2 = \sin^2(\theta / 2) \).
@@ -13,10 +17,12 @@
 !
 !### Octant and component pairs
 !
-!  The first three splits (depth 0, 1, 2) fix the signs of \( q_2, q_3, q_4 \), i.e. the octant of
-!  the vector part, which is stored in `oct(3)` as \( o_1, o_2, o_3 = \pm 1 \).
-!  Within an octant, \( o_1 q_2,\, o_2 q_3,\, o_3 q_4 \ge 0 \), and the direction is specified by the
-!  ratios of these components. For each pair, the two components are denoted by \( a \) and \( b \):
+!  The first three splits (depth 0, 1, 2) fix the signs of \( q_2, q_3, q_4 \),
+!  i.e. the octant of the vector part,
+!  which is stored in `oct(3)` as \( o_1, o_2, o_3 = \pm 1 \).
+!  Within an octant, \( o_1 q_2,\, o_2 q_3,\, o_3 q_4 \ge 0 \),
+!  and the direction is specified by the ratios of these components.
+!  For each pair, the two components are denoted by \( a \) and \( b \):
 !
 !  | `pair` | Components        | \( a \)       | \( b \)       |
 !  | :----- | :---------------- | :------------ | :------------ |
@@ -41,26 +47,31 @@
 !  - `pair = 1` : \( \mathbf{n} = (0,\; n o_1,\; 0,\; -m o_3) \)
 !  - `pair = 2` : \( \mathbf{n} = (0,\; 0,\; n o_2,\; -m o_3) \)
 !
-!  The LEFT child (\( \mathbf{n} \cdot \mathbf{q} \ge 0 \)) replaces the lower bound by the mediant,
-!  and the RIGHT child (\( \mathbf{n} \cdot \mathbf{q} \le 0 \)) replaces the upper bound.
+!  The LEFT child (\( \mathbf{n} \cdot \mathbf{q} \ge 0 \))
+!  replaces the lower bound by the mediant,
+!  and the RIGHT child (\( \mathbf{n} \cdot \mathbf{q} \le 0 \))
+!  replaces the upper bound.
 !
-!  Since \( m_\mathrm{hi} n_\mathrm{lo} - m_\mathrm{lo} n_\mathrm{hi} = 1 \) always holds, the width of
-!  the interval is \( 1 / (n_\mathrm{lo} n_\mathrm{hi}) \). With \( \varphi = (1 + \sqrt{5})/2 \), it is
-!  \( O(\varphi^{-2k}) \) after \( k \) splits if LEFT and RIGHT alternate, e.g. about \( 10^{-5} \) for
-!  \( k = 12 \). The convergence is much slower for one-sided paths: \( k \) successive RIGHT splits
+!  Since \( m_\mathrm{hi} n_\mathrm{lo} - m_\mathrm{lo} n_\mathrm{hi} = 1 \) always holds,
+!  the width of the interval is \( 1 / (n_\mathrm{lo} n_\mathrm{hi}) \).
+!  With \( \varphi = (1 + \sqrt{5})/2 \), it is
+!  \( O(\varphi^{-2k}) \) after \( k \) splits if LEFT and RIGHT alternate,
+!  e.g. about \( 10^{-5} \) for \( k = 12 \).
+!  The convergence is much slower for one-sided paths: \( k \) successive RIGHT splits
 !  give \( [0, 1/k] \), and \( k \) successive LEFT splits give \( [k, \infty] \).
 !
-!  Because \( n a - m b \ge 0 \) is equivalent to \( a / b \ge m / n \), the state represents bounds
-!  on the ratio \( a / b \). `sb_pair_halfplanes` decodes it into the two halfplanes that bound the
-!  ratio. After a split, the halfplane of the new bound coincides with the one given by the axis:
+!  Because \( n a - m b \ge 0 \) is equivalent to \( a / b \ge m / n \),
+!  the state represents bounds on the ratio \( a / b \).
+!  `sb_pair_halfplanes` decodes it into the two halfplanes that bound the ratio.
+!  After a split, the halfplane of the new bound coincides with the one given by the axis:
 !  \( \mathbf{n} \) for the LEFT child and \( -\mathbf{n} \) for the RIGHT child.
 !
 !### Split schedules
 !
 !  The module provides two independent schedules of the splits.
 !
-!  1. `split_type` and `sb_split_pair` give a four-phase cycle for depth \( d \ge 3 \), where the
-!     phase is \( (d - 3) \bmod 4 \):
+!  1. `split_type` and `sb_split_pair` give a four-phase cycle for depth \( d \ge 3 \),
+!     where the phase is \( (d - 3) \bmod 4 \):
 !
 !     | Phase | Split | Description                                                        |
 !     | :---- | :---- | :----------------------------------------------------------------- |
@@ -70,10 +81,12 @@
 !     | 3     | R     | Radial split                                                       |
 !
 !     Here, \( c = \lfloor (d - 3) / 4 \rfloor \) is the number of completed cycles.
-!     The depths 3 to 79 contain 19 V2 and 19 V3 splits, which bisect the pairs 0, 1 and 2
-!     13, 13 and 12 times, respectively. V1 and R leave the Stern-Brocot state unchanged.
-!     The resulting width of about \( 10^{-5} \) for alternating splits is far below
-!     sigma_gap / G_perp ~ 0.004 rad, the threshold for LAP_delta to fire.
+!     The depths 3 to 79 contain 19 V2 and 19 V3 splits,
+!     which bisect the pairs 0, 1 and 2 13, 13 and 12 times, respectively.
+!     V1 and R leave the Stern-Brocot state unchanged.
+!     The resulting width of about \( 10^{-5} \) for alternating splits
+!     is far below sigma_gap / G_perp ~ 0.004 rad,
+!     the threshold for LAP_delta to fire.
 !
 !  2. `s_bisect` cycles through the pairs 0, 1, 2 and the radial interval without V1.
 !
@@ -81,21 +94,26 @@
 !
 !  See `rad_init`, `rad_decode`, `rad_midpoint_r` and `rad_update`.
 !
-!  The interval \( [r_1, r_2] \subseteq [0, 1] \) is bisected into two parts of equal volume in SO(3).
+!  The interval \( [r_1, r_2] \subseteq [0, 1] \) is bisected
+!  into two parts of equal volume in SO(3).
 !  The volume of the rotations with \( \sin^2(\theta/2) \le r \) is proportional to
 !
-!  \[ F(r) = \arcsin\sqrt{r} - \sqrt{r (1 - r)} = \frac{\theta - \sin\theta}{2},
+!  \[ F(r) = \arcsin\sqrt{r} - \sqrt{r (1 - r)}
+!          = \frac{\theta - \sin\theta}{2},
 !     \qquad F(0) = 0, \quad F(1) = \frac{\pi}{2} \]
 !
 !  so the splitting point \( r_m \) satisfies \( F(r_m) = ( F(r_1) + F(r_2) ) / 2 \).
-!  The state is `rad(2) = (depth, bits)`, where `depth` is the number of the radial splits and the
-!  bit \( i - 1 \) of `bits` (counted from the least significant bit, 0-based) is 0 if the
-!  \( i \)-th split selected the LEFT child \( [r_1, r_m] \), and 1 if it selected the RIGHT child
-!  \( [r_m, r_2] \). Hence, `depth` must not exceed `BIT_SIZE(bits)`.
+!  The state is `rad(2) = (depth, bits)`,
+!  where `depth` is the number of the radial splits
+!  and the bit \( i - 1 \) of `bits` (counted from the least significant bit, 0-based)
+!  is 0 if the \( i \)-th split selected the LEFT child \( [r_1, r_m] \),
+!  and 1 if it selected the RIGHT child \( [r_m, r_2] \).
+!  Hence, `depth` must not exceed `BIT_SIZE(bits)`.
 !
 !### Enumeration of coprime pairs (legacy)
 !
-!  `axis_decode`, `axis_encode` and `so3_axis` give a fixed sequence of the axes without a state.
+!  `axis_decode`, `axis_encode` and `so3_axis`
+!  give a fixed sequence of the axes without a state.
 !  They are kept for unit tests and documentation.
 !
 module mod_so3_axis
@@ -162,7 +180,7 @@ contains
     !! Second element, \( n \ge 1 \).
     integer(IK) :: S, count, mm
     count = 0_IK
-    S     = 2_IK
+    S = 2_IK
     do
       do mm = 1_IK, S - 1_IK
         ! gcd(m, n) = gcd(m, m + n)
@@ -230,7 +248,7 @@ contains
     end if
 
     k_total = depth - 3_IK
-    pair    = MOD(k_total, 3_IK)
+    pair = MOD(k_total, 3_IK)
     k_ratio = k_total / 3_IK
     call axis_decode(k_ratio, m, n)
 
@@ -281,9 +299,9 @@ contains
     real(RK), intent(out)    :: axis(4)
     !! Normal of the halfplane (not normalized).
     integer(IK) :: med_m, med_n
-    axis   = RZERO
-    med_m  = sb(1, pair + 1_IK) + sb(3, pair + 1_IK)
-    med_n  = sb(2, pair + 1_IK) + sb(4, pair + 1_IK)
+    axis = RZERO
+    med_m = sb(1, pair + 1_IK) + sb(3, pair + 1_IK)
+    med_n = sb(2, pair + 1_IK) + sb(4, pair + 1_IK)
     select case (pair)
     case (0_IK)  ! (q2, q3)
       axis(2) = real(med_n * oct(1), RK)
@@ -314,8 +332,8 @@ contains
     !! Stern-Brocot state of the child.
     integer(IK) :: med_m, med_n
     sb_new = sb
-    med_m  = sb(1, pair + 1_IK) + sb(3, pair + 1_IK)
-    med_n  = sb(2, pair + 1_IK) + sb(4, pair + 1_IK)
+    med_m = sb(1, pair + 1_IK) + sb(3, pair + 1_IK)
+    med_n = sb(2, pair + 1_IK) + sb(4, pair + 1_IK)
     if (is_left) then
       sb_new(1, pair + 1_IK) = med_m
       sb_new(2, pair + 1_IK) = med_n
@@ -356,9 +374,9 @@ contains
     integer(IK)             :: pair
     !! Index of the pair, 0, 1 or 2.
     integer(IK)             :: phase, cycle_count
-    phase       = MOD(d - 3_IK, 4_IK)
+    phase = MOD(d - 3_IK, 4_IK)
     cycle_count = (d - 3_IK) / 4_IK
-    pair        = MOD(cycle_count + phase - 1_IK, 3_IK)
+    pair = MOD(cycle_count + phase - 1_IK, 3_IK)
   end function sb_split_pair
 
   !| Return the two halfplanes that bound the ratio \( a / b \) of a pair.
@@ -389,14 +407,14 @@ contains
     hi_m = sb(3, pair + 1_IK); hi_n = sb(4, pair + 1_IK)
     select case (pair)
     case (0_IK)  ! a = oct(1) * q2, b = oct(2) * q3
-      h1(2) = real( lo_n * oct(1), RK);  h1(3) = real(-lo_m * oct(2), RK)
-      h2(2) = real(-hi_n * oct(1), RK);  h2(3) = real( hi_m * oct(2), RK)
+      h1(2) = real(lo_n * oct(1), RK); h1(3) = real(-lo_m * oct(2), RK)
+      h2(2) = real(-hi_n * oct(1), RK); h2(3) = real(hi_m * oct(2), RK)
     case (1_IK)  ! a = oct(1) * q2, b = oct(3) * q4
-      h1(2) = real( lo_n * oct(1), RK);  h1(4) = real(-lo_m * oct(3), RK)
-      h2(2) = real(-hi_n * oct(1), RK);  h2(4) = real( hi_m * oct(3), RK)
+      h1(2) = real(lo_n * oct(1), RK); h1(4) = real(-lo_m * oct(3), RK)
+      h2(2) = real(-hi_n * oct(1), RK); h2(4) = real(hi_m * oct(3), RK)
     case (2_IK)  ! a = oct(2) * q3, b = oct(3) * q4
-      h1(3) = real( lo_n * oct(2), RK);  h1(4) = real(-lo_m * oct(3), RK)
-      h2(3) = real(-hi_n * oct(2), RK);  h2(4) = real( hi_m * oct(3), RK)
+      h1(3) = real(lo_n * oct(2), RK); h1(4) = real(-lo_m * oct(3), RK)
+      h2(3) = real(-hi_n * oct(2), RK); h2(4) = real(hi_m * oct(3), RK)
     end select
   end subroutine sb_pair_halfplanes
 
@@ -503,7 +521,7 @@ contains
     f_target = RHALF_S * (rad_cumul(r1) + rad_cumul(r2))
     lo = r1; hi = r2
     do iter = 1, 60
-      mid   = RHALF_S * (lo + hi)
+      mid = RHALF_S * (lo + hi)
       f_mid = rad_cumul(mid)
       if (f_mid < f_target) then; lo = mid; else; hi = mid; end if
     end do

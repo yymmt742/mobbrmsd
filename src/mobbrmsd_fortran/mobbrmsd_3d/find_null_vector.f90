@@ -20,6 +20,10 @@
       call det3(a10, a21, a31, a30, a32, a33, a20, a22, a32, w(d3)); q1 = w(d3); a00 = a00 + w(d3) * w(d3)
       call det3(a10, a11, a31, a20, a21, a32, a30, a31, a33, w(d3)); q2 = w(d3); a00 = a00 + w(d3) * w(d3)
       call det3(a10, a11, a21, a30, a31, a32, a20, a21, a22, w(d3)); q3 = w(d3); a00 = a00 + w(d3) * w(d3)
+      if (a00 <= ZERO) then   ! all the cofactors vanish, e.g. the zero matrix
+        q0 = ONE;  q1 = ZERO;  q2 = ZERO;  q3 = ZERO
+        return
+      end if
       a00 = ONE / SQRT(a00)
       q0 = q0 * a00;  q1 = q1 * a00;  q2 = q2 * a00;  q3 = q3 * a00
       return
