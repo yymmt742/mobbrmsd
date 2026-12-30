@@ -1,9 +1,18 @@
-!| Real-system test for dfs_so3_joint: larger nmol + timing.
+!| Tests and timing of `so3_bb_run_joint` for larger systems.
 !
-!  Protocol:
-!    nmol=6,7,8   : assert joint == brute-force (3-5 random trials each)
-!    nmol=10,15   : assert joint result is self-consistent (run twice, same W)
-!    Reports wall-clock time per trial for each nmol.
+!  The molecules have one atom, and the coordinates are random.
+!
+!  1. For 6, 7 and 8 molecules, the best value agrees with the enumeration of all the permutations.
+!  2. For 10 and 15 molecules, for which the enumeration is not practical, two runs for the same
+!     coordinates give the same best value. This checks the reproducibility but not the optimality.
+!
+!  The CPU time of each trial is printed. The tests are skipped unless `USE_DIM3` is defined.
+!
+!@note
+!    This program cannot be compiled at present. `brute_force_max` uses `build_K` and `eigh4` with the
+!    old interfaces, i.e. `K(4,4)` and no working memory.
+!@endnote
+!
 program test_so3_bb_joint_large
   use mod_params, only: IK, RK, RZERO, RHUGE
   use mod_dimspec_functions, only: D
@@ -11,10 +20,13 @@ program test_so3_bb_joint_large
   use mod_unittest
   implicit none
   type(unittest) :: u
+  !! Test manager.
 #ifdef USE_REAL32
   integer, parameter :: place = 3
+  !! Number of the decimal places to be compared.
 #else
   integer, parameter :: place = 6
+  !! Number of the decimal places to be compared.
 #endif
 
 #ifndef USE_DIM3
@@ -35,21 +47,40 @@ program test_so3_bb_joint_large
 
 contains
 
+  !| Random coordinates, uniformly distributed between -2 and 2.
   subroutine random_coords(nmol, X, Y)
     integer(IK), intent(in) :: nmol
-    real(RK), intent(out)   :: X(*), Y(*)
+    !! Number of the molecules.
+    real(RK), intent(out) :: X(*)
+    !! Reference coordinates.
+    real(RK), intent(out) :: Y(*)
+    !! Target coordinates.
     call random_number(X(1:3*nmol))
     call random_number(Y(1:3*nmol))
     X(1:3*nmol) = X(1:3*nmol) * 4.0_RK - 2.0_RK
     Y(1:3*nmol) = Y(1:3*nmol) * 4.0_RK - 2.0_RK
   end subroutine random_coords
 
+  !| Maximum of \( f \) over all the permutations, by enumeration.
+  !
+  !  For each permutation, \( f \) is the largest eigenvalue of \( K \) made from
+  !
+  !  \[ C_\sigma = \sum_i ( \mathbf{x}_i - \bar{\mathbf{x}} )
+  !     ( \mathbf{y}_{\sigma(i)} - \bar{\mathbf{y}} )^\top \]
+  !
+  !  This is the transpose of the matrix in `mod_so3_bb`, which does not change the eigenvalues.
   subroutine brute_force_max(nmol, X, Y, best_lam, best_perm)
     use mod_constrained_rotation, only: build_K, eigh4
-    integer(IK), intent(in)  :: nmol
-    real(RK),    intent(in)  :: X(*), Y(*)
+    integer(IK), intent(in) :: nmol
+    !! Number of the molecules.
+    real(RK),    intent(in) :: X(*)
+    !! Reference coordinates.
+    real(RK),    intent(in) :: Y(*)
+    !! Target coordinates.
     real(RK),    intent(out) :: best_lam
+    !! Maximum of \( \lambda_\mathrm{max} \).
     integer(IK), intent(out) :: best_perm(nmol)
+    !! Best permutation.
     integer(IK) :: perm(nmol), i, tmp, ii, jj, j
     real(RK)    :: CX(3), CY(3), Kmat(4,4), lam(4), V(4,4), Cmat(3,3)
     real(RK)    :: xi(3), yj(3)
@@ -89,8 +120,12 @@ contains
     end do
   end subroutine brute_force_max
 
+  !| Comparison with the enumeration, with the CPU times of both.
   subroutine test_bf_range(nmol, n_trials)
-    integer(IK), intent(in) :: nmol, n_trials
+    integer(IK), intent(in) :: nmol
+    !! Number of the molecules.
+    integer(IK), intent(in) :: n_trials
+    !! Number of the trials.
     type(so3_bb)         :: b
     type(so3_bb_mol_spec) :: spec(1)
     real(RK),    allocatable  :: W(:), X(:), Y(:)
@@ -137,8 +172,12 @@ contains
     call so3_bb_destroy(b)
   end subroutine test_bf_range
 
+  !| Comparison of two runs for the same coordinates, with the CPU time of the first one.
   subroutine test_self_consistent(nmol, n_trials)
-    integer(IK), intent(in) :: nmol, n_trials
+    integer(IK), intent(in) :: nmol
+    !! Number of the molecules.
+    integer(IK), intent(in) :: n_trials
+    !! Number of the trials.
     type(so3_bb)         :: b
     type(so3_bb_mol_spec) :: spec(1)
     real(RK),    allocatable  :: W1(:), W2(:), X(:), Y(:)

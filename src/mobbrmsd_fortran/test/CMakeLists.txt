@@ -131,6 +131,15 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
       ${sources}
       ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list.f90
       )
+    if(dims STREQUAL "3d")
+      ADDTEST(test_so3_bb_${dims}${prec} ${dims} ${prec} 32 1 "" ${moddir} ""
+        ${sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_cs.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_bb.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb.f90
+        )
+    endif()
     list(APPEND sources
       ${CMAKE_CURRENT_SOURCE_DIR}/../mod_mobbrmsd_header.f90
       ${CMAKE_CURRENT_SOURCE_DIR}/../mod_mobbrmsd_state.f90
