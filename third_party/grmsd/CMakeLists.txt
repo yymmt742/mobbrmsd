@@ -35,3 +35,24 @@ message(STATUS
     "X-GRMSD: binary will be installed to "
     "${CMAKE_BINARY_DIR}/GRMSD${CMAKE_EXECUTABLE_SUFFIX}"
 )
+
+# isometryopt_nodes counts the nodes of IsometryOpt for test_so3_bb_isometryopt.
+# This is not a part of the default build. The reference table is remade as follows.
+#   test_so3_bb_isometryopt_3ddp --dump problems.txt
+#   cmake -S third_party/grmsd -B build/grmsd -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++
+#   cmake --build build/grmsd --target xgrmsd-nodes
+#   build/grmsd/isometryopt_nodes problems.txt 1 20
+ExternalProject_Get_Property(xgrmsd SOURCE_DIR)
+set(xgrmsd_lib_sources "")
+foreach(name IN ITEMS main_function cube local_ICP basic_function Hungarian data_form)
+    list(APPEND xgrmsd_lib_sources ${SOURCE_DIR}/src/${name}.cpp)
+endforeach()
+ExternalProject_Add_Step(xgrmsd nodes
+    COMMAND ${CMAKE_CXX_COMPILER} -O3 -std=c++11 -I${SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/isometryopt_nodes.cpp ${xgrmsd_lib_sources}
+            -o ${CMAKE_BINARY_DIR}/isometryopt_nodes${CMAKE_EXECUTABLE_SUFFIX}
+    DEPENDEES download
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/isometryopt_nodes.cpp
+    EXCLUDE_FROM_MAIN TRUE
+)
+ExternalProject_Add_StepTargets(xgrmsd nodes)

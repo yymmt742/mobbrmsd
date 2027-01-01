@@ -1,0 +1,25 @@
+# Number of the nodes of IsometryOpt for the problems of test_so3_bb_isometryopt.f90.
+# 15 monatomic molecules of one kind, standard normal distribution.
+# Made by isometryopt_nodes with X-GRMSD 07165cfc1858222df665b8f38a62f4ef98d81257.
+# See third_party/grmsd/CMakeLists.txt for the procedure.
+# id, subdivided cubes, cubes whose lower bound is computed, RMSD, 1 if the search is finished
+   1      10360      79771     0.871190075929 1
+   2      10065      77632     0.807041699119 1
+   3       6872      52804     0.754990896156 1
+   4       4367      33137     0.699374786678 1
+   5       4304      32854     0.705448417370 1
+   6      17786     138544     0.991876581879 1
+   7      19410     150773     0.954747960388 1
+   8       3809      28815     0.805503120879 1
+   9       7547      58194     0.872479587311 1
+  10       6029      45937     0.800446805147 1
+  11       6515      49697     0.793182083578 1
+  12       5284      41120     0.845195411071 1
+  13      12127      93261     0.925314422949 1
+  14       4292      32656     0.784549336274 1
+  15       7933      60684     0.821249472517 1
+  16       7376      56728     0.770727222247 1
+  17      14134     108808     0.742185216720 1
+  18       6352      49235     0.762886540894 1
+  19       7217      56093     0.825738637883 1
+  20      12768      96501     0.756466285450 1
