@@ -10,8 +10,7 @@
 !  The unit is a region whose bound is computed, because it takes most of the time in both of the methods.
 !
 !  - IsometryOpt: the cubes for which `calculate_lower_K_best` is called, 8 or less for each subdivided cube.
-!  - `so3_cuf_bb`: \( 2 n + 16 \), where \( n \) is `so3_bb_n_nodes`. A processed node makes two children, and the
-!    root is split into 16 regions at most.
+!  - `so3_cuf_bb`: \( 16 n \), where \( n \) is `so3_bb_n_nodes`. A node is divided into 16 children at most.
 !
 !### Usage
 !
@@ -71,7 +70,7 @@ program test_so3_bb_isometryopt
     i = i + 1
     call make_sample(id, p)
     r = solve(p, NODE_CAP)
-    ours = 2.0_R8 * r%n_nodes + 16.0_R8
+    ours = 16.0_R8 * r%n_nodes
     sum_ref = sum_ref + evaluated
     sum_ours = sum_ours + ours
     if (ours < evaluated) wins = wins + 1

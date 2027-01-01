@@ -140,7 +140,8 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${sources}
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_eigh4.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_cs.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_ao.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_axis.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_bb.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb.f90
         )
@@ -149,7 +150,8 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
       set(acceptance
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_eigh4.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_cs.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_ao.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_axis.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_bb.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/mod_so3_bb_testutil.f90
         )

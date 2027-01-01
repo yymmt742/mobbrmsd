@@ -210,7 +210,6 @@ contains
 
 !| Generalized constrained upper bound: accepts normals(4,n_cs_in) directly (up to 20).
 !  Same algorithm as constrained_upper_flat but without the 6-constraint limit.
-!  Used by so3_cuf_bb to accumulate constraints across DFS levels.
   pure subroutine constrained_upper_nc(K, lam, V, normals, n_cs_in, r1, r2, tol, ub, W, q_out)
     real(RK), intent(in)    :: K(10), lam(4), V(4, 4)
     real(RK), intent(in)    :: normals(4, *)
@@ -219,7 +218,6 @@ contains
     real(RK), intent(out)   :: ub
     real(RK), intent(inout) :: W(*)
     real(RK), intent(out), optional :: q_out(4)
-    ! N_CS_MAX must be >= MAX_NCS_CUF (mod_so3_bb.f90).
     ! C(N,3) vertex checks: N=20 → 1140, N=100 → 161700. Deep nodes are rare with
     ! unconditional undo (degenerate) so the average n_cs stays small in practice.
     integer(IK), parameter :: N_CS_MAX = 100

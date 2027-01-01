@@ -25,11 +25,12 @@ module mod_so3_bb_testutil
   real(RK), parameter :: VALUE_TOL = MERGE(1.0E-4_RK, 1.0E-8_RK, RK == R4)
   !! Tolerance of \( f \) relative to \( \max(G, 1) \).
 
-  integer, parameter :: N_SHAPE = 10
+  integer, parameter :: N_SHAPE = 11
   !! Number of the degenerate shapes.
   character(10), parameter :: SHAPE_NAME(0:N_SHAPE) = [ &
                               'random    ', 'superpose ', 'symmetric ', 'sym-random', 'near-tie  ', 'distorted ', &
-                              'coincident', 'linear    ', 'planar    ', 'mirror    ', 'zero      ']
+                              'coincident', 'linear    ', 'planar    ', 'mirror    ', 'zero      ', &
+                              'partial   ']
   !! Names of the shapes. See `make_problem`.
 
   !| A problem with its working arrays.
@@ -258,6 +259,7 @@ contains
   !  | 8       | `planar`     | On a plane               | On a plane                                         |
   !  | 9       | `mirror`     | Random                   | Mirror image of the reference, scrambled           |
   !  | 10      | `zero`       | All the atoms at one point | Random. All the solutions are optimal.           |
+  !  | 11      | `partial`    | The first two of each kind at one place | The last two of each kind at one place |
   !
   !  "Random" is the standard normal distribution for each coordinate.
   subroutine make_problem(p, nmol, napm, nsym, shp)
@@ -320,6 +322,17 @@ contains
       call scramble(p, Z)
     case (10)
       p%X = RZERO
+    case (11)
+      n0 = 0
+      do k = 1, p%nkind
+        na = napm(k)
+        if (nmol(k) > 1) then
+          i = n0 + na * (nmol(k) - 1)
+          p%X(:, n0 + na + 1:n0 + 2 * na) = p%X(:, n0 + 1:n0 + na)
+          p%Y(:, i - na + 1:i) = p%Y(:, i + 1:i + na)
+        end if
+        n0 = n0 + na * nmol(k)
+      end do
     case default
       error stop 'make_problem: unknown shape'
     end select
