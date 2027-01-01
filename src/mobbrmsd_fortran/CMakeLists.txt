@@ -9,6 +9,31 @@ function( BUILD_LIB dims prec )
   else()
     set( blas 0 )
   endif()
+  # Modules of the search over the rotations
+  set( dir_dims ${CMAKE_CURRENT_SOURCE_DIR}/mobbrmsd_${dims} )
+  if( dims STREQUAL "xd" )
+    set( so_list ${dir_dims}/mod_so_list.f90 )
+  else()
+    if( dims STREQUAL "2d" )
+      set( so_list
+        ${dir_dims}/mod_so2_cs.f90
+        ${dir_dims}/mod_so2_dfs.f90
+        )
+    else()
+      set( so_list
+        ${dir_dims}/mod_eigh4.f90
+        ${dir_dims}/mod_constrained_rotation.f90
+        ${dir_dims}/mod_so3_ao.f90
+        ${dir_dims}/mod_so3_cs.f90
+        ${dir_dims}/mod_so3_dfs.f90
+        )
+    endif()
+    list( APPEND so_list
+      ${dir_dims}/mod_so_dimspec.f90
+      ${CMAKE_CURRENT_SOURCE_DIR}/mod_so_bb.f90
+      ${CMAKE_CURRENT_SOURCE_DIR}/mod_so_list.f90
+      )
+  endif()
   add_library(${target}
     OBJECT
     ${CMAKE_CURRENT_SOURCE_DIR}/mod_kinds.f90
@@ -21,6 +46,7 @@ function( BUILD_LIB dims prec )
     ${CMAKE_CURRENT_SOURCE_DIR}/mod_tree.f90
     ${CMAKE_CURRENT_SOURCE_DIR}/mod_bb_block.f90
     ${CMAKE_CURRENT_SOURCE_DIR}/mod_bb_list.f90
+    ${so_list}
     ${CMAKE_CURRENT_SOURCE_DIR}/mod_mobbrmsd_state.f90
     ${CMAKE_CURRENT_SOURCE_DIR}/mod_mobbrmsd.f90
     ${CMAKE_CURRENT_SOURCE_DIR}/mod_mobbrmsd_batch_run.f90

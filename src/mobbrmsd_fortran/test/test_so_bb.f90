@@ -142,8 +142,11 @@ program test_so_bb
   call test_ub_iter([3, 3], [2, 1])
 
   call u%init('so_bb_region_bound')
-  call test_region_bound([4], [1])
-  call test_region_bound([2, 3], [2, 1])
+  call test_region_bound([4], [1], .false.)
+  call test_region_bound([2, 3], [2, 1], .false.)
+  call u%init('so_bb_region_bound: exact maxima of the terms')
+  call test_region_bound([4], [1], .true.)
+  call test_region_bound([2, 3], [2, 1], .true.)
 
   call u%init('so_cuf_bb: degenerate coordinates')
   call test_degenerate()
@@ -853,11 +856,13 @@ contains
   !
   !  The region contains the best rotation or a random one. The split matrices of the parent
   !  are those of the larger region, or random ones, for which the bound must also be valid.
-  subroutine test_region_bound(nmol, napm)
+  subroutine test_region_bound(nmol, napm, exact)
     integer(IK), intent(in) :: nmol(:)
     !! Number of the molecules of each kind.
     integer(IK), intent(in) :: napm(:)
     !! Number of the atoms per molecule of each kind.
+    logical, intent(in) :: exact
+    !! If true, the exact maxima of the terms are used.
     integer(IK), parameter :: MAX_DEPTH = 7_IK
     type(problem) :: p
     type(so_dfs_node) :: node
@@ -896,12 +901,12 @@ contains
         if (ic > SO_DFS_N_BRANCH) exit   ! on a boundary within the rounding error
         node = so_dfs_child(node, ic)
         ! The targets are not attainable, so that all the iterations are done
-        call so_bb_region_bound(p%b%q, p%W, node, f - 0.1_RK * scale, 0_IK, T_par, ub(1), T)
+        call so_bb_region_bound(p%b%q, p%W, node, f - 0.1_RK * scale, 0_IK, T_par, ub(1), T, exact)
         if (ub(1) > 0.5_RK * RHUGE) cycle
-        call so_bb_region_bound(p%b%q, p%W, node, f - 0.1_RK * scale, 100_IK, T_par, ub(2), T)
+        call so_bb_region_bound(p%b%q, p%W, node, f - 0.1_RK * scale, 100_IK, T_par, ub(2), T, exact)
         T_par = T
         do l = 1, 2; do j = 1, n; do i = 1, SO_NK; T_rnd(i, j, l) = scale * rnd() / n; end do; end do; end do
-        call so_bb_region_bound(p%b%q, p%W, node, f - 0.01_RK * scale, 100_IK, T_rnd, ub(3), T)
+        call so_bb_region_bound(p%b%q, p%W, node, f - 0.01_RK * scale, 100_IK, T_rnd, ub(3), T, exact)
         n_bound = n_bound + 1
         ok = ok .and. ub >= f - 64.0_RK * EPSILON(RONE) * scale
         gap(:, depth) = gap(:, depth) + (ub(1:2) - f) / scale
@@ -914,7 +919,9 @@ contains
     call u%assert_true(ok(2), 'ub >= f, with the iterations')
     call u%assert_true(ok(3), 'ub >= f, from random matrices')
     call u%assert_true(ALL(gap(2, :) <= gap(1, :)), 'not looser by the iterations')
-    call u%assert_true(gap(2, MAX_DEPTH) < 0.05_RK * gap(1, 3), 'ub converges to f')
+    ! The gap is proportional to the size of the region, which is halved by each division. It is 1/16 in theory.
+    ! In three dimensions, it decreases faster because the bounds at the shallow levels are loose
+    call u%assert_true(gap(2, MAX_DEPTH) < MERGE(0.1_RK, 0.05_RK, D == 2) * gap(1, 3), 'ub converges to f')
   end subroutine test_region_bound
 
   !| Maximum of \( f \) over the permutations at a rotation, by enumeration.

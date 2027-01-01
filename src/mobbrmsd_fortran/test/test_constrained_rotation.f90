@@ -7,8 +7,8 @@
 !    4) constrained_upper correctness  — UB property vs brute-force, ncs=1..6, 600 trials
 !       (a) ncs=0 exact: ub == lam(4)
 !       (b) monotone:    ub <= lam(4) + TOL
-!       (c) flat == nc:  |ub - ub_nc| <= TOL
-!       (d) UB valid:    ub >= brute-force max over feasible S^3 samples
+!       (c) flat == nc:  |ub - ub_nc| <= TOL, where nc is given the halfplane q(1) >= 0 explicitly
+!       (d) UB valid:    ub >= brute-force max over feasible S^3 samples with q(1) >= 0
 !    5) radial constraint r1 <= |v|^2 <= r2, for random halfplanes and for the regions of mod_so3_cs
 !       (a) ub >= maximum found by random ascents in the region
 !       (b) ub is attained by q_out, which is in the region. ub is therefore exact with (a)
@@ -16,7 +16,8 @@
 !
 !  Compile-time tuning knob: set NREP at the top of the file.
 program test_constrained_rotation
-  use mod_constrained_rotation, only: build_K, qtKq, constrained_upper, constrained_upper_nc
+  use mod_constrained_rotation, only: build_K, qtKq, constrained_upper, constrained_upper_worksize, &
+                                      constrained_upper_nc
   use mod_eigh4, only: eigh4
   use mod_params, only: IK, RK
   implicit none
@@ -41,7 +42,8 @@ program test_constrained_rotation
   ! timing
   real(RK) :: K(10), lam(4), V(4, 4), C(3, 3)
   real(RK) :: constraints(4, 6), cs_pad(4, 6)
-  real(RK) :: ub, dt_ns, W_cu(95)
+  real(RK) :: ub, dt_ns
+  real(RK), allocatable :: W_cu(:)
   real     :: cpu0, cpu1
 
   ! ── 1. eigh4 correctness ────────────────────────────────────────────────
@@ -91,6 +93,7 @@ program test_constrained_rotation
   ! ── 2. constrained_upper timing ────────────────────────────────────
   write (*, '(a)') '=== constrained_upper timing ==='
   write (*, '(a)') 'ncs,n_calls,time_ns_per_call'
+  allocate (W_cu(constrained_upper_worksize()))
 
   call RANDOM_NUMBER(C)
   C = C * 2.0_RK - 1.0_RK
@@ -170,18 +173,18 @@ program test_constrained_rotation
   ! ── 4. constrained_upper correctness ─────────────────────────────────
   !  (a) ncs=0 exact:  ub == lam(4)
   !  (b) monotone:     ub <= lam(4) + TOL  (constraints reduce the maximum)
-  !  (c) flat == nc:   |ub - ub_nc| <= TOL  (two impls agree)
-  !  (d) UB valid:     ub >= brute-force max over feasible S^3 samples
+  !  (c) flat == nc:   |ub - ub_nc| <= TOL  (nc is given q(1) >= 0 explicitly)
+  !  (d) UB valid:     ub >= brute-force max over feasible S^3 samples with q(1) >= 0
   !  ncs cycles 1..6 so each constraint count gets 100 trials.
   write (*, '(a)') '=== constrained_upper correctness ==='
   block
     integer, parameter :: N_CU = 600
     integer, parameter :: N_BF = 50000
-    real(RK) :: Ccu(3, 3), Kcu(10), lamcu(4), Vcu(4, 4), W_e4cu(40), W_cu_cu(95)
-    real(RK) :: cscu(4, 6), qsample(4), val_s, bf_max, ub_cu, bf_q(4)
+    real(RK) :: Ccu(3, 3), Kcu(10), lamcu(4), Vcu(4, 4), W_e4cu(40), W_cu_cu(constrained_upper_worksize())
+    real(RK) :: cscu(4, 7), qsample(4), val_s, bf_max, ub_cu, bf_q(4)
     real(RK) :: cs_zero(4), ub_nc, W_nc(400)
     integer  :: fail_cu, fail_mono, fail_agree, fail_ub, ncs_cu, kk, bf
-    logical  :: feas, feas_pos, feas_neg
+    logical  :: feas
 
     fail_cu = 0; fail_mono = 0; fail_agree = 0; fail_ub = 0
     cs_zero = 0.0_RK
@@ -217,7 +220,7 @@ program test_constrained_rotation
       do kk = 1, ncs_cu
         cscu(:, kk) = cscu(:, kk) / SQRT(SUM(cscu(:, kk)**2))
       end do
-      do kk = ncs_cu + 1, 6
+      do kk = ncs_cu + 1, 7
         cscu(:, kk) = 0.0_RK
       end do
 
@@ -233,7 +236,8 @@ program test_constrained_rotation
       end if
 
       ! (c) flat == nc: both implementations must agree
-      call constrained_upper_nc(Kcu, lamcu, Vcu, cscu, ncs_cu, &
+      cscu(1, ncs_cu + 1) = 1.0_RK
+      call constrained_upper_nc(Kcu, lamcu, Vcu, cscu, ncs_cu + 1, &
                                 0.0_RK, 1.0_RK, TOL_CU, ub_nc, W_nc)
       if (ABS(ub_cu - ub_nc) > TOL) then
         fail_agree = fail_agree + 1
@@ -247,15 +251,11 @@ program test_constrained_rotation
         call RANDOM_NUMBER(qsample)
         qsample = qsample * 2.0_RK - 1.0_RK
         qsample = qsample / SQRT(SUM(qsample**2))
-        feas_pos = .true.
+        qsample = SIGN(1.0_RK, qsample(1)) * qsample
+        feas = .true.
         do kk = 1, ncs_cu
-          if (DOT_PRODUCT(cscu(:, kk), qsample) < 0.0_RK) then; feas_pos = .false.; exit; end if
+          if (DOT_PRODUCT(cscu(:, kk), qsample) < 0.0_RK) then; feas = .false.; exit; end if
         end do
-        feas_neg = .true.
-        do kk = 1, ncs_cu
-          if (DOT_PRODUCT(cscu(:, kk), qsample) > 0.0_RK) then; feas_neg = .false.; exit; end if
-        end do
-        feas = feas_pos .or. feas_neg
         if (feas) then
           val_s = qtKq(Kcu, qsample)
           if (val_s > bf_max) then; bf_max = val_s; bf_q = qsample; end if
@@ -291,9 +291,9 @@ program test_constrained_rotation
 #else
     real(RK), parameter :: TOL_RAD = 1.0E-8_RK
 #endif
-    real(RK) :: Cr(3, 3), Kr(10), lamr(4), Vr(4, 4), Wr(95), h(4, 7), q0(4), q1(4), q2(4), qo(4), x(4)
+    real(RK) :: Cr(3, 3), Kr(10), lamr(4), Vr(4, 4), Wr(constrained_upper_worksize()), h(4, 7), q0(4), q1(4), q2(4), qo(4), x(4)
     real(RK) :: r1, r2, width, best, scale, step, al(2), a, val, gap_sum
-    integer  :: n_h, k, m, ia, is, fail_low, fail_att, n_act, sgn(3)
+    integer  :: n_h, k, ia, is, fail_low, fail_att, n_act, sgn(3)
     integer, parameter :: PAIR(2, 3) = RESHAPE([2, 3, 2, 4, 3, 4], [2, 3])
     fail_low = 0; fail_att = 0; n_act = 0; gap_sum = 0.0_RK
     do trial = 1, N_RAD
@@ -320,9 +320,8 @@ program test_constrained_rotation
       if (MOD(trial, 13) == 0) r2 = 1.0_RK
       h = 0.0_RK
       if (MOD(trial, 2) == 0) then
-        ! Region of mod_so3_cs with q(1) >= 0
-        n_h = 7
-        h(1, 7) = 1.0_RK
+        ! Region of mod_so3_cs
+        n_h = 6
         sgn = MERGE(1, -1, q0(2:4) >= 0.0_RK)
         do k = 1, 3
           a = ATAN2(ABS(q0(PAIR(1, k))), ABS(q0(PAIR(2, k))))
@@ -333,7 +332,6 @@ program test_constrained_rotation
           h(PAIR(1, k), 2 * k) = -COS(al(2)) * sgn(PAIR(1, k) - 1)
           h(PAIR(2, k), 2 * k) = SIN(al(2)) * sgn(PAIR(2, k) - 1)
         end do
-        call constrained_upper_nc(Kr, lamr, Vr, h, n_h, r1, r2, TOL_CU, ub, Wr, qo)
       else
         ! Random halfplanes
         n_h = MOD(trial / 2, 7)
@@ -343,9 +341,11 @@ program test_constrained_rotation
           h(:, k) = h(:, k) / SQRT(SUM(h(:, k)**2))
           if (DOT_PRODUCT(h(:, k), q0) < 0.0_RK) h(:, k) = -h(:, k)
         end do
-        call constrained_upper(Kr, lamr, Vr, h(:, 1), h(:, 2), h(:, 3), h(:, 4), h(:, 5), h(:, 6), &
-                               r1, r2, TOL_CU, ub, Wr, qo)
       end if
+      call constrained_upper(Kr, lamr, Vr, h(:, 1), h(:, 2), h(:, 3), h(:, 4), h(:, 5), h(:, 6), &
+                             r1, r2, TOL_CU, ub, Wr, qo)
+      n_h = n_h + 1
+      h(:, n_h) = [1.0_RK, 0.0_RK, 0.0_RK, 0.0_RK]   ! added by constrained_upper
       ! (a) random ascents. The first step length is different among them
       best = -HUGE(best)
       do ia = 1, N_ASC

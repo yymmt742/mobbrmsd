@@ -70,6 +70,8 @@ module mod_so_dimspec
   public :: so_max
   public :: so_upper
   public :: so_argmax
+  public :: so_upper_exact
+  public :: so_argmax_exact
   public :: so_rotation
   public :: so_ao_num_starts
   public :: so_ao_start_point
@@ -95,6 +97,15 @@ module mod_so_dimspec
   !! Start from 16 rotations.
   integer(IK), parameter :: N_START(0:3) = [1_IK, 4_IK, 8_IK, 16_IK]
   !! Number of the starting points, indexed by `SO_AO_START_*`.
+
+  interface so_upper_exact
+    module procedure so_upper
+  end interface so_upper_exact
+  !! The same as `so_upper`, because it is exact in two dimensions.
+  interface so_argmax_exact
+    module procedure so_argmax
+  end interface so_argmax_exact
+  !! The same as `so_argmax`, because it is exact in two dimensions.
 
 contains
 

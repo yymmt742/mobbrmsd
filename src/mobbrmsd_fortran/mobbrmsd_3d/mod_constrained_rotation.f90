@@ -78,13 +78,18 @@ contains
   pure elemental function constrained_upper_worksize() result(res)
     integer(IK) :: res
     !! The minimum memory size required by constrained_upper.
-    res = 95
+    res = 99
   end function constrained_upper_worksize
 
-!| Maximum of \( \mathbf{q}^\top K \mathbf{q} \) subject to six halfplanes and the radial constraint.
+!| Maximum of \( \mathbf{q}^\top K \mathbf{q} \) in a region given by `s_to_S` of `mod_so3_cs`.
 !
-!  This is the interface of `constrained_upper_nc` for the constraints given by `s_to_S` of `mod_so3_cs`.
-!  See `constrained_upper_nc` for the definition of the region.
+!  The region is that of `constrained_upper_nc` with the six halfplanes, the radial constraint, and
+!
+!  \[ q_1 = \cos(\theta / 2) \ge 0 \]
+!
+!  The last one is always added as the seventh halfplane. \( \mathbf{q} \) and \( -\mathbf{q} \) are the same
+!  rotation, and the rotation angle \( \theta \in [0, \pi] \) requires it. It is the region of a node of
+!  `mod_so3_dfs`. Without it, the rotations about the opposite axes would also be included.
   pure subroutine constrained_upper(K, lam, V, a1, a2, b1, b2, c1, c2, r1, r2, tol, ub, W, q_out)
     real(RK), intent(in) :: K(10), lam(4), V(4, 4)
     !! K matrix (packed upper-triangular K(10)), its eigenvalues and eigenvectors.
@@ -101,7 +106,7 @@ contains
     real(RK), intent(out), optional :: q_out(4)
     !! Optional: on exit, the quaternion that gives `ub`.
     integer(IK), parameter :: CS_OFF = 71_IK
-    !! The active normals are stored after the working memory of `constrained_upper_nc`.
+    !! The normals are stored after the working memory of `constrained_upper_nc`.
     integer(IK) :: n_cs
     n_cs = 0_IK
     if (ANY(a1 /= ZERO)) then; W(CS_OFF + 4 * n_cs + 1:CS_OFF + 4 * n_cs + 4) = a1; n_cs = n_cs + 1_IK; end if
@@ -110,6 +115,7 @@ contains
     if (ANY(b2 /= ZERO)) then; W(CS_OFF + 4 * n_cs + 1:CS_OFF + 4 * n_cs + 4) = b2; n_cs = n_cs + 1_IK; end if
     if (ANY(c1 /= ZERO)) then; W(CS_OFF + 4 * n_cs + 1:CS_OFF + 4 * n_cs + 4) = c1; n_cs = n_cs + 1_IK; end if
     if (ANY(c2 /= ZERO)) then; W(CS_OFF + 4 * n_cs + 1:CS_OFF + 4 * n_cs + 4) = c2; n_cs = n_cs + 1_IK; end if
+    W(CS_OFF + 4 * n_cs + 1:CS_OFF + 4 * n_cs + 4) = [ONE, ZERO, ZERO, ZERO]; n_cs = n_cs + 1_IK
     call constrained_upper_nc(K, lam, V, W(CS_OFF + 1), n_cs, r1, r2, tol, ub, W, q_out)
   end subroutine constrained_upper
 
@@ -146,8 +152,9 @@ contains
 !@note
 !    \( \mathbf{q} \) and \( -\mathbf{q} \) are the same rotation, but the halfplanes distinguish them.
 !    The normals of `mod_so3_cs` do not restrict the sign of \( q_1 \), and its regions are for
-!    \( q_1 = \cos(\theta/2) \ge 0 \). Add the normal \( (1, 0, 0, 0) \) for them. Otherwise, the region has also
-!    the rotations about the opposite axes, and the maximum is not smaller than that for \( q_1 \ge 0 \).
+!    \( q_1 = \cos(\theta/2) \ge 0 \). Use `constrained_upper` for them, which adds the normal \( (1, 0, 0, 0) \).
+!    Otherwise, the region has also the rotations about the opposite axes,
+!    and the maximum is not smaller than that for \( q_1 \ge 0 \).
 !@endnote
 !
 !  W layout (71 elements):

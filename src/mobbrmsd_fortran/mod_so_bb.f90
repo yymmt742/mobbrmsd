@@ -76,6 +76,12 @@
 !  The iterations can be stopped at any time without losing the exactness of the search.
 !  Their maximum number is given by the argument `ub_iter` of `so_cuf_bb`.
 !
+!  The bound \( u(K) \) of a term is `so_upper`. If the argument `exact` of `so_cuf_bb` is true, it is
+!  `so_upper_exact`, the maximum in the region. It reduces the number of the nodes, but it is so slow in three
+!  dimensions that the search takes much more time. It is for comparison. They are the same in two dimensions.
+!  The argument `exact_depth` limits it to the large regions: `so_upper_exact` is used for the nodes at the depth
+!  `exact_depth` or smaller, and `so_upper` for the others. The depth of the root is 0, and that of its children is 1.
+!
 !  A node is pruned if its upper bound does not exceed the best value by more than `BB_TOL` \( G \).
 !  The solution is therefore exact within this tolerance when the stack is empty.
 !
@@ -95,6 +101,8 @@
 !  5. `so_bb_upperbound` returns \( -f \) of the best solution,
 !     and `so_bb_gtotal` returns \( G \).
 !     `S(1:n)` is the permutation, and `so_bb_rotation` returns the rotation.
+!     `so_bb_symmetry` returns the symmetry operations,
+!     and `so_bb_swap_indices` converts them and the permutation to the indices of the atoms.
 !  6. `so_bb_is_done` returns true if the search has been finished,
 !     and `so_bb_is_exact` returns true if the solution is proved to be optimal.
 !     The result is a valid solution even if they are false.
@@ -119,7 +127,7 @@
 !  They are examined at every node, and the search is stopped if one of them is satisfied.
 !  They do not discard any nodes. Therefore the search can be resumed with other conditions,
 !  and the final result and the number of the nodes are the same as those of the search without a stop
-!  if `ub_iter` is the same.
+!  if `ub_iter`, `exact` and `exact_depth` are the same.
 !
 !```fortran
 !call so_bb_setup(b%q, W, S, X, Y)
@@ -196,6 +204,7 @@ module mod_so_bb
                             so_dfs_level, so_dfs_upperbound, so_dfs_is_empty, so_dfs_is_full, &
                             SO_DFS_N_BRANCH, SO_DFS_LEVEL_SIZE, SO_DFS_MAX_LEVEL, SO_DFS_S_SIZE, &
                             SO_NQ, SO_NK, SO_IDENTITY, so_kvec, so_mvec, so_max, so_upper, so_argmax, &
+                            so_upper_exact, so_argmax_exact, &
                             so_rotation, so_ao_num_starts, so_ao_start_point, &
                             SO_AO_START_SINGLE, SO_AO_START_SMALL, SO_AO_START_MEDIUM, SO_AO_START_LARGE
   use mod_params, only: IK, RK, RZERO, RONE, RHALF, RHUGE
@@ -216,6 +225,12 @@ module mod_so_bb
   public :: so_bb_gtotal
   public :: so_bb_rotation
   public :: so_bb_n_nodes
+  public :: so_bb_n_kinds
+  public :: so_bb_n_mols
+  public :: so_bb_n_atoms
+  public :: so_bb_log_n_comb
+  public :: so_bb_symmetry
+  public :: so_bb_swap_indices
   public :: so_bb_is_done
   public :: so_bb_is_exact
   public :: so_bb_region_bound
@@ -308,6 +323,8 @@ module mod_so_bb
     !! Tolerance of \( f \).
     real(RK) :: scale = RZERO
     !! Typical value of \( f \) per molecule, \( G / M \) with the number of the molecules \( M \).
+    logical :: exact = .false.
+    !! If true, `so_upper_exact` is used for the bounds of the terms.
   end type bb_problem
 
   !| Specification of a kind of molecules.
@@ -574,7 +591,7 @@ contains
   !  \( \mathrm{tr}[R C] \) over the rotations is zero.
   !  The coordinates are ordered as `(D, napm, nmol)` for each kind, one kind after another.
   !  If a search has been stopped, it is discarded.
-  subroutine so_bb_setup(q, W, S, X, Y)
+  pure subroutine so_bb_setup(q, W, S, X, Y, remove_com)
     integer(IK), intent(in)    :: q(*)
     !! Parameter block of the problem, `so_bb%q`.
     real(RK), intent(inout)    :: W(*)
@@ -585,6 +602,8 @@ contains
     !! Reference coordinates.
     real(RK), intent(in)       :: Y(*)
     !! Target coordinates.
+    logical, intent(in), optional :: remove_com
+    !! If true, the centroids are removed. Otherwise, the origin is used instead of them. The default is true.
     integer(IK) :: k, i, n
     real(RK) :: CX_global(D), CY_global(D)
     n = 0_IK
@@ -596,6 +615,12 @@ contains
     S(n + S_STATUS) = STATUS_INIT
     call compute_com(D, q(QI_TNATM), X, CX_global)
     call compute_com(D, q(QI_TNATM), Y, CY_global)
+    if (PRESENT(remove_com)) then
+      if (.not. remove_com) then
+        CX_global = RZERO
+        CY_global = RZERO
+      end if
+    end if
     do k = 1, q(QI_NKIND)
       call xcov_setup_kind(q, k, W, X(xy_kind_off(q, k)), Y(xy_kind_off(q, k)), CX_global, CY_global)
     end do
@@ -693,6 +718,126 @@ contains
     !! True if no node that may contain a better solution is left.
     res = so_bb_is_done(q, S) .and. S(q(QI_TNMOL) + S_CUT) == 0_IK
   end function so_bb_is_exact
+
+  !| Number of the kinds of the molecules.
+  pure function so_bb_n_kinds(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    !! Parameter block of the problem, `so_bb%q`.
+    integer(IK) :: res
+    !! Number of the kinds.
+    res = q(QI_NKIND)
+  end function so_bb_n_kinds
+
+  !| Total number of the molecules.
+  pure function so_bb_n_mols(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    !! Parameter block of the problem, `so_bb%q`.
+    integer(IK) :: res
+    !! Number of the molecules.
+    res = q(QI_TNMOL)
+  end function so_bb_n_mols
+
+  !| Total number of the atoms.
+  pure function so_bb_n_atoms(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    !! Parameter block of the problem, `so_bb%q`.
+    integer(IK) :: res
+    !! Number of the atoms.
+    res = q(QI_TNATM)
+  end function so_bb_n_atoms
+
+  !| Logarithm of the number of the nodes of the tree of the permutations and the symmetry operations.
+  !
+  !  The tree of a kind of \( n \) molecules with \( n_\mathrm{sym} \) operations has
+  !  \( N_l = \prod_{i=1}^{l} (n - i + 1) n_\mathrm{sym} \) nodes at the level \( l \).
+  !  The result is \( \sum \log \sum_{l=1}^{n} N_l \), where the first sum is for the kinds.
+  !  It is the size of the exhaustive search, and is not used in the search over the rotations.
+  pure function so_bb_log_n_comb(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    !! Parameter block of the problem, `so_bb%q`.
+    real(RK) :: res
+    !! Logarithm of the number.
+    integer(IK) :: k, i
+    real(RK) :: r, log_n
+    res = RZERO
+    do k = 1, q(QI_NKIND)
+      if (kind_nmol(q, k) < 1) cycle
+      ! N_1 + ... + N_n = N_n (1 + (1 + (1 + ...) / b_2) / b_3 ... / b_n), where b_l is the number of the branches
+      r = RZERO
+      log_n = RZERO
+      do i = kind_nmol(q, k), 1, -1
+        associate (b => REAL(i * MAX(kind_nsym(q, k), 1_IK), RK))
+          r = RONE + r / b
+          log_n = log_n + LOG(b)
+        end associate
+      end do
+      res = res + log_n + LOG(r)
+    end do
+  end function so_bb_log_n_comb
+
+  !| Symmetry operations of the best solution.
+  !
+  !  \( s \) that maximizes \( \mathrm{tr}[R C_{i, \sigma(i), s}] \) is selected for each molecule,
+  !  where \( R \) and \( \sigma \) are the rotation and the permutation of the best solution.
+  pure subroutine so_bb_symmetry(q, W, S, isym)
+    integer(IK), intent(in)    :: q(*)
+    !! Parameter block of the problem, `so_bb%q`.
+    real(RK), intent(in)       :: W(*)
+    !! Real state of the search. See the module description for the layout.
+    integer(IK), intent(in)    :: S(q(QI_TNMOL))
+    !! Integer state of the search. Only the permutation is used.
+    integer(IK), intent(inout) :: isym(q(QI_TNMOL))
+    !! Symmetry operation of each molecule, 1-based. 1 is the identity.
+    integer(IK) :: k, i, is, n, iw
+    real(RK) :: R(D, D), v, best
+    R = TRANSPOSE(so_bb_rotation(q, W))
+    n = 0_IK
+    do k = 1, q(QI_NKIND)
+      do i = 1, kind_nmol(q, k)
+        iw = xcov_woff(q, k) + xcov_cl(q, k) * (S(n + i) - 1) + xcov_cb(q, k) * (i - 1) + 1
+        best = -RHUGE
+        isym(n + i) = 1_IK
+        do is = 1, kind_nsym(q, k)
+          v = DOT_PRODUCT(RESHAPE(R, [DD]), W(iw:iw + DD - 1))
+          if (v > best) then
+            best = v
+            isym(n + i) = is
+          end if
+          iw = iw + DD
+        end do
+      end do
+      n = n + kind_nmol(q, k)
+    end do
+  end subroutine so_bb_symmetry
+
+  !| Indices of the target atoms that correspond to the reference atoms.
+  !
+  !  The atom \( t \) of the molecule \( i \) of the reference corresponds to the atom \( s_i(t) \) of the
+  !  molecule \( \sigma(i) \) of the target. The atoms are counted from 1 through all the kinds.
+  pure subroutine so_bb_swap_indices(q, S, isym, IX)
+    integer(IK), intent(in)    :: q(*)
+    !! Parameter block of the problem, `so_bb%q`.
+    integer(IK), intent(in)    :: S(q(QI_TNMOL))
+    !! Integer state of the search. Only the permutation is used.
+    integer(IK), intent(in)    :: isym(q(QI_TNMOL))
+    !! Symmetry operations given by `so_bb_symmetry`.
+    integer(IK), intent(inout) :: IX(q(QI_TNATM))
+    !! Index of the target atom for each reference atom.
+    integer(IK) :: k, i, t, u, n, m, napm
+    n = 0_IK; m = 0_IK
+    do k = 1, q(QI_NKIND)
+      napm = kind_napm(q, k)
+      do i = 1, kind_nmol(q, k)
+        do t = 1, napm
+          u = t
+          if (isym(n + i) > 1) u = q(kind_sym_base(q, k) + napm * (isym(n + i) - 2) + t - 1)
+          IX(m + napm * (i - 1) + t) = m + napm * (S(n + i) - 1) + u
+        end do
+      end do
+      n = n + kind_nmol(q, k)
+      m = m + kind_nmol(q, k) * napm
+    end do
+  end subroutine so_bb_swap_indices
 
   !| Sum of the squared distances from the centroids, \( G = \sum_i G_{ii} \).
   !
@@ -1118,7 +1263,7 @@ contains
     node%ub = MIN(node%ub, upper_by_pairs(p, node))
     if (node%ub <= prune_threshold(p, best)) return
     call bb_update_lower(p, node%center, best, q_best, perm_best, perm)
-    if (.not. node%has_cone) return
+    if (.not. (node%has_cone .or. p%exact)) return
     call split_optimize(p, node, perm, prune_threshold(p, best), ub_iter, T_parent, ub, T)
     node%ub = MIN(node%ub, ub)
   end subroutine node_evaluate
@@ -1135,16 +1280,58 @@ contains
     res = -best + p%tol
   end function prune_threshold
 
+  !| Upper bound of a term in a node, \( u(K) \) of the module description.
+  pure function term_upper(p, node, K, floor) result(res)
+    type(bb_problem), intent(in) :: p
+    !! Problem.
+    type(so_dfs_node), intent(in) :: node
+    !! Node.
+    real(RK), intent(in) :: K(SO_NK)
+    !! Matrix of the term.
+    real(RK), intent(in) :: floor
+    !! If the bound is not larger than this, its value is not significant, and the exact one is not computed.
+    real(RK) :: res
+    !! Upper bound. It is `RHUGE` if it is not available.
+    res = RHUGE
+    if (node%has_cone) res = so_upper(node, K)
+    if (p%exact .and. res > floor) res = MIN(res, so_upper_exact(node, K))
+  end function term_upper
+
+  !| Value of `term_upper`, and its subgradient with respect to \( K \).
+  pure subroutine term_argmax(p, node, K, ub, m)
+    type(bb_problem), intent(in) :: p
+    !! Problem.
+    type(so_dfs_node), intent(in) :: node
+    !! Node. `has_cone` must be true if `p%exact` is false.
+    real(RK), intent(in) :: K(SO_NK)
+    !! Matrix of the term.
+    real(RK), intent(out) :: ub
+    !! Upper bound.
+    real(RK), intent(out) :: m(SO_NK)
+    !! Subgradient.
+    real(RK) :: x, mx(SO_NK)
+    if (node%has_cone) then
+      call so_argmax(node, K, ub, m)
+      if (.not. p%exact) return
+      call so_argmax_exact(node, K, x, mx)
+      if (x < ub) then
+        ub = x; m = mx
+      end if
+    else
+      call so_argmax_exact(node, K, ub, m)
+    end if
+  end subroutine term_argmax
+
   !| First upper bound of a node: the LAP on the bounds of the pairs.
   !
   !  \[ u_1 = \max_{\sigma} \sum_i \max_s u(K_{i, \sigma(i), s}) \]
   !
-  !  where \( u(K) \) is the smaller of `so_upper` and the maximum over all the rotations.
+  !  where \( u(K) \) is the smaller of `term_upper` and the maximum over all the rotations.
   pure function upper_by_pairs(p, node) result(res)
     type(bb_problem), intent(in) :: p
     !! Problem.
     type(so_dfs_node), intent(in) :: node
-    !! Node. Only the maxima over all the rotations are used if `has_cone` is false.
+    !! Node. Only the maxima over all the rotations are used if the bounds of the terms are not available.
     real(RK) :: res
     !! Upper bound.
     real(RK) :: F(p%nmol_max, p%nmol_max), v, u, cost
@@ -1158,7 +1345,7 @@ contains
           do is = 1, p%nsym(k)
             u = p%lam(is, ig, jg)
             if (u <= v) cycle
-            if (node%has_cone) u = MIN(u, so_upper(node, p%K(:, is, ig, jg)))
+            u = MIN(u, term_upper(p, node, p%K(:, is, ig, jg), v))
             v = MAX(v, u)
           end do
           F(i, j) = -v
@@ -1173,7 +1360,7 @@ contains
   !
   !  The direction is the opposite of a subgradient of \( u(A, B) \). Let \( \mathbf{m}_0 \) be the coefficients
   !  that give the maximum of the first term, and \( \mathbf{m}_i \) be those of the molecule \( i \)
-  !  in the optimal assignment. See `so_argmax`.
+  !  in the optimal assignment. See `term_argmax`.
   !
   !  \[ \Delta A_i = \Delta B_{\sigma(i)} = \mathbf{m}_i - \mathbf{m}_0 \]
   !
@@ -1182,7 +1369,7 @@ contains
     type(bb_problem), intent(in) :: p
     !! Problem.
     type(so_dfs_node), intent(in) :: node
-    !! Node. `has_cone` must be true.
+    !! Node. `has_cone` must be true if `p%exact` is false.
     real(RK), intent(in) :: T(SO_NK, p%n, 2)
     !! Split matrices, \( A_i \) as `T(:, i, 1)` and \( B_j \) as `T(:, j, 2)`.
     !! `i` and `j` are counted through all the kinds.
@@ -1193,7 +1380,7 @@ contains
     real(RK) :: F(p%nmol_max, p%nmol_max), q_max(SO_NQ), m0(SO_NK), m(SO_NK), x, x_max, cost
     integer(IK) :: k, i, j, is, ig, jg, perm_k(p%nmol_max)
     m = SUM(T(:, :, 1), 2) + SUM(T(:, :, 2), 2)
-    call so_argmax(node, m, ub, m0)
+    call term_argmax(p, node, m, ub, m0)
     call so_max(m, x, q_max)
     if (x < ub) then
       ub = x
@@ -1206,7 +1393,7 @@ contains
           ig = p%off(k) + i
           x_max = -RHUGE
           do is = 1, p%nsym(k)
-            x_max = MAX(x_max, so_upper(node, p%K(:, is, ig, jg) - T(:, ig, 1) - T(:, jg, 2)))
+            x_max = MAX(x_max, term_upper(p, node, p%K(:, is, ig, jg) - T(:, ig, 1) - T(:, jg, 2), x_max))
           end do
           F(i, j) = -x_max
         end do
@@ -1217,7 +1404,7 @@ contains
         ig = p%off(k) + i; jg = p%off(k) + perm_k(i)
         x_max = -RHUGE
         do is = 1, p%nsym(k)
-          call so_argmax(node, p%K(:, is, ig, jg) - T(:, ig, 1) - T(:, jg, 2), x, m)
+          call term_argmax(p, node, p%K(:, is, ig, jg) - T(:, ig, 1) - T(:, jg, 2), x, m)
           if (x <= x_max) cycle
           x_max = x
           dT(:, ig, 1) = m - m0
@@ -1245,7 +1432,7 @@ contains
     type(bb_problem), intent(in) :: p
     !! Problem.
     type(so_dfs_node), intent(in) :: node
-    !! Node. `has_cone` must be true.
+    !! Node. `has_cone` must be true if `p%exact` is false.
     integer(IK), intent(in) :: perm(p%n)
     !! Best permutation at the center, 1-based within the kind.
     real(RK), intent(in) :: target
@@ -1296,7 +1483,7 @@ contains
   !
   !  The search does not show an error of the bound if AO finds the best solution by chance,
   !  so the bound should be compared with the values of \( f \) in the region.
-  pure subroutine so_bb_region_bound(q, W, node, target, ub_iter, T_parent, ub, T)
+  pure subroutine so_bb_region_bound(q, W, node, target, ub_iter, T_parent, ub, T, exact)
     integer(IK), intent(in) :: q(*)
     !! Parameter block of the problem, `so_bb%q`.
     real(RK), intent(in) :: W(*)
@@ -1313,13 +1500,16 @@ contains
     !! Upper bound of \( f \) in the region. It is `RHUGE` if the region is too large.
     real(RK), intent(out) :: T(SO_NK, q(2), 2)
     !! Split matrices that give `ub`.
+    logical, intent(in), optional :: exact
+    !! If true, the exact maxima of the terms are used. See `so_cuf_bb`. The default is false.
     type(bb_problem) :: p
     real(RK) :: best, q_best(SO_NQ)
     integer(IK) :: perm(q(2)), perm_best(q(2))
     ub = RHUGE
     T = RHUGE
     call bb_prepare(q, W, p)
-    if (.not. node%has_cone) return
+    if (PRESENT(exact)) p%exact = exact
+    if (node%is_root .or. .not. (node%has_cone .or. p%exact)) return
     best = RZERO
     call bb_update_lower(p, node%center, best, q_best, perm_best, perm)
     call split_optimize(p, node, perm, target, ub_iter, T_parent, ub, T)
@@ -1543,7 +1733,7 @@ contains
   !  The number of the molecules is not limited.
   !  If there are no molecules, the search is finished without dividing a node.
   pure subroutine so_cuf_bb(q, W, S, max_iter, ao_start, ub_iter, &
-                             cutoff, ub_cutoff, difflim, maxeval, difflim_absolute)
+                             cutoff, ub_cutoff, difflim, maxeval, difflim_absolute, exact, exact_depth)
     integer(IK), intent(in)           :: q(*)
     !! Parameter block of the problem, `so_bb%q`.
     real(RK), intent(inout)           :: W(*)
@@ -1579,10 +1769,18 @@ contains
     logical, intent(in), optional     :: difflim_absolute
     !! If true, the threshold for `difflim` is 2 `difflim`**2 instead of `difflim` \( G / N \).
     !! The default is false.
+    logical, intent(in), optional     :: exact
+    !! If true, the exact maximum in the region is used as the bound of a term. See the module description.
+    !! It does not change the exactness of the solution. The default is false.
+    integer(IK), intent(in), optional :: exact_depth
+    !! Largest depth of the nodes for which `exact` is effective, where that of the children of the root is 1.
+    !! It is the same as `exact=.false.` if it is zero. If it is negative, the depth is not limited,
+    !! which is the default.
     integer(IK) :: start
     start = SO_AO_START_MEDIUM
     if (PRESENT(ao_start)) start = ao_start
-    call bb_search(q, W, S, start, max_iter, ub_iter, cutoff, ub_cutoff, difflim, maxeval, difflim_absolute)
+    call bb_search(q, W, S, start, max_iter, ub_iter, cutoff, ub_cutoff, difflim, maxeval, difflim_absolute, &
+                   exact, exact_depth)
   end subroutine so_cuf_bb
 
   !| Resume the search that has been stopped by one of the conditions.
@@ -1594,7 +1792,7 @@ contains
   !  Nothing is done if the search has been finished. If it has not been started after `so_bb_setup`,
   !  this is the same as `so_cuf_bb`.
   pure subroutine so_bb_restart(q, W, S, max_iter, ub_iter, &
-                                 cutoff, ub_cutoff, difflim, maxeval, difflim_absolute)
+                                 cutoff, ub_cutoff, difflim, maxeval, difflim_absolute, exact, exact_depth)
     integer(IK), intent(in)           :: q(*)
     !! Parameter block of the problem, `so_bb%q`.
     real(RK), intent(inout)           :: W(*)
@@ -1625,13 +1823,20 @@ contains
     logical, intent(in), optional     :: difflim_absolute
     !! If true, the threshold for `difflim` is 2 `difflim`**2 instead of `difflim` \( G / N \).
     !! The default is false.
+    logical, intent(in), optional     :: exact
+    !! If true, the exact maximum in the region is used as the bound of a term. See the module description.
+    !! It does not change the exactness of the solution. The default is false.
+    integer(IK), intent(in), optional :: exact_depth
+    !! Largest depth of the nodes for which `exact` is effective, where that of the children of the root is 1.
+    !! It is the same as `exact=.false.` if it is zero. If it is negative, the depth is not limited,
+    !! which is the default.
     call bb_search(q, W, S, SO_AO_START_MEDIUM, max_iter, ub_iter, &
-                   cutoff, ub_cutoff, difflim, maxeval, difflim_absolute)
+                   cutoff, ub_cutoff, difflim, maxeval, difflim_absolute, exact, exact_depth)
   end subroutine so_bb_restart
 
   !| Main loop of `so_cuf_bb` and `so_bb_restart`. See them for the optional arguments.
   pure subroutine bb_search(q, W, S, ao_start, max_iter, ub_iter, &
-                            cutoff, ub_cutoff, difflim, maxeval, difflim_absolute)
+                            cutoff, ub_cutoff, difflim, maxeval, difflim_absolute, exact, exact_depth)
     integer(IK), intent(in)           :: q(*)
     !! Parameter block of the problem, `so_bb%q`.
     real(RK), intent(inout)           :: W(*)
@@ -1654,11 +1859,15 @@ contains
     !! Limit of the total number of the nodes.
     logical, intent(in), optional     :: difflim_absolute
     !! If true, `difflim` is an absolute value.
+    logical, intent(in), optional     :: exact
+    !! If true, the exact maximum in the region is used as the bound of a term.
+    integer(IK), intent(in), optional :: exact_depth
+    !! Largest depth of the nodes for which `exact` is effective. It is not limited if it is negative.
     type(bb_problem)                  :: p
     type(so_dfs_node)                :: node
     real(RK), allocatable             :: T_node(:, :, :), T(:, :, :, :)
     real(RK)                          :: ub(SO_DFS_N_BRANCH), g, lb, lb_max, ub_max, diff
-    integer(IK)                       :: n, iq, is, ic, it, l, iw, n_iter, max_nodes, max_split, max_total
+    integer(IK)                       :: n, iq, is, ic, it, l, iw, n_iter, max_nodes, max_split, max_total, max_exact
     logical                           :: is_single
 
     n = q(QI_TNMOL)
@@ -1691,6 +1900,12 @@ contains
     iq = w_rot(q)
     is = w_stack(q)
     it = n + S_STACK
+
+    max_exact = 0_IK
+    if (PRESENT(exact)) max_exact = MERGE(HUGE(max_exact), 0_IK, exact)
+    if (PRESENT(exact_depth)) then
+      if (exact_depth >= 0) max_exact = MIN(max_exact, exact_depth)
+    end if
 
     call bb_prepare(q, W, p)
     if (S(n + S_STATUS) == STATUS_INIT) then
@@ -1729,6 +1944,7 @@ contains
         iw = w_split(q) + split_level_size(n) * (l - 2) + 2 * SO_NK * n * (ic - 1)
         T_node = RESHAPE(W(iw:iw + 2 * SO_NK * n - 1), [SO_NK, n, 2_IK])
       end if
+      p%exact = l <= max_exact   ! the depth of the children is l
       call node_divide(p, node, max_split, T_node, W(W_UPPERBOUND), W(iq:iq + SO_NQ - 1), S, ub, T)
       if (l <= SPLIT_MAX_LEVEL) then
         iw = w_split(q) + split_level_size(n) * (l - 1)

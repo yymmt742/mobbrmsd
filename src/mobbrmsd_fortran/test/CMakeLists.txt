@@ -156,8 +156,9 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
       list(APPEND so_bb
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_${dims}/mod_so_dimspec.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so_bb.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/mod_so_bb_testutil.f90
         )
+      set(so_list ${so_bb} ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so_list.f90)
+      list(APPEND so_bb ${CMAKE_CURRENT_SOURCE_DIR}/mod_so_bb_testutil.f90)
       ADDTEST(test_so_bb_${dims}${prec} ${dims} ${prec} 32 1 "" ${moddir} ""
         ${so_bb}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_so_bb.f90
@@ -184,6 +185,9 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
           )
         set_tests_properties(test_so3_bb_isometryopt_${dims}${prec} PROPERTIES LABELS so_bb_acceptance)
       endif()
+      set(sources ${so_list})
+    else()
+      list(APPEND sources ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_xd/mod_so_list.f90)
     endif()
     list(APPEND sources
       ${CMAKE_CURRENT_SOURCE_DIR}/../mod_mobbrmsd_header.f90
@@ -195,6 +199,10 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
     ADDTEST(test_mobbrmsd_${dims}${prec} ${dims} ${prec} 32 1 1 ${moddir} 4
       ${sources}
       ${CMAKE_CURRENT_SOURCE_DIR}/test_mobbrmsd.f90
+      )
+    ADDTEST(test_mobbrmsd_method_${dims}${prec} ${dims} ${prec} 32 1 1 ${moddir} ""
+      ${sources}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_mobbrmsd_method.f90
       )
   endforeach()
 endforeach()
