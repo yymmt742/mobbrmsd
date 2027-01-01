@@ -9,6 +9,14 @@
 !  If a00 vanishes, the elimination is impossible, and the unit vector orthogonal to the other 3 rows is taken
 !  in the same way as `null3`. If they are dependent, it is (1,0,0,0), because the row of a00 also vanishes
 !  for a semidefinite matrix.
+!
+!  Otherwise, a00 is eliminated, and the null vector (q1,q2,q3) of the remaining 3x3 matrix S is taken from
+!
+!  - the row of the adjugate matrix of S with the largest diagonal element, if the rank of S is 2.
+!  - the vector orthogonal to the row of S with the largest diagonal element, if the rank is 1.
+!  - (1,0,0), if S vanishes.
+!
+!  In the last two cases the null vector is not unique, and one of them is returned.
   pure subroutine find_null_vector(a00, a10, a11, a20, a21, a22, a30, a31, a32, a33, q0, q1, q2, q3, w)
     use mod_params, only: RK, IK, R4, ZERO => RZERO, ONE => RONE
     implicit none
@@ -19,7 +27,10 @@
     real(RK), intent(inout) :: q0, q1, q2, q3, w(*)
     integer(IK), parameter  :: l1 = 1, l2 = 2, l3 = 3
     real(RK), parameter     :: THRESHOLD = MERGE(1.0E-6_RK, 1.0E-12_RK, RK == R4)
-    real(RK), parameter     :: DEGENERACY = MERGE(1.0E-3_RK, 1.0E-6_RK, RK == R4)
+    real(RK), parameter     :: RANK1 = MERGE(1.0E-5_RK, 1.0E-11_RK, RK == R4)
+    !! S is regarded as rank 1, if all of the principal minors are smaller than this.
+    real(RK), parameter     :: RANK0 = MERGE(1.0E-3_RK, 1.0E-6_RK, RK == R4)
+    !! S is regarded as zero, if all of the diagonal elements are smaller than this.
     real(RK)                :: u(4), v(4), t(4), E(4, 3), x(3), y(3), z(3), a, b, s
     integer(IK)             :: i
     if (ABS(a00) < THRESHOLD) then
@@ -71,49 +82,32 @@
     a11 = a11 + a10 * w(l1)
     a21 = a21 + a20 * w(l1);  a22 = a22 + a20 * w(l2)
     a31 = a31 + a30 * w(l1);  a32 = a32 + a30 * w(l2);  a33 = a33 + a30 * w(l3)
-    q1 = a22 * a33 - a32 * a32
-    q2 = a31 * a32 - a21 * a33
-    q3 = a21 * a32 - a31 * a22
-    a00 = ABS(q1) + ABS(q2) + ABS(q3)
-    if (a00 < DEGENERACY) then
-      q1 = ZERO
-      q2 = a11 * a33 - a31 * a31
-      q3 = a21 * a31 - a11 * a32
-      a00 = ABS(q2) + ABS(q3)
-      if (a00 < DEGENERACY) then
-        a00 = ABS(a11 * a22 - a21 * a21)
-        if (a00 < DEGENERACY) then
-          if (ABS(a11) > DEGENERACY) then
-            q0 = w(l1) * a21 - w(l2) * a11
-            q1 = a21;  q2 = -a11;  q3 = ZERO
-            a00 = ONE / SQRT(q0 * q0 + q1 * q1 + q2 * q2)
-            q0 = q0 * a00;  q1 = q1 * a00;  q2 = q2 * a00
-          elseif (ABS(a22) > DEGENERACY) then
-            q0 = w(l2) * a32 - w(l3) * a22
-            q2 = a32;  q3 = -a22
-            a00 = ONE / SQRT(q0 * q0 + q2 * q2 + q3 * q3)
-            q0 = q0 * a00;  q2 = q2 * a00;  q3 = q3 * a00
-          elseif (ABS(a33) > DEGENERACY) then
-            q0 = w(l1) * a33 - w(l3) * a31
-            q1 = a33;  q2 = ZERO;  q3 = -a31
-            a00 = ONE / SQRT(q0 * q0 + q1 * q1 + q3 * q3)
-            q0 = q0 * a00;  q1 = q1 * a00;  q3 = q3 * a00
-          else
-            q0 = ONE;  q2 = ZERO;  q3 = ZERO
-          end if
-        else
-          q2 = ZERO
-          q3 = ONE / SQRT(ONE + w(l3) * w(l3))
-          q0 = w(l3) * q3
-        end if
-      else
-        q0 = w(l2) * q2 + w(l3) * q3
-        a00 = ONE / SQRT(q0 * q0 + q2 * q2 + q3 * q3)
-        q0 = q0 * a00;  q2 = q2 * a00;  q3 = q3 * a00
-      end if
+    ! Principal minors of S
+    x = [a22 * a33 - a32 * a32, a11 * a33 - a31 * a31, a11 * a22 - a21 * a21]
+    i = MAXLOC(ABS(x), 1)
+    if (ABS(x(i)) > RANK1) then
+      select case (i)
+      case (1)
+        q1 = x(1);  q2 = a31 * a32 - a21 * a33;  q3 = a21 * a32 - a31 * a22
+      case (2)
+        q1 = a31 * a32 - a21 * a33;  q2 = x(2);  q3 = a21 * a31 - a11 * a32
+      case default
+        q1 = a21 * a32 - a31 * a22;  q2 = a21 * a31 - a11 * a32;  q3 = x(3)
+      end select
     else
-      q0 = w(l1) * q1 + w(l2) * q2 + w(l3) * q3
-      a00 = ONE / SQRT(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3)
-      q0 = q0 * a00;  q1 = q1 * a00;  q2 = q2 * a00;  q3 = q3 * a00
+      x = [a11, a22, a33]
+      i = MAXLOC(ABS(x), 1)
+      if (ABS(x(i)) <= RANK0) then
+        q1 = ONE;  q2 = ZERO;  q3 = ZERO
+      elseif (i == 1) then
+        q1 = a21;  q2 = -a11;  q3 = ZERO
+      elseif (i == 2) then
+        q1 = ZERO;  q2 = a32;  q3 = -a22
+      else
+        q1 = a33;  q2 = ZERO;  q3 = -a31
+      end if
     end if
+    q0 = w(l1) * q1 + w(l2) * q2 + w(l3) * q3
+    s = ONE / SQRT(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3)
+    q0 = q0 * s;  q1 = q1 * s;  q2 = q2 * s;  q3 = q3 * s
   end subroutine find_null_vector

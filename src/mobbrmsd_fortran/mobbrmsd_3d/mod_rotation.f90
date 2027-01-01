@@ -5,7 +5,7 @@
 !    rotation_worksize, estimate_rotation
 !  (Coutsias et al. doi:10.1002/jcc.25802)
 module mod_rotation
-  use mod_params, only: IK, RK
+  use mod_params, only: IK, RK, ZERO => RZERO, HALF => RHALF, ONE => RONE, TWO => RTWO, FOUR => RFOUR
   implicit none
   private
 
@@ -17,34 +17,17 @@ module mod_rotation
   public :: estimate_rotation
 
   ! --- constants (unconstrained rotation) ---
-  real(RK), parameter :: ZERO = 0.0_RK
   real(RK), parameter :: QUARTER = 0.25_RK
-  real(RK), parameter :: HALF = 0.5_RK
-  real(RK), parameter :: ONE = 1.0_RK
-  real(RK), parameter :: TWO = 2.0_RK
   real(RK), parameter :: THREE = 3.0_RK
-  real(RK), parameter :: FOUR = 4.0_RK
   real(RK), parameter :: SIX = 6.0_RK
   real(RK), parameter :: EIGHT = 8.0_RK
-  real(RK), parameter :: SIXTEEN = 16.0_RK
-  real(RK), parameter :: ONETHIRD = 1.0_RK / 3.0_RK
-  real(RK), parameter :: ONESIX = 1.0_RK / 6.0_RK
-  real(RK), parameter :: ONEQUARTER = 0.25_RK
-  real(RK), parameter :: ONEEIGHT = 0.125_RK
-  real(RK), parameter :: EIGHTNINE = 8.0_RK / 9.0_RK
-  real(RK), parameter :: TWOTHIRD = 2.0_RK / 3.0_RK
-  real(RK), parameter :: FOURTHIRD = 4.0_RK / 3.0_RK
   real(RK), parameter :: SQRT2 = SQRT(2.0_RK)
   real(RK), parameter :: SQRT3 = SQRT(3.0_RK)
-  real(RK), parameter :: HALFSQRT3 = HALF * SQRT3
-  real(RK), parameter    :: PI = ACOS(-ONE)
   integer(IK), parameter :: MAXITER = 10_IK
 #ifdef USE_REAL32
   real(RK), parameter :: THRESHOLD = 1.0E-6_RK
-  real(RK), parameter :: DEGENERACY = 1.0E-3_RK
 #else
   real(RK), parameter :: THRESHOLD = 1.0E-12_RK
-  real(RK), parameter :: DEGENERACY = 1.0E-6_RK
 #endif
 
 contains
@@ -121,7 +104,7 @@ contains
             &                 w(q1), w(q0), w(q2), w(q3), w(ww))
       end if
     else
-      w(abs33) = ABS(a33)
+      w(abs33) = ABS(w(a33))
       if (w(abs22) > w(abs33)) then
         call find_null_vector(w(a22), w(a21), w(a11), w(a20), w(a10), w(a00), w(a32), w(a31), w(a30), w(a33), &
             &                 w(q2), w(q1), w(q0), w(q3), w(ww))
@@ -203,6 +186,11 @@ contains
     w(x) = w(x) * w(sr)
   end subroutine find_lambda_max
 
+!| Largest root of the quartic \(f(x) = x^4 - 2x^2 + ax + b\), whose roots are all real.
+!
+!  The start is the largest stationary point \(x_s\) of \(f\), which is never larger than the root to be found.
+!  The quartic without the 4th order term around \(x_s\) gives the approximation, and Newton's method refines it
+!  unless the root is (nearly) double, \(f(x_s) \approx 0\).
   pure elemental subroutine find_a_quartic_root(a, b, x, w1, w2, w3, w4, w5)
     real(RK), intent(in)    :: a, b
     real(RK), intent(inout) :: x, w1, w2, w3, w4, w5
@@ -210,7 +198,8 @@ contains
     real(RK), parameter     :: ONESIX_LCL = ONE / SIX
     real(RK), parameter     :: QUARTERSQRT3 = QUARTER * SQRT3
     real(RK), parameter     :: TWOTHIRD_LCL = TWO / THREE
-    real(RK), parameter     :: CONST = -5.0_RK * SQRT3 / 36.0_RK + ONESQRT3
+    real(RK), parameter     :: CONST = -5.0_RK * SQRT3 / 36.0_RK
+    real(RK)                :: xs
     integer(IK)             :: i
     if (ABS(a) < THRESHOLD) then
       x = SQRT(ONE + SQRT(MAX(ONE - b, ZERO))); return
@@ -220,16 +209,20 @@ contains
     w5 = w5 * (w5 - TWO) + a * x + b
     i = MERGE(1_IK, 0_IK, THRESHOLD + w5 > ZERO)
     if (x < ONESQRT3) then
+      ! Nearly triple root. The expansion is around 1/sqrt(3), where the 2nd order term vanishes.
       call find_a_cubic_root(QUARTERSQRT3 * a - TWOTHIRD_LCL, &
           &                   QUARTER * (a + SQRT3 * b) + CONST, x, w1, w2, w3, w4)
+      x = MAX(x, ZERO) + ONESQRT3
     else
+      xs = x
       w1 = ONE / x
       w2 = HALF * x - ONESIX_LCL * w1
       w3 = w2 * w2
       w4 = w5 * w1
       w5 = x - w2
       call find_a_cubic_root(-THREE * w3, QUARTER * (w4 + EIGHT * w2 * w3), x, w1, w2, w3, w4)
-      x = x + w5
+      ! For a double root, the cubic solver may return the smallest root by the rounding error.
+      x = MAX(x + w5, xs)
     end if
     if (i > 0) return
     do i = 1, MAXITER
@@ -250,12 +243,6 @@ contains
 #include "find_null_vector.f90"
 
 #include "det3.f90"
-
-#include "cos_acos.f90"
-#include "cosh_acosh.f90"
-#include "sinh_asinh.f90"
-
-#include "invcbrt.f90"
 
 end module mod_rotation
 
