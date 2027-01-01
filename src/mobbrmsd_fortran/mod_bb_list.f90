@@ -137,10 +137,10 @@ contains
     !! work array
     logical, intent(in), optional :: remove_com
     !! if true, remove centroids.
-    !  default [.true.]
+    !! default [.true.]
     logical, intent(in), optional :: sort_by_g
     !! if true, row is sorted respect to G of reference coordinate.
-    !  default [.true.]
+    !! default [.true.]
     real(RK)                      :: CX(D), CY(D)
     !! centroids
     integer(IK)                   :: i, ps, pq, px, pw, n_atoms
@@ -208,7 +208,22 @@ contains
     end associate
   end subroutine bb_list_setup
 !
-!| run branch and bound
+!| Run branch and bound.
+!
+!  A search stopped by one of the conditions is resumed by calling this routine again with `s` and `W`.
+!  Let \(r_\text{L}\) and \(r_\text{U}\) be the lower and upper bounds of the RMSD.
+!  The latter is the RMSD of the best solution found so far.
+!  They are given by \(r = \sqrt{(G + 2 v) / N}\) from the bounds \(v\) in `W`,
+!  where \(G\) is the sum of the auto-correlations of the two structures and \(N\) is the number of atoms.
+!
+!  | Argument           | The search ends when                                             |
+!  | :----------------- | :--------------------------------------------------------------- |
+!  | `cutoff`           | \(r_\text{L} \ge\) `cutoff`                                      |
+!  | `ub_cutoff`        | \(r_\text{U} \ge\) `ub_cutoff` after a cycle of the search       |
+!  | `difflim`          | \(r_\text{U}^2 - r_\text{L}^2 < \text{difflim} \, G / N\)        |
+!  | `difflim_absolute` | \(r_\text{U}^2 - r_\text{L}^2 < 2 \, \text{difflim}^2\), if true |
+!  | `maxeval`          | the number of the evaluated nodes is `maxeval` or larger         |
+!
   pure subroutine bb_list_run(q, s, W, cutoff, ub_cutoff, difflim, maxeval, difflim_absolute)
     integer(IK), intent(in)           :: q(*)
     !! header
@@ -217,25 +232,23 @@ contains
     real(RK), intent(inout)           :: W(*)
     !! work array
     real(RK), intent(in), optional    :: cutoff
-    !! The search ends when lowerbound is determined
-    !  to be greater than to cutoff (in RMSD).
+    !! The search ends when the lower bound of the RMSD is cutoff or larger.
+    !! The default is not limited.
     real(RK), intent(in), optional    :: ub_cutoff
-    !! The search ends when lowerbound is determined
-    !  to be greater than to cutoff (in RMSD).
+    !! The search ends when the upper bound of the RMSD is ub_cutoff or larger.
+    !! It is examined after every cycle, so that at least one cycle is run unless another condition is satisfied.
+    !! The default is not limited.
     real(RK), intent(in), optional    :: difflim
-    !! The search ends when the difference
-    !  between the lower and upper gap is less than
-    !  \(\text{threshold} = (G / 2) * \text{difflim}^2\).
-    !  default = 0.0.
+    !! The search ends when the difference between the squares of the upper and lower bounds of the RMSD
+    !! is less than \(\text{difflim} \, G / N\). A negative value is the same as zero, which is the default.
     integer(IK), intent(in), optional :: maxeval
-    !! The search ends when ncount exceeds maxiter.
-    !  If maxeval=0, run only once, and early return.
+    !! The search ends when the number of the evaluated nodes, including those of the previous calls,
+    !! is maxeval or larger. It is examined at every cycle, so that it may be exceeded.
+    !! If maxeval = 0, only one cycle is run regardless of the other conditions.
+    !! If maxeval < 0, it is not limited, which is the default.
     logical, intent(in), optional     :: difflim_absolute
-    !! If True, use absolute difflim value for diff threshold.
-    !  Since the gap between the upperbound and lowerbound corresponds to SD,
-    !  difflim is converted to the RMSD scale, such that
-    !  \(\text{threshold} = \text{difflim}^2 * n_atoms\).
-    !  default False.
+    !! If true, the threshold for difflim is \(2 \, \text{difflim}^2\) instead of \(\text{difflim} \, G / N\).
+    !! The default is false.
     real(RK)                          :: coff, ucut, diff, nlim
     integer(IK)                       :: pq, ps, pw
     associate ( &
@@ -265,12 +278,12 @@ contains
       if (PRESENT(difflim)) then
         if (PRESENT(difflim_absolute)) then
           if (difflim_absolute) then
-            diff = MAX(ZERO, difflim**2 * bb_list_n_atoms(q)) ! use absolute delta (as RMSD).
+            diff = MAX(ZERO, difflim**2 * bb_list_n_atoms(q)) ! threshold independent of G.
           else
-            diff = MAX(ZERO, HALF * ac * difflim) ! use relative delta.
+            diff = MAX(ZERO, HALF * ac * difflim) ! threshold relative to G.
           end if
         else
-          diff = MAX(ZERO, HALF * ac * difflim) ! use relative delta.
+          diff = MAX(ZERO, HALF * ac * difflim) ! threshold relative to G.
         end if
       else
         diff = ZERO

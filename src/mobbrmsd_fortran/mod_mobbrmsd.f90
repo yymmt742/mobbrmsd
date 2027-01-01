@@ -206,6 +206,9 @@ contains
   end subroutine mobbrmsd_init_block
 !
 !| run mobbrmsd
+!
+!  Let RMSD_L and RMSD_U be the lower and upper bounds of the RMSD. The latter is the RMSD of the best solution
+!  found so far. The conditions for ending the search are written with them. See `bb_list_run` for the details.
   pure subroutine mobbrmsd_run( &
  &                  this, &
  &                  state, &
@@ -230,13 +233,15 @@ contains
     real(RK), intent(inout), optional   :: W(*)
     !! work array, must be > header%memsize()
     real(RK), intent(in), optional      :: cutoff
-    !! The search ends when lowerbound is determined to be greater than to cutoff.
+    !! The search ends when `RMSD_L >= cutoff`. default [not limited]
     real(RK), intent(in), optional      :: ub_cutoff
-    !! The search ends when upperbound is determined to be greater than to ub_cutoff.
+    !! The search ends when `RMSD_U >= ub_cutoff` after a cycle of the search. default [not limited]
     real(RK), intent(in), optional      :: difflim
-    !! The search ends when the difference between the lower and upper bounds is less than difflim.
+    !! The search ends when `RMSD_U**2 - RMSD_L**2 < difflim * G / n_atoms`,
+    !! where G is the sum of the auto-correlations of the two structures. default [0.0]
     integer(IK), intent(in), optional   :: maxeval
-    !! The search ends when ncount exceeds maxiter.
+    !! The search ends when the number of the evaluated nodes >= maxeval.
+    !! If maxeval = 0, only one cycle is run. If maxeval < 0, it is not limited. default [-1]
     logical, intent(in), optional       :: remove_com
     !! if true, remove centroids. default [.true.]
     logical, intent(in), optional       :: sort_by_g
@@ -244,7 +249,7 @@ contains
     logical, intent(in), optional       :: get_rotation
     !! if true, calculate rotation matrix. default [.false.]
     logical, intent(in), optional       :: difflim_absolute
-    !! if true, use absolute difflim. default [.false.]
+    !! if true, the threshold for difflim is `2 * difflim**2` instead of `difflim * G / n_atoms`. default [.false.]
     integer(IK)                         :: d_
 !
     if (PRESENT(get_rotation)) then
@@ -301,6 +306,9 @@ contains
   end subroutine mobbrmsd_run
 !
 !| run mobbrmsd
+!
+!  Let RMSD_L and RMSD_U be the lower and upper bounds of the RMSD. The latter is the RMSD of the best solution
+!  found so far. The conditions for ending the search are written with them. See `bb_list_run` for the details.
   pure subroutine mobbrmsd_restart( &
  &                  this, &
  &                  state, &
@@ -318,15 +326,17 @@ contains
     real(RK), intent(inout)              :: W(*)
     !! work array, must be > header%memsize()
     real(RK), intent(in), optional       :: cutoff
-    !! The search ends when lowerbound is determined to be greater than to cutoff.
+    !! The search ends when `RMSD_L >= cutoff`. default [not limited]
     real(RK), intent(in), optional       :: ub_cutoff
-    !! The search ends when lowerbound is determined to be greater than to ub_cutoff.
+    !! The search ends when `RMSD_U >= ub_cutoff` after a cycle of the search. default [not limited]
     real(RK), intent(in), optional       :: difflim
-    !! The search ends when the difference between the lower and upper bounds is less than difflim.
+    !! The search ends when `RMSD_U**2 - RMSD_L**2 < difflim * G / n_atoms`,
+    !! where G is the sum of the auto-correlations of the two structures. default [0.0]
     integer(IK), intent(in), optional    :: maxeval
-    !! The search ends when ncount exceeds maxiter.
+    !! The search ends when the number of the evaluated nodes >= maxeval.
+    !! If maxeval = 0, only one cycle is run. If maxeval < 0, it is not limited. default [-1]
     logical, intent(in), optional        :: difflim_absolute
-    !! if true, use absolute difflim. default [.false.]
+    !! if true, the threshold for difflim is `2 * difflim**2` instead of `difflim * G / n_atoms`. default [.false.]
     integer(IK)                          :: ss
     call bb_list_run( &
       &    this%q, &

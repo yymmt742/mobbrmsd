@@ -24,6 +24,16 @@ program main
   integer, parameter :: ntest_def = 1
 #endif
 !
+! The permutations are enumerated, and the search in the general dimension takes much longer than in 2D and 3D
+! if there are many molecules. Smaller systems are used for it.
+#ifdef USE_DIMX
+  integer, parameter :: m_mst = 5
+#else
+  integer, parameter :: m_mst = 8
+#endif
+  !! Number of the molecules for the tests of the minimum spanning tree.
+  character(1)       :: cm
+!
   call setup_dimension(4)
   call u%init('test mobbrmsd for (n,M,S)=(1,1,1)')
   call test1(1, 1, 1, [0])
@@ -82,17 +92,21 @@ program main
   call test6(4, 4, 2, [3, 2, 1, 4])
   call u%init('test mobbrmsd cutoff for {(n,M,S)}={(4,8,1)}')
   call test6(4, 8, 1, [0])
+#ifdef USE_DIMX
+#else
   call u%init('test mobbrmsd cutoff for {(n,M,S)}={(8,10,1)}')
   call test6(8, 10, 1, [0])
+#endif
 !
-  call u%init('test min_span_tree for {(n,M,S)}={(4,8,1)}, n_target=4, a=0.9')
-  call test7(4, 8, 1, [0], 4, ntest_def * 4, 0.9_RK)
-  call u%init('test min_span_tree for {(n,M,S)}={(4,8,1)}, n_target=4, a=0.0')
-  call test7(4, 8, 1, [0], 4, ntest_def * 4, 0.0_RK)
-  call u%init('test min_span_tree for {(n,M,S)}={(4,8,1)}, n_target=10, a=0.9')
-  call test7(4, 8, 1, [0], 10, ntest_def * 2, 0.9_RK)
-  call u%init('test min_span_tree for {(n,M,S)}={(4,8,1)}, n_target=10, a=0.0')
-  call test7(4, 8, 1, [0], 10, ntest_def * 2, 0.0_RK)
+  write (cm, '(I0)') m_mst
+  call u%init('test min_span_tree for {(n,M,S)}={(4,'//cm//',1)}, n_target=4, a=0.9')
+  call test7(4, m_mst, 1, [0], 4, ntest_def * 4, 0.9_RK)
+  call u%init('test min_span_tree for {(n,M,S)}={(4,'//cm//',1)}, n_target=4, a=0.0')
+  call test7(4, m_mst, 1, [0], 4, ntest_def * 4, 0.0_RK)
+  call u%init('test min_span_tree for {(n,M,S)}={(4,'//cm//',1)}, n_target=10, a=0.9')
+  call test7(4, m_mst, 1, [0], 10, ntest_def * 2, 0.9_RK)
+  call u%init('test min_span_tree for {(n,M,S)}={(4,'//cm//',1)}, n_target=10, a=0.0')
+  call test7(4, m_mst, 1, [0], 10, ntest_def * 2, 0.0_RK)
   call u%init('test min_span_tree for {(n,M,S)}={(4,4,1)}, n_target=100, a=0.9')
   call test7(4, 4, 1, [0], 100, ntest_def, 0.9_RK)
   call u%init('test min_span_tree for {(n,M,S)}={(4,4,1)}, n_target=100, a=0.0')

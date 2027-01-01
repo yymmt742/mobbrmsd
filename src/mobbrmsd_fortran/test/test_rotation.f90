@@ -28,6 +28,7 @@ program main
   call test1(100, 100)
   if (D == 3) call test_half_turn()
   if (D == 3) call test_degenerate()
+  if (D == 3) call test_collinear()
 !
   call z%finish_and_terminate(passing_score=0.99_R8)
 !
@@ -85,6 +86,32 @@ contains
     end do
 !
   end subroutine test1
+!
+!| Two identical structures on a line. The covariance matrix has rank one, and the largest root is double.
+!
+!  The minimum is zero. The error must be the order of the rounding error, not its square root.
+!  It stops at any failure, because a few failures are accepted by the passing score of the other tests.
+  subroutine test_collinear()
+    integer, parameter  :: NTRIAL = 20000
+    !! Number of trials.
+    real(RK), parameter :: TOL = 100.0_RK * EPSILON(ONE)
+    real(RK) :: X(3, 2), C(3, 3), g, w(9)
+    integer  :: i, nfail
+    nfail = 0
+    do i = 1, NTRIAL
+      call RANDOM_NUMBER(X(:, 1))
+      X(:, 1) = X(:, 1) + 0.1_RK
+      X(:, 2) = -X(:, 1)
+      C = MATMUL(X, TRANSPOSE(X))
+      g = 2 * SUM(X**2)
+      call estimate_sdmin(g, C, w)
+      if (.not. ABS(w(1)) <= TOL * g) nfail = nfail + 1
+    end do
+    if (nfail > 0) then
+      print '(A,I0)', 'collinear structures, number of failures: ', nfail
+      error stop 'test_collinear'
+    end if
+  end subroutine test_collinear
 !
 !| Rotations by about 180 degrees around the coordinate axes, for the selection of the pivot.
 !

@@ -1,19 +1,30 @@
 !| Unit tests for `mod_so3_dfs`.
 !
 !  See `mod_so3_dfs` for the tree of the regions and the layout of the stack.
-!  The upper bounds are artificial numbers. Neither the molecules nor the constraint sets are used.
+!  The molecules are not used. The upper bounds for the stack are artificial numbers.
 !
 !  1. The root has 16 children, two for each combination of the signs.
 !  2. The children cover the parent without overlaps. This is checked at random quaternions and depths.
 !  3. `so3_dfs_top` returns the children in descending order of the upper bound, and prunes the others.
+!     `so3_dfs_upperbound` is the largest one of those that have not been visited.
 !  4. The nodes returned by the stack are identical to those obtained by `so3_dfs_child` directly.
 !  5. The nodes are visited in the same order as by a recursive search, while the threshold is changing.
 !     The order is the same if the search is resumed from the copies of the stack at every node.
 !  6. The stack can be filled up to `SO3_DFS_MAX_LEVEL` without accessing the outside.
+!  7. The center of a node is a unit quaternion in the region, and any quaternion \( \mathbf{q} \)
+!     in the region is not farther from it than the radius.
+!  8. The cone of a node gives the upper bound \( u(K) \ge \mathbf{q}^\top K \mathbf{q} \) for random
+!     matrices, including those of rank 1 whose maximum is at \( \mathbf{q} \). The middle of the outer
+!     surface, \( \theta = \theta_2 \), is also checked with the matrices for which the value is positive
+!     only around there. \( u(I) = 1 \) for the identity matrix.
+!  9. The radius and the error of the bound decrease in proportion to the width of the region.
+! 10. The tests 7 and 8 for the quaternions on the boundaries, i.e. the identity, half turns and those
+!     with zeros.
+! 11. The region that is too large is reported by `has_cone`.
 !
 program test_so3_dfs
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
-  use mod_so3_axis, only: ang_to_S
+  use mod_so3_cs, only: ang_to_S, so3_cs_upper
   use mod_so3_dfs
   use mod_unittest
   implicit none
@@ -21,6 +32,8 @@ program test_so3_dfs
   !! Kind of the integers of the random number generator.
   integer(IK), parameter :: W_SIZE = SO3_DFS_LEVEL_SIZE * SO3_DFS_MAX_LEVEL
   !! Number of the elements of the real stack.
+  integer(IK), parameter :: MAX_DEPTH = 10_IK
+  !! Maximum number of the divisions for the tests of the cones.
   integer(IK), parameter :: MAX_VISIT = 100000_IK
   !! Maximum number of the nodes to be recorded.
 
@@ -50,6 +63,15 @@ program test_so3_dfs
 
   call u%init('so3_dfs: full stack')
   call test_full()
+
+  call u%init('so3_dfs: cones of random regions')
+  call test_cone()
+
+  call u%init('so3_dfs: cones of regions on the boundaries')
+  call test_cone_boundary()
+
+  call u%init('so3_dfs: too large region')
+  call test_too_large()
 
   call u%finish_and_terminate()
 
@@ -223,6 +245,7 @@ contains
 
     call so3_dfs_init(W, S)
     call u%assert_false(so3_dfs_is_empty(S), 'the root is in the stack')
+    call u%assert_true(so3_dfs_upperbound(W, S) == RHUGE, 'upper bound of the root')
     call so3_dfs_top(100.0_RK, W, S, node, ic)
     call u%assert_true(node%is_root, 'the root is the first')
     call u%assert_equal(1_IK, so3_dfs_level(S), 'level of the root')
@@ -235,6 +258,7 @@ contains
     do i = 1, 4
       call so3_dfs_top(3.0_RK, W, S, node, ic)
       call u%assert_equal(expected(i), ic, 'descending order, the last one of a tie is the first')
+      call u%assert_true(so3_dfs_upperbound(W, S) == ub(expected(i)), 'largest upper bound')
       call u%assert_true(node%ub == ub(ic), 'upper bound')
       call u%assert_equal(2_IK, so3_dfs_level(S), 'level of the children of the root')
       call so3_dfs_top(3.0_RK, W, S, node, ic)
@@ -245,6 +269,7 @@ contains
     call u%assert_true(so3_dfs_is_empty(S), 'the rest is pruned, and the root is not visited again')
     call so3_dfs_top(3.0_RK, W, S, node, ic)
     call u%assert_true(so3_dfs_is_empty(S), 'still empty')
+    call u%assert_true(so3_dfs_upperbound(W, S) == -RHUGE, 'upper bound of the empty stack')
 
     ! Children without interior are never returned
     call so3_dfs_init(W, S)
@@ -280,6 +305,10 @@ contains
         call u%assert_true(ic == first .and. is_same(node, next), 'child of the last node')
       end do
       call so3_dfs_visit(ic, W, S)
+      call u%assert_true(so3_dfs_upperbound(W, S) == RONE, 'largest upper bound of all the levels')
+      W(17) = 3.0_RK   ! an element of the first level
+      call u%assert_true(so3_dfs_upperbound(W, S) == 3.0_RK, 'the first level is included')
+      W(17) = -RHUGE
       do i = N, 1, -1
         call so3_dfs_top(RZERO, W, S, node, ic)
         call u%assert_true(is_same(node, ref(i)), 'sibling')
@@ -350,5 +379,195 @@ contains
     call u%assert_equal((SO3_DFS_MAX_LEVEL - 1_IK) * (SO3_DFS_N_BRANCH - 1_IK), n, 'number of the rest')
     call u%assert_true(W(W_SIZE + 1) == -99.0_RK .and. S(SO3_DFS_S_SIZE + 1) == -99_IK, 'outside is not accessed')
   end subroutine test_full
+
+  !---------------------------------------------------------------------
+  ! Cone of a node
+  !---------------------------------------------------------------------
+
+  !| Random unit quaternion, uniformly distributed, whose scalar part is not negative.
+  function rnd_quat() result(res)
+    real(RK) :: res(4)
+    !! Unit quaternion.
+    integer(IK) :: i
+    do
+      do i = 1, 4; res(i) = rnd(); end do
+      if (SUM(res**2) <= RONE .and. SUM(res**2) > 0.01_RK) exit
+    end do
+    res = res / SQRT(SUM(res**2))
+    if (res(1) < RZERO) res = -res
+  end function rnd_quat
+
+  !| Value of \( \mathbf{q}^\top K \mathbf{q} \).
+  function quad(q, K) result(res)
+    real(RK), intent(in) :: q(4)
+    !! Quaternion.
+    real(RK), intent(in) :: K(10)
+    !! Packed symmetric matrix.
+    real(RK) :: res
+    !! Value.
+    res = DOT_PRODUCT(q, MATMUL(unpack_sym(K), q))
+  end function quad
+
+  !| Full matrix of a packed symmetric matrix.
+  function unpack_sym(K) result(res)
+    real(RK), intent(in) :: K(10)
+    !! Packed symmetric matrix.
+    real(RK) :: res(4, 4)
+    !! Full matrix.
+    integer(IK) :: i, j, l
+    l = 0
+    do i = 1, 4
+      do j = i, 4
+        l = l + 1
+        res(i, j) = K(l); res(j, i) = K(l)
+      end do
+    end do
+  end function unpack_sym
+
+  !| Return the node that contains a quaternion.
+  function region_of(q, depth) result(res)
+    real(RK), intent(in) :: q(4)
+    !! Unit quaternion whose scalar part is not negative.
+    integer(IK), intent(in) :: depth
+    !! Number of the divisions from the root.
+    type(so3_dfs_node) :: res
+    !! Node. It is the root if no child contains `q`, which is a failure.
+    type(so3_dfs_node) :: child
+    integer(IK) :: i, ic
+    res = so3_dfs_root()
+    do i = 1, depth
+      do ic = 1, SO3_DFS_N_BRANCH
+        child = so3_dfs_child(res, ic)
+        if (.not. so3_dfs_has_interior(child)) cycle
+        if (contains_quat(child, q, -8.0_RK * EPSILON(RONE))) exit
+      end do
+      if (ic > SO3_DFS_N_BRANCH) then
+        res = so3_dfs_root(); return
+      end if
+      res = child
+    end do
+  end function region_of
+
+  !| Check a region that contains `q`, and return its radius and the largest error of the bound.
+  subroutine check_region(q, depth, ok, is_valid, radius, gap)
+    real(RK), intent(in) :: q(4)
+    !! Unit quaternion whose scalar part is not negative.
+    integer(IK), intent(in) :: depth
+    !! Number of the divisions, 1 or more.
+    logical, intent(inout) :: ok(5)
+    !! Results. They are set to false if the check fails.
+    logical, intent(out) :: is_valid
+    !! True if the bound is available.
+    real(RK), intent(out) :: radius
+    !! Size of the cone.
+    real(RK), intent(out) :: gap
+    !! Largest \( ( u(K) - \mathbf{q}^\top K \mathbf{q} ) / \lVert K \rVert \).
+    type(so3_dfs_node) :: node
+    real(RK), parameter :: TOL = 64.0_RK * EPSILON(RONE)
+    real(RK) :: K(10), p(4), c(4), h(4), x, v, nrm
+    integer(IK) :: i, j
+    real(RK), parameter :: EYE(10) = [RONE, RZERO, RZERO, RZERO, RONE, RZERO, RZERO, RONE, RZERO, RONE]
+    node = region_of(q, depth)
+    ok(1) = ok(1) .and. contains_quat(node, q, -TOL)
+    ok(2) = ok(2) .and. ABS(SUM(node%center**2) - RONE) <= TOL .and. contains_quat(node, node%center, -TOL)
+    is_valid = node%has_cone
+    radius = RZERO; gap = RZERO
+    if (.not. is_valid) return
+    radius = node%radius
+    ok(3) = ok(3) .and. SQRT(SUM((q - node%center)**2)) <= radius + TOL
+    ok(4) = ok(4) .and. ABS(so3_cs_upper(node%n_gen, node%gen, node%dinv, EYE) - RONE) <= TOL
+    p(1) = node%rad(4)
+    p(2:4) = node%rad(3) * node%center(2:4) / SQRT(SUM(node%center(2:4)**2))
+    ! (h.q)(c.q) is positive only on the outer side of the plane h, which cuts off p from the region.
+    ! The plane is close to p for large i.
+    c = node%center
+    do i = 0, 12
+      h(1) = -node%rad(3) * (RONE - 0.5_RK**i)
+      h(2:4) = node%rad(4) * p(2:4) / node%rad(3)
+      K = 0.5_RK * [2 * h(1) * c(1), h(1) * c(2) + h(2) * c(1), h(1) * c(3) + h(3) * c(1), &
+                    h(1) * c(4) + h(4) * c(1), 2 * h(2) * c(2), h(2) * c(3) + h(3) * c(2), &
+                    h(2) * c(4) + h(4) * c(2), 2 * h(3) * c(3), h(3) * c(4) + h(4) * c(3), 2 * h(4) * c(4)]
+      ok(5) = ok(5) .and. so3_cs_upper(node%n_gen, node%gen, node%dinv, K) >= quad(p, K) - TOL
+    end do
+    do i = 1, 5
+      if (i == 1) then   ! the maximum is 1 at q
+        K = [q(1)**2, q(1) * q(2), q(1) * q(3), q(1) * q(4), q(2)**2, q(2) * q(3), q(2) * q(4), &
+             q(3)**2, q(3) * q(4), q(4)**2]
+      else
+        do j = 1, 10; K(j) = rnd(); end do
+      end if
+      nrm = SQRT(SUM(unpack_sym(K)**2))
+      v = quad(q, K)
+      x = so3_cs_upper(node%n_gen, node%gen, node%dinv, K)
+      ok(5) = ok(5) .and. x >= v - TOL * nrm
+      gap = MAX(gap, (x - v) / nrm)
+    end do
+  end subroutine check_region
+
+  !| Regions around random quaternions.
+  subroutine test_cone()
+    integer(IK), parameter :: N = 300_IK
+    real(RK) :: q(4), r, g, r_max, g_max, w
+    integer(IK) :: depth, i, n_valid
+    logical :: ok(5), is_valid
+    character(2) :: c
+    do depth = 1, MAX_DEPTH
+      write (c, '(I2)') depth
+      ok = .true.; r_max = RZERO; g_max = RZERO; n_valid = 0
+      do i = 1, N
+        q = rnd_quat()
+        call check_region(q, depth, ok, is_valid, r, g)
+        if (.not. is_valid) cycle
+        n_valid = n_valid + 1
+        r_max = MAX(r_max, r); g_max = MAX(g_max, g)
+      end do
+      call u%assert_true(ok(1), 'depth '//c//', region contains q')
+      call u%assert_true(ok(2), 'depth '//c//', center is in the region')
+      call u%assert_true(ok(3), 'depth '//c//', radius')
+      call u%assert_true(ok(4), 'depth '//c//', u(I) = 1')
+      call u%assert_true(ok(5), 'depth '//c//', u(K) >= q^T K q')
+      if (depth < 4) cycle
+      w = 0.5_RK**(depth - 1)   ! width of the intervals of the ratios relative to the whole range
+      call u%assert_equal(N, n_valid, 'depth '//c//', bound is available')
+      call u%assert_true(r_max <= 2.0_RK * w, 'depth '//c//', radius is proportional to the width')
+      call u%assert_true(g_max <= 4.0_RK * w, 'depth '//c//', error is proportional to the width')
+      print '(a,i3,2f10.4)', '# depth, radius / width, error / width', depth, r_max / w, g_max / w
+    end do
+  end subroutine test_cone
+
+  !| Regions that touch the boundaries of the whole set.
+  subroutine test_cone_boundary()
+    real(RK) :: q(4), r, g
+    integer(IK) :: depth, i
+    logical :: ok(5), is_valid
+    ok = .true.
+    do depth = 1, MAX_DEPTH
+      do i = 0, 15
+        if (i == 0) cycle   ! all the elements are zero
+        q = MERGE([RONE, -RONE, RONE, -RONE], [RZERO, RZERO, RZERO, RZERO], &
+                  [BTEST(i, 0), BTEST(i, 1), BTEST(i, 2), BTEST(i, 3)])
+        q = q / SQRT(SUM(q**2))
+        call check_region(q, depth, ok, is_valid, r, g)
+        if (depth >= 4) call u%assert_true(is_valid, 'bound is available')
+      end do
+    end do
+    call u%assert_true(ok(1), 'region contains q')
+    call u%assert_true(ok(2), 'center is in the region')
+    call u%assert_true(ok(3), 'radius')
+    call u%assert_true(ok(4), 'u(I) = 1')
+    call u%assert_true(ok(5), 'u(K) >= q^T K q')
+  end subroutine test_cone_boundary
+
+  !| The cone is not available for an octant with the half turns, where some generators are
+  !  orthogonal to each other.
+  subroutine test_too_large()
+    type(so3_dfs_node) :: node
+    node = so3_dfs_root()
+    call u%assert_false(node%has_cone, 'root')
+    node = region_of([RZERO, SQRT(RONE / 3.0_RK), SQRT(RONE / 3.0_RK), SQRT(RONE / 3.0_RK)], 1_IK)
+    call u%assert_false(node%is_root, 'octant')
+    call u%assert_false(node%has_cone, 'octant, not available')
+    call u%assert_true(ABS(SUM(node%center**2) - RONE) < 64.0_RK * EPSILON(RONE), 'octant, center')
+  end subroutine test_too_large
 
 end program test_so3_dfs

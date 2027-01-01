@@ -16,6 +16,10 @@
 ! 11. The solution does not depend on `ub_iter`, and the nodes are reduced by it.
 ! 12. The upper bound of a region is not smaller than \( f \) in the region, for any split matrices.
 !     The comparison of the solutions does not show an error of the bound if AO finds the best solution.
+! 13. The lower bound increases, is not larger than the minimum, and agrees with it at the end.
+! 14. The search is stopped by `cutoff`, `ub_cutoff`, `difflim` and `maxeval` if and only if the condition
+!     is satisfied. The result after `so3_bb_restart` is identical to that of the search without a stop.
+! 15. `cutoff` gives the same decision as `bb_list_run`.
 !
 !  Every solution is also checked by `check_solution`, i.e. the permutation and the rotation must
 !  reproduce the best value.
@@ -25,11 +29,12 @@ program test_so3_bb
   use mod_dimspec_functions, only: D
   use mod_constrained_rotation, only: build_K, qtKq
   use mod_eigh4, only: eigh4
-  use mod_so3_axis, only: ang_to_S
+  use mod_so3_cs, only: ang_to_S
   use mod_so3_dfs, only: so3_dfs_node, so3_dfs_root, so3_dfs_child, so3_dfs_has_interior, SO3_DFS_N_BRANCH
   use mod_so3_bb
   use mod_bb_list, only: bb_list, bb_list_init, bb_list_memsize, bb_list_setup, bb_list_run, &
-                         bb_list_destroy, bb_list_INDEX_TO_UPPERBOUND
+                         bb_list_destroy, bb_list_INDEX_TO_UPPERBOUND, bb_list_INDEX_TO_LOWERBOUND, &
+                         bb_list_is_finished
   use mod_bb_block, only: bb_block, bb_block_init, bb_block_destroy
   use mod_unittest
   implicit none
@@ -104,6 +109,24 @@ program test_so3_bb
   call test_resume([6], [1])
   call test_resume([4, 3], [1, 2])
 
+  call u%init('so3_bb_lowerbound')
+  call test_lowerbound([6], [1])
+  call test_lowerbound([3, 2], [1, 2])
+
+  call u%init('so3_bb_restart: maxeval')
+  call test_maxeval()
+
+  call u%init('so3_bb_restart: cutoff and ub_cutoff')
+  call test_cutoff([6], [2])
+  call test_cutoff([3, 2], [1, 2])
+
+  call u%init('so3_bb_restart: difflim')
+  call test_difflim([6], [2])
+  call test_difflim([3, 2], [1, 2])
+
+  call u%init('so3_bb_restart: cutoff vs bb_list')
+  call test_cutoff_bb_list()
+
   call u%init('so3_cuf_bb: starting points of the initial AO')
   call test_ao_start()
 
@@ -168,14 +191,23 @@ contains
     end do
   end subroutine make_problem
 
-  !| Initialize the state and run the search.
-  subroutine solve(p, max_iter)
+  !| Initialize the state and run the search. The optional arguments are those of `so3_cuf_bb`.
+  subroutine solve(p, max_iter, cutoff, ub_cutoff, difflim, maxeval)
     type(problem), intent(inout) :: p
     !! Problem.
     integer(IK), intent(in), optional :: max_iter
-    !! Maximum number of the nodes.
+    !! Maximum number of the nodes in the call.
+    real(RK), intent(in), optional :: cutoff
+    !! Limit of the lower bound of the RMSD.
+    real(RK), intent(in), optional :: ub_cutoff
+    !! Limit of the RMSD of the best solution.
+    real(RK), intent(in), optional :: difflim
+    !! Limit of the difference between the bounds.
+    integer(IK), intent(in), optional :: maxeval
+    !! Limit of the total number of the nodes.
     call so3_bb_setup(p%b%q, p%W, p%S, p%X, p%Y)
-    call so3_cuf_bb(p%b%q, p%W, p%S, max_iter=max_iter)
+    call so3_cuf_bb(p%b%q, p%W, p%S, max_iter=max_iter, cutoff=cutoff, ub_cutoff=ub_cutoff, &
+                    difflim=difflim, maxeval=maxeval)
   end subroutine solve
 
   !| Cross-covariance matrix of a molecule and a position, \( \sum_t \mathbf{y}_t \mathbf{x}_t^\top \).
@@ -332,8 +364,8 @@ contains
     call u%assert_true(ALLOCATED(b%q), 'q allocated')
     call u%assert_equal(13_IK, SIZE(b%q, kind=IK), 'size of q')
     call u%assert_true(ALL(b%q == [2, 7, 23, 5, 3, 1, 2, 4, 2, 4, 3, 2, 1]), 'contents of q')
-    ! 1 + 5 * 5 * (1 + 9) + 2 * 2 * (1 + 9 * 2) + 4, and the stack
-    call u%assert_equal(331_IK + 32_IK * (DIGITS(RONE) + 1_IK) + 20_IK * 7_IK * 16_IK * 5_IK, &
+    ! 2 + 5 * 5 * (1 + 9) + 2 * 2 * (1 + 9 * 2) + 4, and the stack
+    call u%assert_equal(332_IK + 32_IK * (DIGITS(RONE) + 1_IK) + 20_IK * 7_IK * 16_IK * 5_IK, &
                         so3_bb_memsize(b%q), 'memsize')
     ! 7 + 7
     call u%assert_equal(14_IK, so3_bb_statsize(b%q), 'statsize')
@@ -545,6 +577,243 @@ contains
       call check_solution(p, 'resumed')
     end do
   end subroutine test_resume
+
+  !| RMSD for the value \( -f = v \).
+  function rmsd_of(p, v) result(res)
+    type(problem), intent(in) :: p
+    !! Problem.
+    real(RK), intent(in) :: v
+    !! \( -f \).
+    real(RK) :: res
+    !! RMSD.
+    res = SQRT(MAX(RZERO, (so3_bb_gtotal(p%b%q, p%W) + 2.0_RK * v) / SIZE(p%X, 2)))
+  end function rmsd_of
+
+  !| Upper and lower bounds of \( -f \).
+  function bounds(p) result(res)
+    type(problem), intent(in) :: p
+    !! Problem.
+    real(RK) :: res(2)
+    !! Upper and lower bounds.
+    res = [so3_bb_upperbound(p%b%q, p%W), so3_bb_lowerbound(p%b%q, p%W, p%S)]
+  end function bounds
+
+  !| Check that the search `p` agrees with the search `r` without a stop.
+  subroutine check_same(p, r, tag)
+    type(problem), intent(in) :: p
+    !! Problem.
+    type(problem), intent(in) :: r
+    !! The same problem solved without a stop.
+    character(*), intent(in) :: tag
+    !! Name of the condition.
+    call u%assert_true(so3_bb_is_exact(p%b%q, p%S), tag//', exact')
+    call u%assert_true(ALL(p%S == r%S), tag//', same permutation and number of the nodes')
+    call u%assert_true(so3_bb_upperbound(p%b%q, p%W) == so3_bb_upperbound(r%b%q, r%W), tag//', same value')
+    call u%assert_true(ALL(so3_bb_rotation(p%b%q, p%W) == so3_bb_rotation(r%b%q, r%W)), tag//', same rotation')
+  end subroutine check_same
+
+  !| Lower bound at every node.
+  subroutine test_lowerbound(nmol, napm)
+    integer(IK), intent(in) :: nmol(:)
+    !! Number of the molecules of each kind.
+    integer(IK), intent(in) :: napm(:)
+    !! Number of the atoms per molecule of each kind.
+    type(problem) :: p, r
+    real(RK) :: b(2), g, tol, last
+    integer(IK) :: i, n
+    logical :: is_valid, is_ordered
+    do i = 1, 5
+      call make_problem(p, nmol, napm)
+      r = p
+      call solve(r)
+      b = bounds(r)
+      call u%assert_true(b(1) == b(2), 'equal at the end')
+      g = so3_bb_gtotal(r%b%q, r%W)
+      tol = 100.0_RK * EPSILON(RONE) * g
+      call so3_bb_setup(p%b%q, p%W, p%S, p%X, p%Y)
+      last = so3_bb_lowerbound(p%b%q, p%W, p%S)
+      call u%assert_true(last == -0.5_RK * g, 'before the search')
+      is_valid = .true.; is_ordered = .true.
+      do n = 1, so3_bb_n_nodes(r%b%q, r%S) + 1
+        call so3_cuf_bb(p%b%q, p%W, p%S, max_iter=MIN(n - 1, 1_IK))
+        b = bounds(p)
+        is_valid = is_valid .and. b(2) <= so3_bb_upperbound(r%b%q, r%W) + tol
+        is_ordered = is_ordered .and. b(2) >= last .and. b(2) <= b(1)
+        last = b(2)
+      end do
+      call u%assert_true(is_valid, 'not larger than the minimum')
+      call u%assert_true(is_ordered, 'increasing, and not larger than the upper bound')
+      call check_same(p, r, 'one by one')
+    end do
+  end subroutine test_lowerbound
+
+  !| `maxeval` is the total number of the nodes, while `max_iter` is the number in the call.
+  subroutine test_maxeval()
+    type(problem) :: p, r
+    integer(IK) :: i, n
+    do i = 1, 5
+      call make_problem(p, [6], [2])
+      r = p
+      call solve(r, maxeval=-1_IK)
+      n = so3_bb_n_nodes(r%b%q, r%S)
+      call u%assert_true(so3_bb_is_exact(r%b%q, r%S), 'negative maxeval is not limited')
+      call u%assert_true(n > 9_IK, 'more nodes than the limits')
+      call solve(p, maxeval=3_IK)
+      call u%assert_equal(3_IK, so3_bb_n_nodes(p%b%q, p%S), 'maxeval = 3')
+      call check_solution(p, 'maxeval = 3')
+      call so3_bb_restart(p%b%q, p%W, p%S, maxeval=3_IK)
+      call u%assert_equal(3_IK, so3_bb_n_nodes(p%b%q, p%S), 'maxeval = 3 again')
+      call so3_bb_restart(p%b%q, p%W, p%S, maxeval=0_IK)
+      call u%assert_equal(4_IK, so3_bb_n_nodes(p%b%q, p%S), 'maxeval = 0, one more node')
+      call so3_bb_restart(p%b%q, p%W, p%S, maxeval=0_IK, cutoff=RZERO)
+      call u%assert_equal(5_IK, so3_bb_n_nodes(p%b%q, p%S), 'maxeval = 0, the other conditions are ignored')
+      call so3_bb_restart(p%b%q, p%W, p%S, maxeval=7_IK)
+      call u%assert_equal(7_IK, so3_bb_n_nodes(p%b%q, p%S), 'maxeval = 7')
+      call so3_bb_restart(p%b%q, p%W, p%S, max_iter=2_IK)
+      call u%assert_equal(9_IK, so3_bb_n_nodes(p%b%q, p%S), 'max_iter = 2')
+      call u%assert_false(so3_bb_is_done(p%b%q, p%S), 'not done')
+      call so3_bb_restart(p%b%q, p%W, p%S)
+      call check_same(p, r, 'maxeval')
+      call so3_bb_restart(p%b%q, p%W, p%S, maxeval=0_IK)
+      call check_same(p, r, 'finished search')
+      ! Restart without the first call
+      call so3_bb_setup(p%b%q, p%W, p%S, p%X, p%Y)
+      call so3_bb_restart(p%b%q, p%W, p%S)
+      call check_same(p, r, 'restart only')
+    end do
+  end subroutine test_maxeval
+
+  !| Conditions on the RMSD.
+  subroutine test_cutoff(nmol, napm)
+    integer(IK), intent(in) :: nmol(:)
+    !! Number of the molecules of each kind.
+    integer(IK), intent(in) :: napm(:)
+    !! Number of the atoms per molecule of each kind.
+    real(RK), parameter :: ratio(3) = [0.5_RK, 0.8_RK, 0.95_RK]
+    real(RK), parameter :: LARGE = SQRT(SQRT(RHUGE))
+    type(problem) :: p, r, o
+    real(RK) :: b(2), rmsd, c
+    integer(IK) :: i, k, n, n_stop
+    n_stop = 0
+    do i = 1, 5
+      call make_problem(p, nmol, napm)
+      r = p
+      call solve(r)
+      rmsd = rmsd_of(r, so3_bb_upperbound(r%b%q, r%W))
+      ! The cutoff is smaller than the RMSD. The search is stopped at the first node that proves it
+      call so3_bb_setup(p%b%q, p%W, p%S, p%X, p%Y)
+      do k = 1, SIZE(ratio)
+        c = ratio(k) * rmsd
+        call so3_bb_restart(p%b%q, p%W, p%S, cutoff=c)
+        b = bounds(p)
+        ! The condition may be satisfied at the last node
+        if (.not. so3_bb_is_done(p%b%q, p%S)) n_stop = n_stop + 1
+        call u%assert_true(rmsd_of(p, b(2)) >= c * (RONE - 100.0_RK * EPSILON(RONE)), 'cutoff, lower bound')
+        call u%assert_true(b(1) >= b(2), 'cutoff, upper bound')
+        n = so3_bb_n_nodes(p%b%q, p%S)
+        call so3_bb_restart(p%b%q, p%W, p%S, cutoff=c)
+        call u%assert_equal(n, so3_bb_n_nodes(p%b%q, p%S), 'cutoff, already satisfied')
+        if (n < 2) cycle
+        ! The condition was not satisfied at the node before
+        o = p
+        call solve(o, maxeval=n - 1_IK)
+        b = bounds(o)
+        call u%assert_true(rmsd_of(o, b(2)) < c * (RONE + 100.0_RK * EPSILON(RONE)), 'cutoff, not too late')
+      end do
+      call so3_bb_restart(p%b%q, p%W, p%S)
+      call check_same(p, r, 'cutoff')
+      ! The cutoff is larger than the RMSD
+      call solve(p, cutoff=1.01_RK * rmsd)
+      call check_same(p, r, 'large cutoff')
+      call solve(p, cutoff=LARGE, ub_cutoff=LARGE)
+      call check_same(p, r, 'very large cutoff')
+      ! The best solution cannot be better than ub_cutoff
+      call solve(p, ub_cutoff=0.99_RK * rmsd)
+      call u%assert_equal(1_IK, so3_bb_n_nodes(p%b%q, p%S), 'ub_cutoff, one node')
+      call so3_bb_restart(p%b%q, p%W, p%S, ub_cutoff=0.99_RK * rmsd)
+      call u%assert_equal(2_IK, so3_bb_n_nodes(p%b%q, p%S), 'ub_cutoff, one node for each call')
+      call so3_bb_restart(p%b%q, p%W, p%S)
+      call check_same(p, r, 'ub_cutoff')
+      call solve(p, ub_cutoff=10.0_RK * rmsd)
+      call check_same(p, r, 'large ub_cutoff')
+    end do
+    call u%assert_true(n_stop > 0, 'stopped by cutoff')
+  end subroutine test_cutoff
+
+  !| The search is repeated with smaller and smaller `difflim`.
+  subroutine test_difflim(nmol, napm)
+    integer(IK), intent(in) :: nmol(:)
+    !! Number of the molecules of each kind.
+    integer(IK), intent(in) :: napm(:)
+    !! Number of the atoms per molecule of each kind.
+    real(RK), parameter :: lim(4) = [0.5_RK, 0.2_RK, 0.1_RK, 0.03_RK]
+    type(problem) :: p, r, o
+    real(RK) :: b(2), g, diff
+    integer(IK) :: i, k, n, n_stop
+    logical :: is_abs
+    n_stop = 0
+    do i = 1, 10
+      is_abs = MODULO(i, 2_IK) == 0
+      call make_problem(p, nmol, napm)
+      r = p
+      call solve(r, difflim=RZERO)
+      g = so3_bb_gtotal(r%b%q, r%W)
+      call so3_bb_setup(p%b%q, p%W, p%S, p%X, p%Y)
+      do k = 1, SIZE(lim)
+        diff = 0.5_RK * g * lim(k)
+        if (is_abs) diff = lim(k)**2 * SIZE(p%X, 2)
+        call so3_bb_restart(p%b%q, p%W, p%S, difflim=lim(k), difflim_absolute=is_abs)
+        b = bounds(p)
+        call u%assert_true(b(1) - b(2) < diff, 'difflim, difference')
+        call u%assert_true(b(2) <= so3_bb_upperbound(r%b%q, r%W) + 100.0_RK * EPSILON(RONE) * g, 'difflim, lower bound')
+        n = so3_bb_n_nodes(p%b%q, p%S)
+        if (so3_bb_is_done(p%b%q, p%S)) cycle
+        n_stop = n_stop + 1
+        if (n < 2) cycle
+        ! The condition was not satisfied at the node before
+        o = p
+        call solve(o, maxeval=n - 1_IK)
+        b = bounds(o)
+        call u%assert_true(b(1) - b(2) >= diff, 'difflim, not too late')
+      end do
+      call so3_bb_restart(p%b%q, p%W, p%S)
+      call check_same(p, r, 'difflim')
+    end do
+    call u%assert_true(n_stop > 0, 'stopped by difflim')
+  end subroutine test_difflim
+
+  !| The lower bound reaches the cutoff if and only if it does in `bb_list_run`.
+  subroutine test_cutoff_bb_list()
+    real(RK), parameter :: ratio(4) = [0.6_RK, 0.95_RK, 1.05_RK, 1.5_RK]
+    type(problem) :: p
+    type(bb_list) :: l
+    type(bb_block) :: blk(2)
+    real(RK), allocatable :: W(:)
+    real(RK) :: rmsd, c, v
+    integer(IK) :: i, k
+    call bb_block_init(blk(1), 2_IK, 3_IK)
+    call bb_block_init(blk(2), 3_IK, 2_IK)
+    call bb_list_init(l, 2_IK, blk)
+    allocate (W(bb_list_memsize(l%q)))
+    do i = 1, 5
+      call make_problem(p, [3, 2], [2, 3])
+      call solve(p)
+      rmsd = rmsd_of(p, so3_bb_upperbound(p%b%q, p%W))
+      do k = 1, SIZE(ratio)
+        c = ratio(k) * rmsd
+        call solve(p, cutoff=c)
+        call bb_list_setup(l%q, l%s, p%X, p%Y, W)
+        call bb_list_run(l%q, l%s, W, cutoff=c)
+        v = 0.5_RK * (c**2 * SIZE(p%X, 2) - so3_bb_gtotal(p%b%q, p%W))
+        call u%assert_true((W(bb_list_INDEX_TO_LOWERBOUND) >= v) .eqv. ratio(k) < RONE, 'decision of bb_list')
+        call u%assert_true((so3_bb_lowerbound(p%b%q, p%W, p%S) >= v) .eqv. ratio(k) < RONE, 'the same decision')
+        if (ratio(k) < RONE) cycle
+        call u%assert_true(so3_bb_is_done(p%b%q, p%S) .and. bb_list_is_finished(l%q, l%s), 'both are finished')
+      end do
+    end do
+    call bb_list_destroy(l)
+    do k = 1, 2; call bb_block_destroy(blk(k)); end do
+  end subroutine test_cutoff_bb_list
 
   !| Every set of starting points gives the same solution, and a wider set gives a better initial one.
   subroutine test_ao_start()

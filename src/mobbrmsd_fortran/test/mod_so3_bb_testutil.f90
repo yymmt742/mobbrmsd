@@ -1,7 +1,7 @@
 !| Problems, reference solutions and checks shared by the acceptance tests of `so3_cuf_bb`.
 !
 !  Nothing here depends on how `so3_cuf_bb` searches. Only its interface, i.e. `so3_bb_init`, `so3_bb_setup`,
-!  `so3_cuf_bb` and the functions that return the results, is used.
+!  `so3_cuf_bb`, `so3_bb_restart` and the functions that return the results, is used.
 !
 !  The reference solution is made from the coordinates, not from the cross-covariance matrices in `W`.
 !  The problems are made by a portable random number generator, so they are the same with any compiler.
@@ -16,8 +16,8 @@ module mod_so3_bb_testutil
   public :: problem, result_t
   public :: set_seed, rnd, gauss
   public :: make_problem, symmetry_table
-  public :: solve, brute_force, brute_force_size, rmsd_of
-  public :: N_SHAPE, SHAPE_NAME, VALUE_TOL
+  public :: solve, solve_with_stops, brute_force, brute_force_size, rmsd_of
+  public :: N_SHAPE, SHAPE_NAME, VALUE_TOL, N_COND, COND_NAME
 
   integer, parameter :: LK = SELECTED_INT_KIND(18)
   !! Kind of the integers of the random number generator.
@@ -32,6 +32,13 @@ module mod_so3_bb_testutil
                               'coincident', 'linear    ', 'planar    ', 'mirror    ', 'zero      ', &
                               'partial   ']
   !! Names of the shapes. See `make_problem`.
+
+  integer, parameter :: N_COND = 7
+  !! Number of the conditions for stopping the search in `solve_with_stops`.
+  character(16), parameter :: COND_NAME(N_COND) = [ &
+                              'max_iter        ', 'maxeval         ', 'maxeval = 0     ', 'cutoff          ', &
+                              'ub_cutoff       ', 'difflim         ', 'difflim_absolute']
+  !! Names of the conditions.
 
   !| A problem with its working arrays.
   type problem
@@ -59,6 +66,10 @@ module mod_so3_bb_testutil
     !! True if the permutation and the rotation reproduce the best value.
     integer(IK) :: n_nodes = 0
     !! Number of the nodes processed.
+    real(RK) :: R(3, 3) = RZERO
+    !! Rotation matrix.
+    integer(IK), allocatable :: S(:)
+    !! Integer state, which has the permutation and the symmetry operations.
   end type result_t
 
   integer(LK), save :: seed = 1_LK
@@ -462,9 +473,6 @@ contains
   !---------------------------------------------------------------------
 
   !| Run `so3_cuf_bb` and check that the result is a valid solution.
-  !
-  !  The solution is valid if `S` is a permutation within each kind, \( R \) is a rotation matrix, and
-  !  \( f = \sum_i \max_s \mathrm{tr}[R C_{i, \sigma(i), s}] \).
   function solve(p, node_cap) result(res)
     type(problem), intent(in) :: p
     !! Problem.
@@ -474,14 +482,92 @@ contains
     !! Result.
     real(RK), allocatable :: W(:)
     integer(IK), allocatable :: S(:)
-    real(RK) :: R(3, 3), E(3, 3), f, v, det
-    integer(IK) :: i, j, k, is, a, n0
     allocate (W(so3_bb_memsize(p%b%q)), S(so3_bb_statsize(p%b%q)))
     call so3_bb_setup(p%b%q, W, S, p%X, p%Y)
     call so3_cuf_bb(p%b%q, W, S, max_iter=node_cap)
+    res = result_of(p, W, S)
+  end function solve
+
+  !| Run the same search as `solve`, but stop it again and again and restart it.
+  !
+  !  The conditions of `COND_NAME` are used in turn, so that the search stopped by one of them is restarted with
+  !  another. Whenever it is stopped, `W` and `S` are moved to new arrays and the original ones are destroyed.
+  !  The result must be identical to that of `solve`, because the conditions do not discard any region.
+  subroutine solve_with_stops(p, node_cap, res, lower, valid, n_stop)
+    type(problem), intent(in) :: p
+    !! Problem.
+    integer(IK), intent(in) :: node_cap
+    !! Limit of the nodes, only for terminating a failed test.
+    type(result_t), intent(out) :: res
+    !! Result at the end of the search.
+    real(RK), intent(out) :: lower
+    !! Largest lower bound of \( -f \) at the stops. It must not be larger than the minimum.
+    logical, intent(out) :: valid
+    !! True if the solution and the bounds are valid at every stop.
+    integer, intent(inout) :: n_stop(N_COND)
+    !! Number of the searches stopped before the end by each condition, added to the input.
+    real(RK), allocatable :: W(:), W2(:)
+    integer(IK), allocatable :: S(:), S2(:)
+    real(RK) :: c, lb
+    integer(IK) :: n
+    integer :: i, ic, m
+    allocate (W(so3_bb_memsize(p%b%q)), S(so3_bb_statsize(p%b%q)))
+    call so3_bb_setup(p%b%q, W, S, p%X, p%Y)
+    lower = -RHUGE
+    valid = .true.
+    i = 0
+    do while (.not. so3_bb_is_done(p%b%q, S) .and. so3_bb_n_nodes(p%b%q, S) < node_cap)
+      ic = MODULO(i, N_COND) + 1
+      m = i / N_COND + 1   ! the conditions become stricter in every turn
+      n = so3_bb_n_nodes(p%b%q, S)
+      select case (ic)
+      case (1); call so3_bb_restart(p%b%q, W, S, max_iter=1_IK)
+      case (2); call so3_bb_restart(p%b%q, W, S, maxeval=n + 2_IK)
+      case (3); call so3_bb_restart(p%b%q, W, S, maxeval=0_IK)
+      case (4)
+        c = rmsd_of(p, -so3_bb_upperbound(p%b%q, W))
+        call so3_bb_restart(p%b%q, W, S, cutoff=c * (RONE - RONE / (m + 1)))
+      case (5); call so3_bb_restart(p%b%q, W, S, ub_cutoff=RZERO)
+      case (6)   ! the thresholds are 0.12 G / m and 0.1 G / m. Each is smaller than the one before
+        call so3_bb_restart(p%b%q, W, S, difflim=0.24_RK / m)
+      case (7)
+        c = SQRT(0.1_RK * p%G / (m * SIZE(p%X, 2)))
+        call so3_bb_restart(p%b%q, W, S, difflim=c, difflim_absolute=.true.)
+      end select
+      if (.not. so3_bb_is_done(p%b%q, S) .and. so3_bb_n_nodes(p%b%q, S) > n) n_stop(ic) = n_stop(ic) + 1
+      lb = so3_bb_lowerbound(p%b%q, W, S)
+      res = result_of(p, W, S)
+      valid = valid .and. res%valid .and. lb >= lower .and. lb <= -res%f
+      lower = MAX(lower, lb)
+      W2 = W; S2 = S
+      W = -99.0_RK; S = -99_IK
+      call MOVE_ALLOC(W2, W)
+      call MOVE_ALLOC(S2, S)
+      i = i + 1
+    end do
+    res = result_of(p, W, S)
+  end subroutine solve_with_stops
+
+  !| Result of a search, finished or stopped.
+  !
+  !  The solution is valid if `S` is a permutation within each kind, \( R \) is a rotation matrix, and
+  !  \( f = \sum_i \max_s \mathrm{tr}[R C_{i, \sigma(i), s}] \).
+  function result_of(p, W, S) result(res)
+    type(problem), intent(in) :: p
+    !! Problem.
+    real(RK), intent(in) :: W(:)
+    !! Real state.
+    integer(IK), intent(in) :: S(:)
+    !! Integer state.
+    type(result_t) :: res
+    !! Result.
+    real(RK) :: R(3, 3), E(3, 3), f, v, det
+    integer(IK) :: i, j, k, is, a, n0
     res%f = -so3_bb_upperbound(p%b%q, W)
     res%exact = so3_bb_is_exact(p%b%q, S)
     res%n_nodes = so3_bb_n_nodes(p%b%q, S)
+    res%R = so3_bb_rotation(p%b%q, W)
+    res%S = S
 
     res%valid = .false.
     n0 = 0
@@ -491,7 +577,7 @@ contains
       end do
       n0 = n0 + p%nmol(k)
     end do
-    R = so3_bb_rotation(p%b%q, W)
+    R = res%R
     E = MATMUL(R, TRANSPOSE(R))
     do a = 1, 3; E(a, a) = E(a, a) - RONE; end do
     det = R(1, 1) * (R(2, 2) * R(3, 3) - R(3, 2) * R(2, 3)) &
@@ -511,6 +597,6 @@ contains
       n0 = n0 + p%nmol(k)
     end do
     res%valid = ABS(f - res%f) <= VALUE_TOL * MAX(p%G, RONE)
-  end function solve
+  end function result_of
 
 end module mod_so3_bb_testutil

@@ -24,8 +24,11 @@
 !  For every problem,
 !
 !  1. the value agrees with the enumeration within `VALUE_TOL`,
-!  2. the permutation and the rotation reproduce the value, and
-!  3. `so3_bb_is_exact` is true. A correct value without the proof is a failure.
+!  2. the permutation and the rotation reproduce the value,
+!  3. `so3_bb_is_exact` is true. A correct value without the proof is a failure, and
+!  4. the same answer is obtained if the search is stopped and restarted repeatedly with all the conditions
+!     (`solve_with_stops`). The value, the rotation, the permutation and the number of the nodes are identical,
+!     the solution at every stop is valid, and the lower bound at every stop is not larger than the minimum.
 !
 !  The enumeration itself is also compared with `mod_bb_list`, which searches over the permutations.
 program test_so3_bb_exact
@@ -48,13 +51,17 @@ program test_so3_bb_exact
   !! \( (n, S) \) for \( K = 2, 3 \).
 
   type(unittest) :: u
-  integer :: tally(4, 0:N_SHAPE) = 0
-  !! Numbers of the problems, wrong values, invalid solutions and those without the proof, for each shape.
+  integer :: tally(5, 0:N_SHAPE) = 0
+  !! Numbers of the problems, wrong values, invalid solutions, those without the proof and those changed by
+  !! the stops, for each shape.
+  integer :: n_stop(N_COND) = 0
+  !! Number of the searches stopped by each condition.
   integer(IK) :: i, j, a, b, c
   integer :: n_system = 0, n_ref = 0, s
 
   call u%init('so3_cuf_bb: exactness')
-  print '(a)', '# n,M,S of each kind                   random: wrong invalid unproved | degenerate: same | max nodes'
+  print '(2a)', '# n,M,S of each kind                   random: wrong invalid unproved changed | ', &
+    'degenerate: same | max nodes'
   do i = 1, SIZE(TYPES, 2)
     do a = 1, 6
       call test_system([a], TYPES(1:1, i), TYPES(2:2, i))
@@ -77,9 +84,14 @@ program test_so3_bb_exact
     end do
   end do
 
-  print '(a)', '# shape       problems   wrong  invalid unproved'
+  print '(a)', '# shape       problems   wrong  invalid unproved  changed'
   do s = 0, N_SHAPE
-    print '(a,a10,4i9)', '# ', SHAPE_NAME(s), tally(:, s)
+    print '(a,a10,5i9)', '# ', SHAPE_NAME(s), tally(:, s)
+  end do
+  call u%init('so3_bb_restart: conditions')
+  do s = 1, N_COND
+    print '(a,a16,a,i8)', '# stopped by ', COND_NAME(s), ':', n_stop(s)
+    call u%assert_true(n_stop(s) > 0, 'stopped by '//TRIM(COND_NAME(s)))
   end do
   call u%init('reference of the exactness test')
   call u%assert_true(n_ref > 0, 'enumeration is compared with bb_list')
@@ -96,9 +108,10 @@ contains
     integer(IK), intent(in) :: nsym(:)
     !! Number of the symmetry operations of each kind.
     type(problem) :: p
-    type(result_t) :: r
-    real(RK) :: f
-    integer :: t, shp, ic, cnt(3, 2)
+    type(result_t) :: r, r_stop
+    real(RK) :: f, lower
+    logical :: same
+    integer :: t, shp, ic, cnt(4, 2)
     integer(IK) :: k, mx
     character(36) :: tag
     if (brute_force_size(nmol, nsym) > MAX_SIZE) return
@@ -118,9 +131,13 @@ contains
       if (.not. ABS(r%f - f) <= VALUE_TOL * MAX(p%G, RONE)) call add(1, ic, shp, cnt)
       if (.not. r%valid) call add(2, ic, shp, cnt)
       if (.not. r%exact) call add(3, ic, shp, cnt)
+      call solve_with_stops(p, NODE_CAP, r_stop, lower, same, n_stop)
+      same = same .and. r_stop%exact .and. r_stop%f == r%f .and. ALL(r_stop%R == r%R) .and. ALL(r_stop%S == r%S)
+      same = same .and. lower <= -f + VALUE_TOL * MAX(p%G, RONE)
+      if (.not. same) call add(4, ic, shp, cnt)
       mx = MAX(mx, r%n_nodes)
     end do
-    print '(a,a36,2(3x,3i8),i12)', '# ', tag, cnt, mx
+    print '(a,a36,2(3x,4i8),i12)', '# ', tag, cnt, mx
     call u%assert_true(ALL(cnt(:, 1) == 0), TRIM(tag)//' random')
     call u%assert_true(ALL(cnt(:, 2) == 0), TRIM(tag)//' degenerate')
   end subroutine test_system
@@ -129,7 +146,7 @@ contains
   subroutine add(i, ic, shp, cnt)
     integer, intent(in) :: i, ic, shp
     !! Condition, class of the structure and the shape.
-    integer, intent(inout) :: cnt(3, 2)
+    integer, intent(inout) :: cnt(4, 2)
     !! Counts of the system.
     cnt(i, ic) = cnt(i, ic) + 1
     tally(i + 1, shp) = tally(i + 1, shp) + 1

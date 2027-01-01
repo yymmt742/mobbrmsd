@@ -15,6 +15,9 @@ module mod_mobbrmsd_batch_run
 !
 contains
   !| batch parallel run
+  !
+  !  Let RMSD_L and RMSD_U be the lower and upper bounds of the RMSD. The latter is the RMSD of the best solution
+  !  found so far. The conditions for ending the search are written with them. See `bb_list_run` for the details.
   subroutine mobbrmsd_batch_run( &
   &            n_reference, &
   &            n_target, &
@@ -48,19 +51,21 @@ contains
     real(RK), intent(inout)              :: W(*)
    !! work memory, must be larger than header%memsize() * mobbrmsd_num_threads()
     real(RK), intent(in), optional       :: cutoff
-    !! The search ends when lowerbound is determined to be greater than to cutoff.
+    !! The search ends when `RMSD_L >= cutoff`. default [not limited]
     real(RK), intent(in), optional       :: ub_cutoff
-    !! The search ends when upperbound is determined to be greater than to ub_cutoff.
+    !! The search ends when `RMSD_U >= ub_cutoff` after a cycle of the search. default [not limited]
     real(RK), intent(in), optional       :: difflim
-    !! The search ends when the difference between the lower and upper bounds is less than difflim.
+    !! The search ends when `RMSD_U**2 - RMSD_L**2 < difflim * G / n_atoms`,
+    !! where G is the sum of the auto-correlations of the two structures. default [0.0]
     integer(IK), intent(in), optional    :: maxeval
-    !! The search ends when ncount exceeds maxiter.
+    !! The search ends when the number of the evaluated nodes >= maxeval.
+    !! If maxeval = 0, only one cycle is run. If maxeval < 0, it is not limited. default [-1]
     logical, intent(in), optional        :: remove_com
     !! if true, remove centroids. default [.true.]
     logical, intent(in), optional        :: sort_by_g
     !! if true, row is sorted respect to G of reference coordinate. default [.true.]
     logical, intent(in), optional       :: difflim_absolute
-    !! if true, use absolute difflim. default [.false.]
+    !! if true, the threshold for difflim is `2 * difflim**2` instead of `difflim * G / n_atoms`. default [.false.]
     integer(IK), intent(in), optional    :: n_lower
     !! Specify the lower limit of the range to be calculated. Default [1].
     integer(IK), intent(in), optional    :: n_upper
@@ -104,6 +109,9 @@ contains
   end subroutine mobbrmsd_batch_run
 !
   !| batch parallel tri run
+  !
+  !  Let RMSD_L and RMSD_U be the lower and upper bounds of the RMSD. The latter is the RMSD of the best solution
+  !  found so far. The conditions for ending the search are written with them. See `bb_list_run` for the details.
   subroutine mobbrmsd_batch_tri_run( &
   &            n_target, &
   &            header, &
@@ -131,19 +139,21 @@ contains
     real(RK), intent(inout)              :: W(*)
    !! work memory, must be larger than header%memsize() * mobbrmsd_num_threads()
     real(RK), intent(in), optional       :: cutoff
-    !! The search ends when lowerbound is determined to be greater than to cutoff.
+    !! The search ends when `RMSD_L >= cutoff`. default [not limited]
     real(RK), intent(in), optional       :: ub_cutoff
-    !! The search ends when upperbound is determined to be greater than to ub_cutoff.
+    !! The search ends when `RMSD_U >= ub_cutoff` after a cycle of the search. default [not limited]
     real(RK), intent(in), optional       :: difflim
-    !! The search ends when the difference between the lower and upper bounds is less than difflim.
+    !! The search ends when `RMSD_U**2 - RMSD_L**2 < difflim * G / n_atoms`,
+    !! where G is the sum of the auto-correlations of the two structures. default [0.0]
     integer(IK), intent(in), optional    :: maxeval
-    !! The search ends when ncount exceeds maxiter.
+    !! The search ends when the number of the evaluated nodes >= maxeval.
+    !! If maxeval = 0, only one cycle is run. If maxeval < 0, it is not limited. default [-1]
     logical, intent(in), optional        :: remove_com
     !! if true, remove centroids. default [.true.]
     logical, intent(in), optional        :: sort_by_g
     !! if true, row is sorted respect to G of reference coordinate. default [.true.]
     logical, intent(in), optional        :: difflim_absolute
-    !! if true, use absolute difflim. default [.false.]
+    !! if true, the threshold for difflim is `2 * difflim**2` instead of `difflim * G / n_atoms`. default [.false.]
     integer(IK), intent(in), optional    :: n_lower
     !! Specify the lower limit of the range to be calculated. Default [1].
     integer(IK), intent(in), optional    :: n_upper

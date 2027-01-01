@@ -144,7 +144,7 @@ contains
     real(RK), intent(in)    :: g, cov(*)
     real(RK), intent(inout) :: w(*)
     integer(IK), parameter  :: x = 1, a = 2, b = 3, sr = 4
-    integer(IK), parameter  :: d11 = 4, d22 = 5, d33 = 6, d21 = 7, d31 = 8, d32 = 9
+    integer(IK), parameter  :: d11 = 4
     integer(IK), parameter  :: p = 3, r = 2, q = 1, rr = 5
     integer(IK), parameter  :: w1 = 5, w2 = 6, w3 = 7, w4 = 8, w5 = 9
     if (g < THRESHOLD) then
@@ -152,36 +152,34 @@ contains
     end if
     call det3(cov(1), cov(2), cov(3), cov(4), cov(5), cov(6), cov(7), cov(8), cov(9), w(q))
     w(d11) = cov(1) * cov(1) + cov(2) * cov(2) + cov(3) * cov(3)
-    w(d22) = cov(4) * cov(4) + cov(5) * cov(5) + cov(6) * cov(6)
-    w(d33) = cov(7) * cov(7) + cov(8) * cov(8) + cov(9) * cov(9)
-    w(d21) = cov(4) * cov(1) + cov(5) * cov(2) + cov(6) * cov(3)
-    w(d31) = cov(7) * cov(1) + cov(8) * cov(2) + cov(9) * cov(3)
-    w(d32) = cov(4) * cov(7) + cov(5) * cov(8) + cov(6) * cov(9)
-    w(p) = w(d22) + w(d33)
+    w(p) = cov(4) * cov(4) + cov(5) * cov(5) + cov(6) * cov(6) &
+        & + cov(7) * cov(7) + cov(8) * cov(8) + cov(9) * cov(9)
     w(r) = w(d11) + w(p)
     if (w(r) < THRESHOLD) then
       w(x) = ZERO; return
     end if
-    w(p) = w(p) * w(d11)
-    w(d22) = w(d22) * w(d33)
-    w(d21) = w(d21) * w(d21)
-    w(d31) = w(d31) * w(d31)
-    w(d32) = w(d32) * w(d32)
-    if ((w(d21) > w(d31)) .and. (w(d21) > w(d32))) then
-      w(d31) = w(d31) + w(d32)
-      w(d21) = w(d21) + w(d31)
-    elseif ((w(d31) > w(d21)) .and. (w(d31) > w(d32))) then
-      w(d21) = w(d21) + w(d32)
-      w(d21) = w(d21) + w(d31)
-    else
-      w(d21) = w(d21) + w(d31)
-      w(d21) = w(d21) + w(d32)
-    end if
-    w(p) = w(p) + w(d22) - w(d21)
+    ! Sum of the squares of the 2x2 minors, i.e. the 2nd invariant of C^T C. It has no cancellation of large terms,
+    ! and vanishes within the rounding error if the rank of C is one, where the largest root is double.
+    w(p) = (cov(5) * cov(9) - cov(6) * cov(8))**2 &
+        & + (cov(6) * cov(7) - cov(4) * cov(9))**2 &
+        & + (cov(4) * cov(8) - cov(5) * cov(7))**2 &
+        & + (cov(8) * cov(3) - cov(9) * cov(2))**2 &
+        & + (cov(9) * cov(1) - cov(7) * cov(3))**2 &
+        & + (cov(7) * cov(2) - cov(8) * cov(1))**2 &
+        & + (cov(2) * cov(6) - cov(3) * cov(5))**2 &
+        & + (cov(3) * cov(4) - cov(1) * cov(6))**2 &
+        & + (cov(1) * cov(5) - cov(2) * cov(4))**2
     w(sr) = SQRT(w(r))
     w(rr) = FOUR / (w(r) * w(r))
     w(a) = -TWO * w(q) * w(rr) * w(sr)
-    w(b) = ONE - w(p) * w(rr)
+    w(p) = w(p) * w(rr)
+    if (ABS(w(a)) < THRESHOLD) then
+      ! (x^2 - 1)^2 = (1 - b) - a x. The term of a is not negligible if the root is nearly double.
+      w(rr) = SQRT(ONE + SQRT(w(p)))
+      w(x) = SQRT(ONE + SQRT(MAX(w(p) - w(a) * w(rr), ZERO))) * w(sr)
+      return
+    end if
+    w(b) = ONE - w(p)
     call find_a_quartic_root(w(a), w(b), w(x), w(w1), w(w2), w(w3), w(w4), w(w5))
     w(x) = w(x) * w(sr)
   end subroutine find_lambda_max

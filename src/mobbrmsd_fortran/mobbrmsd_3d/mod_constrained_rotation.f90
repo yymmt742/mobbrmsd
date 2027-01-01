@@ -83,7 +83,7 @@ contains
 
 !| Maximum of \( \mathbf{q}^\top K \mathbf{q} \) subject to six halfplanes and the radial constraint.
 !
-!  This is the interface of `constrained_upper_nc` for the constraints given by `s_to_S` of `mod_so3_axis`.
+!  This is the interface of `constrained_upper_nc` for the constraints given by `s_to_S` of `mod_so3_cs`.
 !  See `constrained_upper_nc` for the definition of the region.
   pure subroutine constrained_upper(K, lam, V, a1, a2, b1, b2, c1, c2, r1, r2, tol, ub, W, q_out)
     real(RK), intent(in) :: K(10), lam(4), V(4, 4)
@@ -145,7 +145,7 @@ contains
 !
 !@note
 !    \( \mathbf{q} \) and \( -\mathbf{q} \) are the same rotation, but the halfplanes distinguish them.
-!    The normals of `mod_so3_axis` do not restrict the sign of \( q_1 \), and its regions are for
+!    The normals of `mod_so3_cs` do not restrict the sign of \( q_1 \), and its regions are for
 !    \( q_1 = \cos(\theta/2) \ge 0 \). Add the normal \( (1, 0, 0, 0) \) for them. Otherwise, the region has also
 !    the rotations about the opposite axes, and the maximum is not smaller than that for \( q_1 \ge 0 \).
 !@endnote

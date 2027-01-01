@@ -9,7 +9,7 @@
 !       (b) monotone:    ub <= lam(4) + TOL
 !       (c) flat == nc:  |ub - ub_nc| <= TOL
 !       (d) UB valid:    ub >= brute-force max over feasible S^3 samples
-!    5) radial constraint r1 <= |v|^2 <= r2, for random halfplanes and for the regions of mod_so3_axis
+!    5) radial constraint r1 <= |v|^2 <= r2, for random halfplanes and for the regions of mod_so3_cs
 !       (a) ub >= maximum found by random ascents in the region
 !       (b) ub is attained by q_out, which is in the region. ub is therefore exact with (a)
 !       (c) degenerate matrices: 0, K of an atom on the x axis, and K = diag(1, 1, -1, -1)
@@ -320,7 +320,7 @@ program test_constrained_rotation
       if (MOD(trial, 13) == 0) r2 = 1.0_RK
       h = 0.0_RK
       if (MOD(trial, 2) == 0) then
-        ! Region of mod_so3_axis with q(1) >= 0
+        ! Region of mod_so3_cs with q(1) >= 0
         n_h = 7
         h(1, 7) = 1.0_RK
         sgn = MERGE(1, -1, q0(2:4) >= 0.0_RK)

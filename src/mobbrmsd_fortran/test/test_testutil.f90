@@ -80,7 +80,9 @@ contains
     call u%assert_almost_equal(G, SUM(X * X) + SUM(X_ * X_), 'autovar', place=place)
 !
     do i = 1, 100
-      C = covmat(10)
+! The sign is determined by the rounding error if the matrix is nearly singular. Such a matrix is drawn again.
+      do
+        C = covmat(10)
 #ifdef USE_DIM2
       T = C(1, 1) * C(2, 2) - C(1, 2) * C(2, 1)
 #elif USE_DIM3
@@ -101,6 +103,8 @@ contains
      &             - C(1, 3) * (C(2, 2) * C(3, 4) - C(2, 4) * C(3, 2)) &
      &             + C(1, 4) * (C(2, 2) * C(3, 3) - C(2, 3) * C(3, 2)))
 #endif
+        if (ABS(T) > 100 * EPSILON(T) * PRODUCT(SQRT(SUM(C**2, 1)))) exit
+      end do
       G = det_sign(C)
       call u%assert_almost_equal(SIGN(1.0_RK, T), G, 'det', place=place)
     end do

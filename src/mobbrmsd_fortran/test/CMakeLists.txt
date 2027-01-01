@@ -84,20 +84,13 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
       ADDTEST(test_so3_cs_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_axis.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_cs.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_cs_3d.f90
-        )
-      ADDTEST(test_so3_axis_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_axis.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_axis.f90
         )
       ADDTEST(test_so3_dfs_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_axis.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_cs.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_dfs.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_dfs_3d.f90
         )
@@ -140,7 +133,6 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_eigh4.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_ao.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_axis.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_cs.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_dfs.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_bb.f90
@@ -152,7 +144,6 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_eigh4.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_ao.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_axis.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_cs.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_dfs.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_bb.f90

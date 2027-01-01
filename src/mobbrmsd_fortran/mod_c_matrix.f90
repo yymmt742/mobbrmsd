@@ -129,10 +129,10 @@ contains
     !! swap_indice
     real(RK), intent(in)          :: X(*)
     !! reference coordinate,
-    !  \(\mathbf{X}\). Arrays must be stored as X(D, n_apm, n_mol).
+    !! \(\mathbf{X}\). Arrays must be stored as X(D, n_apm, n_mol).
     real(RK), intent(in)          :: Y(*)
     !! target coordinate,
-    ! \(\mathbf{Y}\). Arrays must be stored as Y(D, n_apm, n_mol).
+    !! \(\mathbf{Y}\). Arrays must be stored as Y(D, n_apm, n_mol).
     real(RK), intent(in)          :: CX(*)
     !! centroid of \(\mathbf{X}\).
     real(RK), intent(in)          :: CY(*)
