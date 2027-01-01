@@ -56,14 +56,17 @@ Additional options (all optional, keyword only):
 
 | option | default | description |
 |---|---|---|
-| `cutoff` | `inf` | Stop when lowerbound ≥ cutoff |
-| `ub_cutoff` | `inf` | Stop when upperbound ≥ ub_cutoff |
-| `difflim` | `0.0` | Stop when upper − lower ≤ difflim |
-| `maxeval` | `-1` | Max nodes to evaluate (< 0 for exact) |
+| `cutoff` | `inf` | Stop when RMSD_L ≥ cutoff |
+| `ub_cutoff` | `inf` | Stop when RMSD_U ≥ ub_cutoff after a search cycle |
+| `difflim` | `0.0` | Stop when RMSD_U² − RMSD_L² < difflim × G / n |
+| `maxeval` | `-1` | Stop when the number of evaluated nodes ≥ maxeval (0: only one search cycle, < 0: not limited) |
 | `remove_com` | `True` | Remove centre of mass |
 | `sort_by_g` | `True` | Sort reference by self-dispersion for better pruning |
 | `get_rotation` | `False` | Also compute rotation matrix |
 | `rotate_y` | `False` | Apply optimal rotation to target |
+
+RMSD_L and RMSD_U are the lower and upper bounds of the RMSD during the search; RMSD_U is the RMSD of the best solution found so far.
+G is the sum of the auto-correlations of the two structures, and n is the number of atoms.
 
 ### Batch RMSD (`batch_run`)
 

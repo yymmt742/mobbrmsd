@@ -137,10 +137,13 @@ Extra keyword arguments are passed to the RMSD calculation via `-p`.
 | `precision` | `single` | Use single-precision floats (`float32`) |
 | `mask` | `name CA` | MDTraj atom selection mask applied when loading coordinates |
 | `topology` | `top.pdb` | Topology file for trajectory formats that do not embed it (DCD, XTC, …) |
-| `maxeval` | `1000` | Maximum branch-and-bound nodes (< 0 = exact) |
-| `cutoff` | `2.0` | Stop when lower bound ≥ cutoff |
-| `ub_cutoff` | `2.0` | Stop when upper bound ≥ ub_cutoff |
-| `difflim` | `0.001` | Stop when upper − lower ≤ difflim |
+| `maxeval` | `1000` | Stop when the number of evaluated nodes ≥ maxeval (0: only one search cycle, < 0: not limited) |
+| `cutoff` | `2.0` | Stop when RMSD_L ≥ cutoff |
+| `ub_cutoff` | `2.0` | Stop when RMSD_U ≥ ub_cutoff after a search cycle |
+| `difflim` | `0.001` | Stop when RMSD_U² − RMSD_L² < difflim × G / n |
+
+RMSD_L and RMSD_U are the lower and upper bounds of the RMSD during the search; RMSD_U is the RMSD of the best solution found so far.
+G is the sum of the auto-correlations of the two structures, and n is the number of atoms.
 
 ### Dispatch rules
 
