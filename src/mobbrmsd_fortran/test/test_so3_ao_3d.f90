@@ -42,7 +42,8 @@ program test_so3_ao
     &                   so3_ao_num_starts, so3_ao_start_quat, &
     &                   SO3_AO_START_SINGLE, SO3_AO_START_TETRAHEDRAL, &
     &                   SO3_AO_START_OCTAHEDRAL, SO3_AO_START_ICOSAHEDRAL
-  use mod_constrained_rotation, only: build_K, eigh4
+  use mod_constrained_rotation, only: build_K
+  use mod_eigh4, only: eigh4
   use mod_unittest
   implicit none
 

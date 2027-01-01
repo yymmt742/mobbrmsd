@@ -26,6 +26,8 @@ program main
   call test1(10, 100)
   call test1(20, 100)
   call test1(100, 100)
+  if (D == 3) call test_half_turn()
+  if (D == 3) call test_degenerate()
 !
   call z%finish_and_terminate(passing_score=0.99_R8)
 !
@@ -83,6 +85,96 @@ contains
     end do
 !
   end subroutine test1
+!
+!| Rotations by about 180 degrees around the coordinate axes, for the selection of the pivot.
+!
+!  The covariance matrix is \(C=R\,\mathrm{diag}(s)\) with \(s_i>0\), so the maximum of
+!  \(\sum_{ij}C_{ij}R_{ij}\) is \(s_1+s_2+s_3\). It stops at any failure, because a few failures are accepted by
+!  the passing score of the other tests.
+  subroutine test_half_turn()
+    integer, parameter  :: NTRIAL = 20000
+    !! Number of trials.
+#ifdef USE_REAL32
+    real(RK), parameter :: TOL = 1.0E-4_RK
+#else
+    real(RK), parameter :: TOL = 1.0E-10_RK
+#endif
+    real(RK) :: q(4), s(3), C(3, 3), R(3, 3), w(17)
+    integer  :: i, j, nfail
+    nfail = 0
+    do i = 1, NTRIAL
+      q = ZERO
+      q(2 + MOD(i, 3)) = ONE
+      if (MOD(i, 2) == 0) q(1) = 10.0_RK**(-2 - MOD(i / 2, 14))
+      q = q / SQRT(SUM(q**2))
+      R(1, :) = [q(1)**2 + q(2)**2 - q(3)**2 - q(4)**2, 2 * (q(2) * q(3) - q(1) * q(4)), 2 * (q(2) * q(4) + q(1) * q(3))]
+      R(2, :) = [2 * (q(2) * q(3) + q(1) * q(4)), q(1)**2 - q(2)**2 + q(3)**2 - q(4)**2, 2 * (q(3) * q(4) - q(1) * q(2))]
+      R(3, :) = [2 * (q(2) * q(4) - q(1) * q(3)), 2 * (q(3) * q(4) + q(1) * q(2)), q(1)**2 - q(2)**2 - q(3)**2 + q(4)**2]
+      call RANDOM_NUMBER(s)
+      s = s + 0.1_RK
+      do j = 1, 3
+        C(:, j) = R(:, j) * s(j)
+      end do
+      call estimate_rotation(2 * SUM(s), C, R, w)
+      if (.not. ABS(SUM(C * R) - SUM(s)) <= TOL) nfail = nfail + 1
+    end do
+    if (nfail > 0) then
+      write (*, '(a, i0, a, i0)') "test_half_turn: failures ", nfail, " / ", NTRIAL
+      error stop "test_half_turn FAILED"
+    end if
+  end subroutine test_half_turn
+!
+!| Covariance matrices with the degenerated largest eigenvalue, for both of the eigenvalue and the rotation.
+!
+!  The covariance matrix is \(C=R\,\mathrm{diag}(s_1,-s_2,s_3)\) with \(s_i>0\), and the exact maximum of
+!  \(\sum_{ij}C_{ij}R_{ij}\) is \(s_1+s_2+s_3-2\min_i s_i\). The cases are
+!
+!  1. \(s_2=s_3\), where the largest eigenvalue is double if \(s_1>s_2\).
+!  2. \(s_2=s_3(1+\epsilon)\) with \(\epsilon=10^{-1},\dots,10^{-12}\).
+!  3. \(s_1=s_2=s_3\), where it is triple.
+!
+!  The eigenvalue is ill-conditioned around the triple root, so its tolerance is larger than that of the rotation.
+!  It stops at any failure, in the same way as `test_half_turn`.
+  subroutine test_degenerate()
+    integer, parameter  :: NTRIAL = 20000
+    !! Number of trials for each case.
+#ifdef USE_REAL32
+    real(RK), parameter :: TOL_LAMBDA = 3.0E-2_RK
+    real(RK), parameter :: TOL_ROT = 1.0E-2_RK
+#else
+    real(RK), parameter :: TOL_LAMBDA = 1.0E-3_RK
+    real(RK), parameter :: TOL_ROT = 1.0E-4_RK
+#endif
+    real(RK) :: s(3), C(3, 3), R(3, 3), w(17), g, lambda
+    integer  :: i, j, icase, nlam, nrot, ntotal
+    ntotal = 0
+    do icase = 1, 3
+      nlam = 0
+      nrot = 0
+      do i = 1, NTRIAL
+        call RANDOM_NUMBER(s)
+        s = s + 0.1_RK
+        s(2) = s(3)
+        if (icase == 2) s(2) = s(3) * (ONE + 10.0_RK**(-1 - MOD(i, 12)))
+        if (icase == 3) s(1) = s(3)
+        g = 2 * SUM(s)
+        lambda = SUM(s) - 2 * MINVAL(s)
+        s(2) = -s(2)
+        C(:D, :D) = SO() ! D == 3, but this should be compiled for the other dimensions.
+        do j = 1, 3
+          C(:, j) = C(:, j) * s(j)
+        end do
+        call estimate_rcmax(g, C, w)
+        if (.not. ABS(w(1) - lambda) <= TOL_LAMBDA) nlam = nlam + 1
+        call estimate_rotation(g, C, R, w)
+        if (.not. ABS(SUM(C * R) - lambda) <= TOL_ROT) nrot = nrot + 1
+      end do
+      if (nlam + nrot > 0) write (*, '(a, i0, 2(a, i0), a, i0)') &
+        & "test_degenerate: case ", icase, " failures lambda ", nlam, " rotation ", nrot, " / ", NTRIAL
+      ntotal = ntotal + nlam + nrot
+    end do
+    if (ntotal > 0) error stop "test_degenerate FAILED"
+  end subroutine test_degenerate
 !
   pure function inner(n, X, Y) result(res)
     integer(IK), intent(in) :: n

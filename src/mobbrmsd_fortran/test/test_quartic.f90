@@ -1,44 +1,30 @@
 !| Unit tests for mobbrmsd_3d primitive subroutines:
 !  invcbrt, cos_acos, cosh_acosh, sinh_asinh, find_a_cubic_root, eigh3, eigh4,
-!  null2, null3.
+!  null2, null3, det3.
 !
 !  Each subroutine is included directly so it can be tested in isolation,
-!  without going through mod_constrained_rotation.
+!  without going through mod_constrained_rotation. Only eigh4 is tested through mod_eigh4.
 module mod_prim_test
-  use mod_kinds
-  use mod_params, only: RK, IK
   implicit none
   private
-  public :: cos_acos, cosh_acosh, sinh_asinh, invcbrt, find_a_cubic_root, eigh3, eigh4, null2, null3
-  real(RK), parameter    :: ZERO = 0.0_RK
-  real(RK), parameter    :: HALF = 0.5_RK
-  real(RK), parameter    :: ONE = 1.0_RK
-  real(RK), parameter    :: TWO = 2.0_RK
-  real(RK), parameter    :: THREE = 3.0_RK
-  real(RK), parameter    :: FOUR = 4.0_RK
-  real(RK), parameter    :: SIX = 6.0_RK
-  real(RK), parameter    :: ONETHIRD = 1.0_RK / 3.0_RK
-#ifdef USE_REAL32
-  real(RK), parameter    :: THRESHOLD = 1E-6_RK
-#else
-  real(RK), parameter    :: THRESHOLD = 1E-12_RK
-#endif
-  integer(IK), parameter :: MAXITER = 10
+  public :: cos_acos, cosh_acosh, sinh_asinh, invcbrt, find_a_cubic_root, eigh3, null2, null3, det3
 contains
-#include "invcbrt.f90"
-#include "cos_acos.f90"
-#include "cosh_acosh.f90"
-#include "sinh_asinh.f90"
-#include "find_cubic_root.f90"
-#include "eigh4.f90"
-#include "eigh3.f90"
-#include "null_space.f90"
+#include "../mobbrmsd_3d/invcbrt.f90"
+#include "../mobbrmsd_3d/cos_acos.f90"
+#include "../mobbrmsd_3d/cosh_acosh.f90"
+#include "../mobbrmsd_3d/sinh_asinh.f90"
+#include "../mobbrmsd_3d/find_cubic_root.f90"
+#include "../mobbrmsd_3d/eigh3.f90"
+#include "../mobbrmsd_3d/null2.f90"
+#include "../mobbrmsd_3d/null3.f90"
+#include "../mobbrmsd_3d/det3.f90"
 end module mod_prim_test
 
 program main
   use mod_kinds
   use mod_params, only: RK, IK
   use mod_prim_test
+  use mod_eigh4, only: eigh4, eigh4_worksize
   implicit none
 #ifdef USE_REAL32
   real(RK), parameter :: TOL_TRIG = 1.0E-4_RK
@@ -59,6 +45,7 @@ program main
   call test_eigh3(TOL_EIG, nfail_total)
   call test_eigh4(TOL_EIG, nfail_total)
   call test_null_space(TOL_EIG, nfail_total)
+  call test_det3(TOL_EIG, nfail_total)
   if (nfail_total > 0) error stop "Some tests FAILED"
 contains
 
@@ -525,7 +512,7 @@ contains
     !! Number of failures of eigh4.
     integer, intent(inout)   :: nfail_total
     !! Number of all failures.
-    real(RK) :: Q(4, 4), A(4, 4), K(10), lam(4), V(4, 4), W(32), s, err(3)
+    real(RK) :: Q(4, 4), A(4, 4), K(10), lam(4), V(4, 4), W(eigh4_worksize()), s, err(3)
     integer  :: i, j, l
     Q = 0.0_RK
     do i = 1, 4
@@ -670,6 +657,43 @@ contains
     n = n + 1
     nfail_total = nfail_total + 1
   end subroutine check_null_space
+
+  !| Test of det3 for all the orders of the first column, including tiny elements.
+  !
+  !  The first column has elements of 1, \(g\) and \(g^2\) in all the orders, so every row is the pivot once.
+  !  The reference is the cofactor expansion by the first column.
+  subroutine test_det3(tol, nfail_total)
+    real(RK), intent(in)   :: tol
+    !! Absolute tolerance. The elements are not larger than 1.
+    integer, intent(inout) :: nfail_total
+    !! Number of failures, accumulated.
+    integer, parameter     :: NTRIAL = 20000
+    !! Number of trials.
+    integer, parameter     :: P(3, 6) = RESHAPE([1, 2, 3, 1, 3, 2, 2, 1, 3, 2, 3, 1, 3, 1, 2, 3, 2, 1], [3, 6])
+    !! Permutations.
+    real(RK) :: A(3, 3), w(9), g, ref
+    integer  :: i, n
+    n = 0
+    write (*, '(a)') "=== det3 correctness ==="
+    do i = 1, NTRIAL
+      call RANDOM_NUMBER(A)
+      A = 2 * A - 1.0_RK
+      g = 10.0_RK**(-MOD(i / 6, 16))
+      A(P(:, 1 + MOD(i, 6)), 1) = [1.0_RK, g, g * g]
+      ref = A(1, 1) * (A(2, 2) * A(3, 3) - A(3, 2) * A(2, 3)) &
+            - A(2, 1) * (A(1, 2) * A(3, 3) - A(3, 2) * A(1, 3)) &
+            + A(3, 1) * (A(1, 2) * A(2, 3) - A(2, 2) * A(1, 3))
+      call det3(A(1, 1), A(1, 2), A(1, 3), A(2, 1), A(2, 2), A(2, 3), A(3, 1), A(3, 2), A(3, 3), w)
+      if (.not. ABS(w(1) - ref) <= tol) n = n + 1
+    end do
+    if (n == 0) then
+      write (*, '(2x, i6, a)') NTRIAL, " trials PASSED"
+    else
+      write (*, '(2x, i6, a)') n, " failures"
+      nfail_total = nfail_total + n
+    end if
+    write (*, *)
+  end subroutine test_det3
 
   !| Random orthogonal matrix by the Gram-Schmidt method.
   subroutine random_orthogonal(Q)

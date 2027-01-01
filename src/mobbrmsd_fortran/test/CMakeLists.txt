@@ -7,6 +7,7 @@ foreach(prec IN ITEMS ${mobbrmsd_PRECISIONS})
     )
   ADDTEST(test_quartic_${prec} xd ${prec} 32 "" "" ${moddir} ""
     ${sources}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_eigh4.f90
     ${CMAKE_CURRENT_SOURCE_DIR}/test_quartic.f90
     )
   target_include_directories(test_quartic_${prec} PRIVATE
@@ -66,6 +67,7 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
       ADDTEST(test_constrained_rotation_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_eigh4.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/test_constrained_rotation.f90
         )
@@ -73,6 +75,7 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_${dims}/mod_dimspec_functions.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_eigh4.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_Hungarian.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_ao.f90
@@ -82,6 +85,7 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_${dims}/mod_dimspec_functions.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_eigh4.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_cs.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_cs_3d.f90
@@ -134,6 +138,7 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
     if(dims STREQUAL "3d")
       ADDTEST(test_so3_bb_${dims}${prec} ${dims} ${prec} 32 1 "" ${moddir} ""
         ${sources}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_eigh4.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_cs.f90
         ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_bb.f90

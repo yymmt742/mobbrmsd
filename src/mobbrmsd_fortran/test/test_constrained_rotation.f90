@@ -12,7 +12,8 @@
 !
 !  Compile-time tuning knob: set NREP at the top of the file.
 program test_constrained_rotation
-  use mod_constrained_rotation, only: build_K, eigh4, qtKq, constrained_upper, constrained_upper_nc
+  use mod_constrained_rotation, only: build_K, qtKq, constrained_upper, constrained_upper_nc
+  use mod_eigh4, only: eigh4
   use mod_params, only: IK, RK
   implicit none
 
