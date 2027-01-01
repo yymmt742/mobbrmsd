@@ -5,10 +5,11 @@
 !  \(y \leftarrow y(4/3 - x\,y^3/3)\).
 !  Reference: https://www.mdpi.com/1996-1073/14/4/1058
   pure elemental subroutine invcbrt(x, res, c)
-    use mod_params, only: I4, R4
+    use mod_params, only: RK, I4, R4, ONE => RONE
     implicit none
     real(RK), intent(in)    :: x
     real(RK), intent(inout) :: res, c
+    real(RK), parameter     :: ONETHIRD = 1.0_RK / 3.0_RK
     real(R4)                :: y
     y   = ABS(x)
     res = SIGN(ONE, x) * TRANSFER(INT(z"548C2B4B", I4) - TRANSFER(y, 0_I4) / 3, y)

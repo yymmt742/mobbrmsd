@@ -27,7 +27,8 @@
 module mod_so3_cs
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_dimspec_functions, only: DD
-  use mod_constrained_rotation, only: build_K, eigh4, constrained_upper
+  use mod_constrained_rotation, only: build_K, constrained_upper
+  use mod_eigh4, only: eigh4
   implicit none
   private
   public :: so3_cs_build_fa

@@ -8,9 +8,16 @@
 !    \(p > 0\) (one real root): hyperbolic (\sinh) method.
 !
 !  Workspace w1..w4 are overwritten.
+!
+!  The primitives are included as internal procedures, so nothing is required in the scope of the includer.
   pure subroutine find_a_cubic_root(p, q, x, w1, w2, w3, w4)
+    use mod_params, only: RK, R4, ZERO => RZERO, ONE => RONE, TWO => RTWO
+    implicit none
     real(RK), intent(in)    :: p, q
     real(RK), intent(inout) :: x, w1, w2, w3, w4
+    real(RK), parameter     :: THREE = 3.0_RK
+    real(RK), parameter     :: ONETHIRD = 1.0_RK / 3.0_RK
+    real(RK), parameter     :: THRESHOLD = MERGE(1.0E-6_RK, 1.0E-12_RK, RK == R4)
     if (ABS(p) < THRESHOLD) then
       if (ABS(q) < THRESHOLD) then
         x = ZERO
@@ -49,4 +56,9 @@
       call sinh_asinh(w2, x, w3)
       x = -w1 * x
     end if
+  contains
+#include "invcbrt.f90"
+#include "cos_acos.f90"
+#include "cosh_acosh.f90"
+#include "sinh_asinh.f90"
   end subroutine find_a_cubic_root

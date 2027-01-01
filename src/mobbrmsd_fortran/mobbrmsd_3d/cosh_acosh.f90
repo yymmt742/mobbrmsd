@@ -8,7 +8,7 @@
 !  (i.e.\ \(|q| > 2\rho^3\) where \(\rho = \sqrt{-p/3}\)).
 !
 !  Implementation: piecewise degree-4 polynomial initial guess corrected by an
-!  \texttt{invcbrt}-based term, then Schr\"oder refinement
+!  term with \(x^{-1/3}\), then Schr\"oder refinement
 !  \(t \leftarrow t - f f' / (f'^2 - f f'')\)
 !  where \(f = 4t^3-3t-1/x\), \(f' = 12t^2-3\), \(f'' = 24t\),
 !  until \(|\Delta t| < \text{THRESHOLD}\), up to MAXITER iterations.
@@ -17,12 +17,15 @@
 !
 !  Boundary behaviour: returns without modifying \texttt{res} when \(x \le 0\)
 !  or \(x > 1\).  The caller (find\_a\_cubic\_root) guarantees \(x \in (0,1]\).
-!
-!  Requires \texttt{ZERO}, \texttt{ONE}, \texttt{THRESHOLD}, \texttt{MAXITER},
-!  \texttt{invcbrt} to be in module scope.
   pure elemental subroutine cosh_acosh(x, res, yy, df)
+    use mod_params, only: RK, IK, I4, R4, ZERO => RZERO, ONE => RONE
+    implicit none
     real(RK), intent(in)    :: x
     real(RK), intent(inout) :: res, yy, df
+    real(RK), parameter     :: ONETHIRD = 1.0_RK / 3.0_RK
+    real(RK), parameter     :: THRESHOLD = MERGE(1.0E-6_RK, 1.0E-12_RK, RK == R4)
+    integer(IK), parameter  :: MAXITER = 10_IK
+    real(R4)                :: y4
     integer(IK)             :: i
     if (x < ZERO) return
     if (x > ONE) return
@@ -52,14 +55,20 @@
       end if
     end if
     ! res = 2**(-2/3) * x**(1/3) - 2**(-4/3) * x**(-1/3)
-    call invcbrt(x, yy, df)
+    ! yy = x**(-1/3), the same as invcbrt
+    y4 = ABS(x)
+    yy = SIGN(ONE, x) * TRANSFER(INT(z"548C2B4B", I4) - TRANSFER(y4, 0_I4) / 3, y4)
+    df = yy * yy * yy * x
+    yy = yy * (1.752319676_RK - df * (1.2509524245_RK - 0.5093818292_RK * df))
+    df = ONE - yy * yy * yy * x
+    yy = yy * (ONE + ONETHIRD * df)
     res = res + 0.6299605249474366_RK / yy + 0.3968502629920499_RK * yy
     do i = 1, MAXITER
       yy = res * res
-      df = 12.0_RK * yy - 3.0_RK                              ! f'(t) = 12t²-3
+      df = 12.0_RK * yy - 3.0_RK                              ! f'(t) = 12t^2-3
       if (ABS(df) < 1E-18_RK) return
-      yy = (4.0_RK * yy - 3.0_RK) * res - ONE / x             ! f(t) = 4t³-3t-1/x
-      df = yy * df / (df * df - 24.0_RK * yy * res)            ! Schröder: f·f'/(f'²-f·f'')
+      yy = (4.0_RK * yy - 3.0_RK) * res - ONE / x             ! f(t) = 4t^3-3t-1/x
+      df = yy * df / (df * df - 24.0_RK * yy * res)            ! Schroeder: f*f'/(f'^2 - f*f'')
       res = res - df
       if (ABS(df) < THRESHOLD) return
     end do

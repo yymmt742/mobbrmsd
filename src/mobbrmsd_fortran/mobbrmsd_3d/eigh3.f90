@@ -8,16 +8,25 @@
 !  orthonormal, and the accuracy relative to \(\max|T_{ij}|\) is that of the rounding error, also if
 !  eigenvalues are equal or nearly equal. No threshold for the degeneracy is used.
 !
-!  Requires `ZERO`, `HALF`, `ONE`, `TWO`, `THREE`, `SIX`, `ONETHIRD` and `cos_acos` to be in scope.
+!  The root is obtained by Newton's method for \(4t^3-3t=|\det D|/2\), \(e=\pm 2t\). The derivative is not less
+!  than 6 for \(\sqrt{3}/2\le t\le 1\), and the error of the initial value is less than \(10^{-3}\), so
+!  3 iterations are enough for the double precision.
   pure subroutine eigh3(T, lam, U)
+    use mod_params, only: RK, IK, ZERO => RZERO, HALF => RHALF, ONE => RONE, TWO => RTWO
+    implicit none
     real(RK), intent(in)    :: T(3, 3)
     !! Symmetric matrix. Only the upper triangle is referred to.
     real(RK), intent(inout) :: lam(3)
     !! Eigenvalues in ascending order.
     real(RK), intent(inout) :: U(3, 3)
     !! Orthonormal eigenvectors.
-    real(RK)    :: mu, gamma, r, x, a, b, c, d, e, f, m1, m2, m3
-    real(RK)    :: n(3), y(3), z(3), Dy(3), Dz(3), cs, sn, w1, w2
+    real(RK), parameter :: THREE = 3.0_RK
+    real(RK), parameter :: SIX = 6.0_RK
+    real(RK), parameter :: ONETHIRD = 1.0_RK / 3.0_RK
+    real(RK), parameter :: G0 = 0.86602540_RK, G1 = 0.16069420_RK, G2 = -0.02671960_RK
+    !! Coefficients of the initial value, interpolating the root at |det(D)|/2 = 0, 1/2 and 1.
+    real(RK)    :: mu, gamma, h, r, tn, x, a, b, c, d, e, f, m1, m2, m3
+    real(RK)    :: n(3), y(3), z(3), Dy(3), Dz(3), cs, sn, p, q, s
     integer(IK) :: i, j
     mu = (T(1, 1) + T(2, 2) + T(3, 3)) * ONETHIRD
     a = T(1, 1) - mu; b = T(1, 2); c = T(1, 3)
@@ -45,8 +54,11 @@
     ! Isolated eigenvalue x of D and its eigenvector n
     r = HALF * (a * (d * f - e * e) - b * (b * f - c * e) + c * (b * e - c * d))
     x = MIN(ONE, ABS(r))
-    call cos_acos(x, cs, w1, w2)
-    x = SIGN(TWO * cs, r)
+    tn = G0 + x * (G1 + x * G2)
+    do i = 1, 3
+      tn = tn - ((4.0_RK * tn * tn - THREE) * tn - x) / (12.0_RK * tn * tn - THREE)
+    end do
+    x = SIGN(TWO * tn, r)
     m1 = a * a + b * b + c * c + x * a + x * x - THREE
     m2 = b * b + d * d + e * e + x * d + x * x - THREE
     m3 = c * c + e * e + f * f + x * f + x * x - THREE
@@ -60,7 +72,12 @@
     n = n * (ONE / SQRT(n(1)**2 + n(2)**2 + n(3)**2))
 
     ! Orthonormal basis y, z of the complement
-    call complement3(n, y, z)
+    if (ABS(n(1)) > ABS(n(2))) then
+      y = [-n(3), ZERO, n(1)] * (ONE / SQRT(n(1)**2 + n(3)**2))
+    else
+      y = [ZERO, n(3), -n(2)] * (ONE / SQRT(n(2)**2 + n(3)**2))
+    end if
+    z = [n(2) * y(3) - n(3) * y(2), n(3) * y(1) - n(1) * y(3), n(1) * y(2) - n(2) * y(1)]
     Dy = [a * y(1) + b * y(2) + c * y(3), b * y(1) + d * y(2) + e * y(3), c * y(1) + e * y(2) + f * y(3)]
     Dz = [a * z(1) + b * z(2) + c * z(3), b * z(1) + d * z(2) + e * z(3), c * z(1) + e * z(2) + f * z(3)]
     if (x > ZERO) then
@@ -70,69 +87,33 @@
       i = 1
       j = 1
     end if
-    call eigh2(y(1) * Dy(1) + y(2) * Dy(2) + y(3) * Dy(3), &
-               y(1) * Dz(1) + y(2) * Dz(2) + y(3) * Dz(3), &
-               z(1) * Dz(1) + z(2) * Dz(2) + z(3) * Dz(3), lam(i + 1), lam(i + 2), cs, sn)
+
+    ! 2x2 problem for (p, q; q, s) by a Jacobi rotation
+    p = y(1) * Dy(1) + y(2) * Dy(2) + y(3) * Dy(3)
+    q = y(1) * Dz(1) + y(2) * Dz(2) + y(3) * Dz(3)
+    s = z(1) * Dz(1) + z(2) * Dz(2) + z(3) * Dz(3)
+    h = HALF * (s - p)
+    r = ABS(h) + SQRT(h * h + q * q)
+    if (r > ZERO) then
+      tn = q / r   ! |tn| <= 1
+    else
+      tn = ZERO
+    end if
+    r = ONE / SQRT(ONE + tn * tn)
+    if (h >= ZERO) then
+      lam(i + 1) = p - tn * q
+      lam(i + 2) = s + tn * q
+      cs = r
+      sn = tn * r
+    else
+      lam(i + 1) = s - tn * q
+      lam(i + 2) = p + tn * q
+      cs = tn * r
+      sn = r
+    end if
     U(:, i + 1) = cs * y - sn * z
     U(:, i + 2) = sn * y + cs * z
     U(:, j) = n
     lam(j) = -lam(i + 1) - lam(i + 2)   ! tr(D) = 0
     lam = mu + gamma * lam
   end subroutine eigh3
-
-!| Orthonormal basis \(y,z\) of the vectors in \(\mathbb{R}^3\) orthogonal to a unit vector \(n\).
-  pure subroutine complement3(n, y, z)
-    real(RK), intent(in)    :: n(3)
-    !! Unit vector.
-    real(RK), intent(inout) :: y(3)
-    !! The first vector of the basis.
-    real(RK), intent(inout) :: z(3)
-    !! The second vector of the basis, \(n\times y\).
-    if (ABS(n(1)) > ABS(n(2))) then
-      y = [-n(3), ZERO, n(1)] * (ONE / SQRT(n(1)**2 + n(3)**2))
-    else
-      y = [ZERO, n(3), -n(2)] * (ONE / SQRT(n(2)**2 + n(3)**2))
-    end if
-    z = [n(2) * y(3) - n(3) * y(2), n(3) * y(1) - n(1) * y(3), n(1) * y(2) - n(2) * y(1)]
-  end subroutine complement3
-
-!| Eigenpairs of \(\begin{pmatrix}a&b\\b&d\end{pmatrix}\) by a Jacobi rotation.
-!
-!  The eigenvectors are \((c,-s)^\top\) for `l1` and \((s,c)^\top\) for `l2`.
-  pure subroutine eigh2(a, b, d, l1, l2, c, s)
-    real(RK), intent(in)    :: a
-    !! (1, 1) element.
-    real(RK), intent(in)    :: b
-    !! (1, 2) element.
-    real(RK), intent(in)    :: d
-    !! (2, 2) element.
-    real(RK), intent(inout) :: l1
-    !! The smaller eigenvalue.
-    real(RK), intent(inout) :: l2
-    !! The larger eigenvalue.
-    real(RK), intent(inout) :: c
-    !! Cosine of the angle of the rotation.
-    real(RK), intent(inout) :: s
-    !! Sine of the angle of the rotation.
-    real(RK) :: h, t, z
-    h = HALF * (d - a)
-    z = ABS(h) + SQRT(h * h + b * b)
-    if (z > ZERO) then
-      t = b / z   ! |t| <= 1
-    else
-      t = ZERO
-    end if
-    z = ONE / SQRT(ONE + t * t)
-    if (h >= ZERO) then
-      l1 = a - t * b
-      l2 = d + t * b
-      c = z
-      s = t * z
-    else
-      l1 = d - t * b
-      l2 = a + t * b
-      c = t * z
-      s = z
-    end if
-  end subroutine eigh2
-

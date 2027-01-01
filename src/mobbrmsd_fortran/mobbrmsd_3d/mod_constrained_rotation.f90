@@ -1,37 +1,20 @@
 !| SO3 constrained rotation upper bound module.
 !
-!  Provides the K-matrix construction, eigensolvers (4×4 Ferrari, 3×3 Cardano),
-!  and constrained maximisation routines for the SO3 branch-and-bound.
+!  Provides the K-matrix construction and the constrained maximisation routines
+!  for the SO3 branch-and-bound. The eigensolver for the K-matrix is in `mod_eigh4`.
 !  (Coutsias et al. doi:10.1002/jcc.25802)
 module mod_constrained_rotation
-  use mod_params, only: IK, RK
+  use mod_params, only: IK, RK, ZERO => RZERO, HALF => RHALF, ONE => RONE, TWO => RTWO
   implicit none
   private
 
   public :: build_K
-  public :: eigh4_worksize
-  public :: eigh4
   public :: K10_mv
   public :: qtKq
   public :: constrained_upper_worksize
   public :: constrained_upper
   public :: constrained_upper_nc_worksize
   public :: constrained_upper_nc
-
-  real(RK), parameter :: ZERO = 0.0_RK
-  real(RK), parameter :: HALF = 0.5_RK
-  real(RK), parameter :: ONE = 1.0_RK
-  real(RK), parameter :: TWO = 2.0_RK
-  real(RK), parameter :: THREE = 3.0_RK
-  real(RK), parameter :: FOUR = 4.0_RK
-  real(RK), parameter :: SIX = 6.0_RK
-  real(RK), parameter :: ONETHIRD = 1.0_RK / 3.0_RK
-#ifdef USE_REAL32
-  real(RK), parameter :: THRESHOLD = 1.0E-6_RK
-#else
-  real(RK), parameter :: THRESHOLD = 1.0E-12_RK
-#endif
-  integer(IK), parameter :: MAXITER = 10_IK
 
 contains
 
@@ -61,13 +44,6 @@ contains
     K(9) = C(2, 3) + C(3, 2)
     K(10) = -C(1, 1) - K(10)
   end subroutine build_K
-
-!| Inquire function for memory size of eigh4.
-  pure elemental function eigh4_worksize() result(res)
-    integer(IK) :: res
-    !! The minimum memory size required by eigh4.
-    res = 32
-  end function eigh4_worksize
 
 !| Check that quaternion q satisfies all half-space constraints c_k^T q ≥ −tol.
 !
@@ -441,9 +417,8 @@ contains
     Kq(4) = K(4) * q(1) + K(7) * q(2) + K(9) * q(3) + K(10) * q(4)
   end function K10_mv
 
-#include "eigh4.f90"
+#include "null2.f90"
+#include "null3.f90"
 #include "eigh3.f90"
-#include "null_space.f90"
-#include "cos_acos.f90"
 
 end module mod_constrained_rotation

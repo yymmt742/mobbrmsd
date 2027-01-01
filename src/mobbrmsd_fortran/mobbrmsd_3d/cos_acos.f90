@@ -14,12 +14,14 @@
 !
 !  Boundary behaviour: if \(x < -1\) or \(x > 1\), the subroutine returns
 !  immediately without modifying \texttt{res}; the caller is responsible for clamping.
-!
-!  Requires \texttt{THRESHOLD}, \texttt{ONE}, \texttt{MAXITER} to be in module scope.
   pure elemental subroutine cos_acos(x, res, yy, df)
+    use mod_params, only: RK, IK, R4, ONE => RONE
+    implicit none
     real(RK), intent(in)    :: x
     real(RK), intent(inout) :: res, yy, df
-    integer                 :: i
+    real(RK), parameter     :: THRESHOLD = MERGE(1.0E-6_RK, 1.0E-12_RK, RK == R4)
+    integer(IK), parameter  :: MAXITER = 10_IK
+    integer(IK)             :: i
     if (x < -1.0000000000000000E+00_RK) then
       return
     elseif (x < -0.3333333333333333E+00_RK) then
@@ -111,9 +113,9 @@
     do i = 1, MAXITER
       yy = res * res
       df = 12.0_RK * yy - 3.0_RK                           ! f'
-      if (ABS(df) < 1E-18_RK) return                        ! exact double root t = ±1/2
-      yy = (4.0_RK * yy - 3.0_RK) * res - x                ! f  (overwrites t²)
-      df = yy * df / (df * df - 24.0_RK * yy * res)         ! f·f'/(f'²−f·f'')
+      if (ABS(df) < 1E-18_RK) return                        ! exact double root t = +-1/2
+      yy = (4.0_RK * yy - 3.0_RK) * res - x                ! f  (overwrites t^2)
+      df = yy * df / (df * df - 24.0_RK * yy * res)         ! f*f'/(f'^2 - f*f'')
       res = res - df
       if (ABS(df) < THRESHOLD) return
     end do

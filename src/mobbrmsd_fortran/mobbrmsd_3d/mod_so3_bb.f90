@@ -6,7 +6,8 @@
 !  relative to the centroid of the whole system.
 !  This module maximizes
 !
-!  \[ f(\sigma, \mathbf{q}) = \sum_{i} \max_{s} \mathbf{q}^\top K_{i, \sigma(i), s} \mathbf{q},
+!  \[ f(\sigma, \mathbf{q}) = \sum_{i} \max_{s}
+!     \mathbf{q}^\top K_{i, \sigma(i), s} \mathbf{q},
 !     \qquad \mathbf{q} \in S^3 \]
 !
 !  where \( \sigma \) is a permutation of the molecules within each kind
@@ -26,14 +27,16 @@
 !
 !### Search
 !
-!  `so3_cuf_bb` is a depth-first search that subdivides the set of the rotations with halfspaces of
-!  \( \mathbb{R}^4 \). It is started from the best result of alternating optimization (AO), which
-!  repeats solving the linear assignment problem (LAP) at a fixed rotation and finding the best
-!  rotation for the assignment.
+!  `so3_cuf_bb` is a depth-first search that subdivides the set of the rotations
+!  with halfspaces of \( \mathbb{R}^4 \).
+!  It is started from the best result of alternating optimization (AO),
+!  which repeats solving the linear assignment problem (LAP) at a fixed rotation
+!  and finding the best rotation for the assignment.
 !
 !@note
-!    Only the rotations are branched. The permutation of each node is given by an LAP, which takes
-!    \( O(n^3) \) time. Do not add branching on the permutation without the approval of the owner,
+!    Only the rotations are branched. The permutation of each node is given by an LAP,
+!    which takes \( O(n^3) \) time.
+!    Do not add branching on the permutation without the approval of the owner,
 !    because the number of the nodes would grow exponentially with the number of the molecules.
 !@endnote
 !
@@ -43,11 +46,12 @@
 !  2. Allocate `W` with `so3_bb_memsize(q)` elements and `S` with `so3_bb_statsize(q)` elements.
 !  3. `so3_bb_setup` computes the cross-covariance matrices.
 !  4. Call `so3_cuf_bb`.
-!  5. `so3_bb_upperbound` returns \( -f \) of the best solution, and `so3_bb_gtotal` returns \( G \).
+!  5. `so3_bb_upperbound` returns \( -f \) of the best solution,
+!     and `so3_bb_gtotal` returns \( G \).
 !     `S(1:n)` is the permutation, and `so3_bb_rotation` returns the rotation.
-!  6. `so3_bb_is_done` returns true if the search has not been stopped by the limit of the nodes, and
-!     `so3_bb_is_exact` returns true if the solution is proved to be optimal. The result is a valid
-!     solution even if they are false.
+!  6. `so3_bb_is_done` returns true if the search has not been stopped by the limit of the nodes,
+!     and `so3_bb_is_exact` returns true if the solution is proved to be optimal.
+!     The result is a valid solution even if they are false.
 !
 !### Layout of the parameter block `q`
 !
@@ -67,9 +71,10 @@
 !  | 2     | `cl * nmol` for each kind     | Cross-covariance block                                |
 !  | 3     | 4                             | Quaternion of the best solution, scalar first         |
 !
-!  The cross-covariance block of a kind is made of the blocks of `cb = 1 + DD * nsym` elements for each
-!  pair of the molecule \( i \) and the position \( j \). The block of a pair starts at the 0-based
-!  offset `cb * (i - 1) + cl * (j - 1)` with `cl = cb * nmol`, and contains
+!  The cross-covariance block of a kind is made of the blocks of `cb = 1 + DD * nsym` elements
+!  for each pair of the molecule \( i \) and the position \( j \).
+!  The block of a pair starts at the 0-based offset
+!  `cb * (i - 1) + cl * (j - 1)` with `cl = cb * nmol`, and contains
 !
 !  - \( G_{ij} = \sum_t ( \lVert \mathbf{x}_{i,t} \rVert^2 + \lVert \mathbf{y}_{j,t} \rVert^2 ) \),
 !    1 element, followed by
@@ -85,13 +90,14 @@
 !  | 4     | 1                     | 1 if the solution is proved to be optimal, 0 otherwise           |
 !
 !@warning
-!    `so3_cuf_bb` keeps its stack in saved module variables. It must not be called from several threads
-!    at the same time.
+!    `so3_cuf_bb` keeps its stack in saved module variables.
+!    It must not be called from several threads at the same time.
 !@endwarning
 !
 module mod_so3_bb
   use mod_dimspec_functions, only: D, DD, compute_com
-  use mod_constrained_rotation, only: build_K, eigh4, qtKq, constrained_upper_nc
+  use mod_constrained_rotation, only: build_K, qtKq, constrained_upper_nc
+  use mod_eigh4, only: eigh4
   ! mod_Hungarian is not used here. gfortran 10.x cannot access PURE module procedures with "only:",
   ! and generates wrong calling conventions without it. The private copies bb_get_piv and
   ! bb_hungarian_perm in this module are used instead.
@@ -1048,7 +1054,7 @@ contains
     integer(IK) :: iq                            ! position of the best quaternion in W
     logical     :: is_exact                      ! false if there is an operation not implemented
     real(RK)    :: ub_lost                       ! maximum of the upper bounds of the nodes discarded
-                                                 ! although they may contain a better solution
+    ! although they may contain a better solution
     integer(IK) :: k, ia, ib, it, n_nodes, jj, i_alt, n_pushed_now
     logical     :: jj2_was_empty, jj1_empty_alt, jj2_empty_alt
     integer(IK) :: off_k, nmol_k, addr, woff_k, cb_k, cl_k

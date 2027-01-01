@@ -1,3 +1,26 @@
+!| Eigensolver for a real symmetric 4x4 matrix.
+!
+!  `eigh4` gives the eigenvalues and the orthonormal eigenvectors by Ferrari's method, with the accuracy of
+!  the rounding error also for degenerate matrices. See `eigh4` for the algorithm.
+module mod_eigh4
+  use mod_params, only: IK, RK, ZERO => RZERO, HALF => RHALF, ONE => RONE, TWO => RTWO, FOUR => RFOUR
+  implicit none
+  private
+
+  public :: eigh4_worksize
+  public :: eigh4
+
+  real(RK), parameter :: ONETHIRD = 1.0_RK / 3.0_RK
+
+contains
+
+!| Inquire function for memory size of eigh4.
+  pure elemental function eigh4_worksize() result(res)
+    integer(IK) :: res
+    !! The minimum memory size required by eigh4.
+    res = 32
+  end function eigh4_worksize
+
 !| Eigenvalues and eigenvectors of a real symmetric 4x4 matrix \(K\) by Ferrari's method.
 !
 !  The eigenvalues are in ascending order, \(\lambda_1\le\lambda_2\le\lambda_3\le\lambda_4\), and the
@@ -34,9 +57,6 @@
 !    and `eigh3`.
 !
 !  \(A\) is scaled by a power of 2 at first, so the accuracy does not depend on the scale of \(K\).
-!
-!  Requires `ZERO`, `HALF`, `ONE`, `TWO`, `THREE`, `FOUR`, `SIX`, `ONETHIRD`, `cos_acos` and
-!  `eigh3.f90` to be in scope.
   pure subroutine eigh4(K, lam, V, W)
     real(RK), intent(in)    :: K(10)
     !! Upper triangle of the matrix in the row-major order,
@@ -163,7 +183,7 @@
     !! Eigenvalues in ascending order.
     real(RK), intent(inout) :: V(4, 2)
     !! Orthonormal eigenvectors.
-    real(RK)    :: d(4), u(4), z(4), Au(4), Az(4), x, c, s
+    real(RK)    :: d(4), u(4), z(4), Au(4), Az(4), x, p, q, s, h2, r, t, cs, sn
     integer(IK) :: i, j, l
     do i = 1, 4
       d(i) = B(i, i) + g * A(i, i) + h
@@ -195,11 +215,31 @@
       Au(i) = A(1, i) * u(1) + A(2, i) * u(2) + A(3, i) * u(3) + A(4, i) * u(4)
       Az(i) = A(1, i) * z(1) + A(2, i) * z(2) + A(3, i) * z(3) + A(4, i) * z(4)
     end do
-    call eigh2(u(1) * Au(1) + u(2) * Au(2) + u(3) * Au(3) + u(4) * Au(4), &
-               u(1) * Az(1) + u(2) * Az(2) + u(3) * Az(3) + u(4) * Az(4), &
-               z(1) * Az(1) + z(2) * Az(2) + z(3) * Az(3) + z(4) * Az(4), lam(1), lam(2), c, s)
-    V(:, 1) = c * u - s * z
-    V(:, 2) = s * u + c * z
+    ! 2x2 problem for (p, q; q, s) by a Jacobi rotation
+    p = u(1) * Au(1) + u(2) * Au(2) + u(3) * Au(3) + u(4) * Au(4)
+    q = u(1) * Az(1) + u(2) * Az(2) + u(3) * Az(3) + u(4) * Az(4)
+    s = z(1) * Az(1) + z(2) * Az(2) + z(3) * Az(3) + z(4) * Az(4)
+    h2 = HALF * (s - p)
+    r = ABS(h2) + SQRT(h2 * h2 + q * q)
+    if (r > ZERO) then
+      t = q / r   ! |t| <= 1
+    else
+      t = ZERO
+    end if
+    r = ONE / SQRT(ONE + t * t)
+    if (h2 >= ZERO) then
+      lam(1) = p - t * q
+      lam(2) = s + t * q
+      cs = r
+      sn = t * r
+    else
+      lam(1) = s - t * q
+      lam(2) = p + t * q
+      cs = t * r
+      sn = r
+    end if
+    V(:, 1) = cs * u - sn * z
+    V(:, 2) = sn * u + cs * z
   end subroutine eigh4_pair
 
 !| All the eigenpairs of \(A\), if the smallest or the largest eigenvalue \(x\) is isolated.
@@ -228,7 +268,7 @@
     h = x * g + q
     do i = 1, 4
       d(i) = ABS(A(1, i) * B(1, i) + A(2, i) * B(2, i) + A(3, i) * B(3, i) + A(4, i) * B(4, i) &
-                 + x * B(i, i) + g * A(i, i) + h)
+     &           + x * B(i, i) + g * A(i, i) + h)
     end do
     j = 1
     do i = 2, 4
@@ -236,13 +276,15 @@
     end do
     do i = 1, 4
       u(i) = A(1, i) * B(1, j) + A(2, i) * B(2, j) + A(3, i) * B(3, j) + A(4, i) * B(4, j) &
-             + x * B(i, j) + g * A(i, j)
+     &       + x * B(i, j) + g * A(i, j)
     end do
     u(j) = u(j) + h
     u = u * (ONE / SQRT(u(1)**2 + u(2)**2 + u(3)**2 + u(4)**2))
 
-    ! Orthonormal basis of the complement
-    call complement4(u, E)
+    ! Orthonormal basis of the complement, the products of the quaternions ui, uj and uk
+    E(:, 1) = [-u(2), u(1), u(4), -u(3)]
+    E(:, 2) = [-u(3), -u(4), u(1), u(2)]
+    E(:, 3) = [-u(4), u(3), -u(2), u(1)]
 
     ! T = E^T A E, only the upper triangle
     do j = 1, 3
@@ -269,17 +311,7 @@
     end do
   end subroutine eigh4_triple
 
-!| Orthonormal basis of the vectors in \(\mathbb{R}^4\) orthogonal to a unit vector \(u\).
-!
-!  The basis is the products of the quaternions, \(ui\), \(uj\) and \(uk\). The elements are those of \(u\)
-!  with signs, so there is no rounding error.
-  pure subroutine complement4(u, E)
-    real(RK), intent(in)    :: u(4)
-    !! Unit vector.
-    real(RK), intent(inout) :: E(4, 3)
-    !! Orthonormal basis.
-    E(:, 1) = [-u(2), u(1), u(4), -u(3)]
-    E(:, 2) = [-u(3), -u(4), u(1), u(2)]
-    E(:, 3) = [-u(4), u(3), -u(2), u(1)]
-  end subroutine complement4
+#include "eigh3.f90"
+#include "cos_acos.f90"
 
+end module mod_eigh4
