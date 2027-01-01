@@ -298,6 +298,14 @@ contains
     if (res > tol_exact) then
       write (*, '(2x,a,2es12.4)') 'FAIL sinh (p=3,q=2) x,res=', x, res; nfail = nfail + 1
     end if
+    ! sinh branch: p=4 and q is 0 or tiny, where the only real root is about -q/p
+    do i = -1, 1
+      q = i * EPSILON(1.0_RK)
+      call find_a_cubic_root(4.0_RK, q, x, w(1), w(2), w(3), w(4))
+      if (.not. ABS(x + q / 4.0_RK) <= EPSILON(1.0_RK)) then
+        write (*, '(2x,a,3es12.4)') 'FAIL sinh (p=4,q~0) q,x,ref=', q, x, -q / 4.0_RK; nfail = nfail + 1
+      end if
+    end do
     ! random p∈[-2,2], q∈[-2,2]
     do i = 1, NTRIAL
       call RANDOM_NUMBER(s)
@@ -312,7 +320,7 @@ contains
       end if
     end do
     if (nfail == 0) then
-      write (*, '(2x, i6, a)') NTRIAL + 9, " trials PASSED"
+      write (*, '(2x, i6, a)') NTRIAL + 12, " trials PASSED"
     else
       write (*, '(2x, i6, a)') nfail, " failures"
     end if

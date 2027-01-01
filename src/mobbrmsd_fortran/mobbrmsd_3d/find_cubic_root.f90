@@ -2,10 +2,10 @@
 !
 !  Strategy by discriminant sign:
 !    \(p \approx 0\):  \(t = -q^{1/3}\) (via invcbrt).
-!    \(q \approx 0\):  \(t = \sqrt{-p}\) (p<0) or \(t = \sqrt{p}\) (p>0).
-!    \(p < 0\) (three real roots): trigonometric method when \(\rho^3 \ge |q|/2\),
-!      hyperbolic (\cosh) otherwise.
-!    \(p > 0\) (one real root): hyperbolic (\sinh) method.
+!    \(p < 0\), \(q \approx 0\):  \(t = \sqrt{-p}\).
+!    \(p < 0\): trigonometric method when \(\rho^3 \ge |q|/2\) with \(\rho=\sqrt{-p/3}\) (three real roots),
+!      hyperbolic (\(\cosh\)) otherwise.
+!    \(p > 0\) (one real root): hyperbolic (\(\sinh\)) method, also for \(q \approx 0\), where \(t \approx -q/p\).
 !
 !  Workspace w1..w4 are overwritten.
 !
@@ -26,12 +26,8 @@
         x = -ONE / x
       end if
       return
-    elseif (ABS(q) < THRESHOLD) then
-      if (p < ZERO) then
-        x = SQRT(-p)
-      else
-        x = SQRT(p)
-      end if
+    elseif (p < ZERO .and. ABS(q) < THRESHOLD) then
+      x = SQRT(-p)
     elseif (p < ZERO) then
       w1 = TWO * SQRT(p * (-ONETHIRD))
       w2 = -ONETHIRD * p * w1
