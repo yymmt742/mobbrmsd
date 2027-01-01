@@ -1,21 +1,24 @@
-!| Problems, reference solutions and checks shared by the acceptance tests of `so3_cuf_bb`.
+!| Problems, reference solutions and checks shared by the acceptance tests of `so_cuf_bb`.
 !
-!  Nothing here depends on how `so3_cuf_bb` searches. Only its interface, i.e. `so3_bb_init`, `so3_bb_setup`,
-!  `so3_cuf_bb`, `so3_bb_restart` and the functions that return the results, is used.
+!  Nothing here depends on how `so_cuf_bb` searches. Only its interface, i.e. `so_bb_init`, `so_bb_setup`,
+!  `so_cuf_bb`, `so_bb_restart` and the functions that return the results, is used.
 !
 !  The reference solution is made from the coordinates, not from the cross-covariance matrices in `W`.
 !  The problems are made by a portable random number generator, so they are the same with any compiler.
-module mod_so3_bb_testutil
+module mod_so_bb_testutil
   use mod_params, only: IK, RK, R4, RZERO, RONE, RHUGE
   use mod_dimspec_functions, only: D
+#ifdef USE_DIM3
   use mod_constrained_rotation, only: build_K
   use mod_eigh4, only: eigh4
-  use mod_so3_bb
+#endif
+  use mod_so_bb
   implicit none
   private
   public :: problem, result_t
   public :: set_seed, rnd, gauss
   public :: make_problem, symmetry_table
+  public :: random_rotation, max_trace, determinant
   public :: solve, solve_with_stops, brute_force, brute_force_size, rmsd_of
   public :: N_SHAPE, SHAPE_NAME, VALUE_TOL, N_COND, COND_NAME
 
@@ -42,7 +45,7 @@ module mod_so3_bb_testutil
 
   !| A problem with its working arrays.
   type problem
-    type(so3_bb) :: b
+    type(so_bb) :: b
     !! Parameter block.
     integer(IK) :: nkind = 0
     !! Number of the kinds.
@@ -53,7 +56,7 @@ module mod_so3_bb_testutil
     real(RK) :: G = RZERO
     !! Sum of the squared distances from the centroids.
     real(RK), allocatable :: C(:, :, :, :, :, :)
-    !! Cross-covariance matrices, `C(3, 3, s, i, j, k)`.
+    !! Cross-covariance matrices, `C(D, D, s, i, j, k)`.
   end type problem
 
   !| Result of a search.
@@ -66,7 +69,7 @@ module mod_so3_bb_testutil
     !! True if the permutation and the rotation reproduce the best value.
     integer(IK) :: n_nodes = 0
     !! Number of the nodes processed.
-    real(RK) :: R(3, 3) = RZERO
+    real(RK) :: R(D, D) = RZERO
     !! Rotation matrix.
     integer(IK), allocatable :: S(:)
     !! Integer state, which has the permutation and the symmetry operations.
@@ -110,8 +113,14 @@ contains
 
   !| Random rotation matrix.
   function random_rotation() result(R)
-    real(RK) :: R(3, 3)
+    real(RK) :: R(D, D)
     !! Rotation matrix.
+#ifdef USE_DIM2
+    real(RK) :: a
+    a = 6.283185307179586_RK * rnd()
+    R(:, 1) = [COS(a), SIN(a)]
+    R(:, 2) = [-SIN(a), COS(a)]
+#else
     real(RK) :: q(4)
     integer :: i
     do i = 1, 4; q(i) = gauss(); end do
@@ -119,7 +128,39 @@ contains
     R(:, 1) = [RONE - 2 * (q(3)**2 + q(4)**2), 2 * (q(2) * q(3) + q(1) * q(4)), 2 * (q(2) * q(4) - q(1) * q(3))]
     R(:, 2) = [2 * (q(2) * q(3) - q(1) * q(4)), RONE - 2 * (q(2)**2 + q(4)**2), 2 * (q(3) * q(4) + q(1) * q(2))]
     R(:, 3) = [2 * (q(2) * q(4) + q(1) * q(3)), 2 * (q(3) * q(4) - q(1) * q(2)), RONE - 2 * (q(2)**2 + q(3)**2)]
+#endif
   end function random_rotation
+
+  !| Maximum of \( \mathrm{tr}[R C] \) over the rotations.
+  function max_trace(C) result(res)
+    real(RK), intent(in) :: C(D, D)
+    !! Cross-covariance matrix.
+    real(RK) :: res
+    !! Maximum.
+#ifdef USE_DIM2
+    res = SQRT((C(1, 1) + C(2, 2))**2 + (C(1, 2) - C(2, 1))**2)
+#else
+    real(RK) :: K10(10), lam(4), V(4, 4), We(40)
+    call build_K(C, K10)
+    call eigh4(K10, lam, V, We)
+    res = lam(4)
+#endif
+  end function max_trace
+
+  !| Determinant.
+  pure function determinant(R) result(res)
+    real(RK), intent(in) :: R(D, D)
+    !! Matrix.
+    real(RK) :: res
+    !! Determinant.
+#ifdef USE_DIM2
+    res = R(1, 1) * R(2, 2) - R(1, 2) * R(2, 1)
+#else
+    res = R(1, 1) * (R(2, 2) * R(3, 3) - R(3, 2) * R(2, 3)) &
+        - R(1, 2) * (R(2, 1) * R(3, 3) - R(3, 1) * R(2, 3)) &
+        + R(1, 3) * (R(2, 1) * R(3, 2) - R(3, 1) * R(2, 2))
+#endif
+  end function determinant
 
   !| Random permutation of 1 to `n`.
   function random_permutation(n) result(p)
@@ -171,17 +212,20 @@ contains
   !| Positions of `n` points with high symmetry on the unit sphere.
   !
   !  The center, a line segment, a triangle, a tetrahedron, a trigonal bipyramid, an octahedron, a cube for
-  !  \( n = 8 \), and a regular polygon otherwise.
+  !  \( n = 8 \), and a regular polygon otherwise. In two dimensions, the center and the regular polygons only.
   function symmetric_points(n) result(p)
     integer(IK), intent(in) :: n
     !! Number of the points.
-    real(RK) :: p(3, n)
+    real(RK) :: p(D, n)
     !! Coordinates.
+#ifdef USE_DIM3
     real(RK), parameter :: T = 0.5773502691896258_RK, H = 0.8660254037844386_RK
+#endif
     integer(IK) :: i
     select case (n)
     case (1)
       p(:, 1) = RZERO
+#ifdef USE_DIM3
     case (4)
       p = RESHAPE([T, T, T, T, -T, -T, -T, T, -T, -T, -T, T], [3, 4])
     case (5)
@@ -195,9 +239,11 @@ contains
       do i = 1, 8
         p(:, i) = [MERGE(T, -T, BTEST(i - 1, 0)), MERGE(T, -T, BTEST(i - 1, 1)), MERGE(T, -T, BTEST(i - 1, 2))]
       end do
+#endif
     case default
       do i = 1, n
-        p(:, i) = [COS(6.283185307179586_RK * i / n), SIN(6.283185307179586_RK * i / n), RZERO]
+        p(:, i) = RZERO
+        p(1:2, i) = [COS(6.283185307179586_RK * i / n), SIN(6.283185307179586_RK * i / n)]
       end do
     end select
   end function symmetric_points
@@ -221,7 +267,7 @@ contains
           Z(:, n) = c(:, i)
           if (p%napm(k) == 1) cycle
           a = 6.283185307179586_RK * t / p%napm(k)
-          Z(:, n) = Z(:, n) + 0.3_RK * [COS(a), SIN(a), RZERO]
+          Z(1:2, n) = Z(1:2, n) + 0.3_RK * [COS(a), SIN(a)]
         end do
       end do
     end do
@@ -234,10 +280,10 @@ contains
     real(RK), intent(in) :: Z(:, :)
     !! Structure to be scrambled.
     integer(IK), allocatable :: perm(:), sym(:, :), map(:)
-    real(RK) :: R(3, 3), v(3)
+    real(RK) :: R(D, D), v(D)
     integer(IK) :: k, i, t, s, n0, na
     R = random_rotation()
-    do i = 1, 3; v(i) = gauss(); end do
+    do i = 1, D; v(i) = gauss(); end do
     n0 = 0
     do k = 1, p%nkind
       na = p%napm(k)
@@ -267,7 +313,7 @@ contains
   !  | 5       | `distorted`  | Symmetric                | The reference with the noise of 0.2, scrambled     |
   !  | 6       | `coincident` | All the molecules at one place | Random. Permutations do not change \( f \).  |
   !  | 7       | `linear`     | On a line                | On a line. The optimal rotations are continuous.   |
-  !  | 8       | `planar`     | On a plane               | On a plane                                         |
+  !  | 8       | `planar`     | On a plane               | On a plane. The same as `linear` in two dimensions |
   !  | 9       | `mirror`     | Random                   | Mirror image of the reference, scrambled           |
   !  | 10      | `zero`       | All the atoms at one point | Random. All the solutions are optimal.           |
   !  | 11      | `partial`    | The first two of each kind at one place | The last two of each kind at one place |
@@ -284,7 +330,7 @@ contains
     !! Number of the symmetry operations of each kind, including the identity.
     integer, intent(in) :: shp
     !! Shape.
-    type(so3_bb_mol_spec) :: spec(SIZE(nmol))
+    type(so_bb_mol_spec) :: spec(SIZE(nmol))
     real(RK), allocatable :: Z(:, :)
     integer(IK) :: i, j, k, n, n0, na
     p%nkind = SIZE(nmol)
@@ -294,7 +340,7 @@ contains
       spec(k)%nmol = nmol(k); spec(k)%napm = napm(k); spec(k)%nsym = nsym(k)
       if (nsym(k) > 1) spec(k)%sym = symmetry_table(napm(k), nsym(k))
     end do
-    call so3_bb_init(p%b, p%nkind, spec)
+    call so_bb_init(p%b, p%nkind, spec)
     n = SUM(nmol * napm)
     allocate (p%X(D, n), p%Y(D, n), Z(D, n))
     do j = 1, n
@@ -323,13 +369,14 @@ contains
         n0 = n0 + na * nmol(k)
       end do
     case (7)
-      p%X(2:3, :) = RZERO
-      p%Y(1:2, :) = RZERO
+      p%X(2:D, :) = RZERO
+      p%Y(1:D - 1, :) = RZERO
     case (8)
-      p%X(3, :) = RZERO
+      p%X(D, :) = RZERO
       p%Y(1, :) = RZERO
     case (9)
       Z = -p%X
+      if (D == 2) Z(1, :) = p%X(1, :)   ! the inversion is a rotation in two dimensions
       call scramble(p, Z)
     case (10)
       p%X = RZERO
@@ -354,7 +401,7 @@ contains
   subroutine set_covariance(p)
     type(problem), intent(inout) :: p
     !! Problem.
-    real(RK) :: cx(3), cy(3), xt(3), yt(3)
+    real(RK) :: cx(D), cy(D), xt(D), yt(D)
     integer(IK), allocatable :: sym(:, :)
     integer(IK) :: k, i, j, s, t, t2, a, n0, na
     cx = SUM(p%X, 2) / SIZE(p%X, 2)
@@ -363,7 +410,7 @@ contains
     do j = 1, SIZE(p%X, 2)
       p%G = p%G + SUM((p%X(:, j) - cx)**2) + SUM((p%Y(:, j) - cy)**2)
     end do
-    allocate (p%C(3, 3, MAXVAL(p%nsym), MAXVAL(p%nmol), MAXVAL(p%nmol), p%nkind))
+    allocate (p%C(D, D, MAXVAL(p%nsym), MAXVAL(p%nmol), MAXVAL(p%nmol), p%nkind))
     p%C = RZERO
     n0 = 0
     do k = 1, p%nkind
@@ -377,7 +424,7 @@ contains
               if (s > 1) t2 = sym(t, s - 1)
               xt = p%X(:, n0 + na * (i - 1) + t) - cx
               yt = p%Y(:, n0 + na * (j - 1) + t2) - cy
-              do a = 1, 3
+              do a = 1, D
                 p%C(:, a, s, i, j, k) = p%C(:, a, s, i, j, k) + yt * xt(a)
               end do
             end do
@@ -423,9 +470,9 @@ contains
     type(problem), intent(in) :: p
     !! Problem.
     real(RK) :: res
-    !! Maximum of the largest eigenvalue of \( K \).
+    !! Maximum.
     logical :: used(MAXVAL(p%nmol), p%nkind)
-    real(RK) :: C0(3, 3)
+    real(RK) :: C0(D, D)
     used = .false.
     C0 = RZERO
     res = -RHUGE
@@ -442,16 +489,13 @@ contains
     !! Molecule.
     logical, intent(inout) :: used(:, :)
     !! True if the position is already assigned.
-    real(RK), intent(in) :: C(3, 3)
+    real(RK), intent(in) :: C(D, D)
     !! Sum of the cross-covariance matrices of the assigned molecules.
     real(RK), intent(inout) :: best
-    !! Maximum of the largest eigenvalue.
-    real(RK) :: K10(10), lam(4), V(4, 4), We(40)
+    !! Maximum.
     integer(IK) :: j, s
     if (k > p%nkind) then
-      call build_K(C, K10)
-      call eigh4(K10, lam, V, We)
-      best = MAX(best, lam(4))
+      best = MAX(best, max_trace(C))
       return
     end if
     if (i > p%nmol(k)) then
@@ -472,7 +516,7 @@ contains
   ! Search and check
   !---------------------------------------------------------------------
 
-  !| Run `so3_cuf_bb` and check that the result is a valid solution.
+  !| Run `so_cuf_bb` and check that the result is a valid solution.
   function solve(p, node_cap) result(res)
     type(problem), intent(in) :: p
     !! Problem.
@@ -482,9 +526,9 @@ contains
     !! Result.
     real(RK), allocatable :: W(:)
     integer(IK), allocatable :: S(:)
-    allocate (W(so3_bb_memsize(p%b%q)), S(so3_bb_statsize(p%b%q)))
-    call so3_bb_setup(p%b%q, W, S, p%X, p%Y)
-    call so3_cuf_bb(p%b%q, W, S, max_iter=node_cap)
+    allocate (W(so_bb_memsize(p%b%q)), S(so_bb_statsize(p%b%q)))
+    call so_bb_setup(p%b%q, W, S, p%X, p%Y)
+    call so_cuf_bb(p%b%q, W, S, max_iter=node_cap)
     res = result_of(p, W, S)
   end function solve
 
@@ -493,11 +537,13 @@ contains
   !  The conditions of `COND_NAME` are used in turn, so that the search stopped by one of them is restarted with
   !  another. Whenever it is stopped, `W` and `S` are moved to new arrays and the original ones are destroyed.
   !  The result must be identical to that of `solve`, because the conditions do not discard any region.
-  subroutine solve_with_stops(p, node_cap, res, lower, valid, n_stop)
+  subroutine solve_with_stops(p, node_cap, first, res, lower, valid, n_stop)
     type(problem), intent(in) :: p
     !! Problem.
     integer(IK), intent(in) :: node_cap
     !! Limit of the nodes, only for terminating a failed test.
+    integer, intent(in) :: first
+    !! Condition used first, 1 to `N_COND`. In two dimensions, most of the searches are finished in the first turn.
     type(result_t), intent(out) :: res
     !! Result at the end of the search.
     real(RK), intent(out) :: lower
@@ -511,31 +557,31 @@ contains
     real(RK) :: c, lb
     integer(IK) :: n
     integer :: i, ic, m
-    allocate (W(so3_bb_memsize(p%b%q)), S(so3_bb_statsize(p%b%q)))
-    call so3_bb_setup(p%b%q, W, S, p%X, p%Y)
+    allocate (W(so_bb_memsize(p%b%q)), S(so_bb_statsize(p%b%q)))
+    call so_bb_setup(p%b%q, W, S, p%X, p%Y)
     lower = -RHUGE
     valid = .true.
     i = 0
-    do while (.not. so3_bb_is_done(p%b%q, S) .and. so3_bb_n_nodes(p%b%q, S) < node_cap)
-      ic = MODULO(i, N_COND) + 1
+    do while (.not. so_bb_is_done(p%b%q, S) .and. so_bb_n_nodes(p%b%q, S) < node_cap)
+      ic = MODULO(i + first - 1, N_COND) + 1
       m = i / N_COND + 1   ! the conditions become stricter in every turn
-      n = so3_bb_n_nodes(p%b%q, S)
+      n = so_bb_n_nodes(p%b%q, S)
       select case (ic)
-      case (1); call so3_bb_restart(p%b%q, W, S, max_iter=1_IK)
-      case (2); call so3_bb_restart(p%b%q, W, S, maxeval=n + 2_IK)
-      case (3); call so3_bb_restart(p%b%q, W, S, maxeval=0_IK)
+      case (1); call so_bb_restart(p%b%q, W, S, max_iter=1_IK)
+      case (2); call so_bb_restart(p%b%q, W, S, maxeval=n + 2_IK)
+      case (3); call so_bb_restart(p%b%q, W, S, maxeval=0_IK)
       case (4)
-        c = rmsd_of(p, -so3_bb_upperbound(p%b%q, W))
-        call so3_bb_restart(p%b%q, W, S, cutoff=c * (RONE - RONE / (m + 1)))
-      case (5); call so3_bb_restart(p%b%q, W, S, ub_cutoff=RZERO)
+        c = rmsd_of(p, -so_bb_upperbound(p%b%q, W))
+        call so_bb_restart(p%b%q, W, S, cutoff=c * (RONE - RONE / (m + 1)))
+      case (5); call so_bb_restart(p%b%q, W, S, ub_cutoff=RZERO)
       case (6)   ! the thresholds are 0.12 G / m and 0.1 G / m. Each is smaller than the one before
-        call so3_bb_restart(p%b%q, W, S, difflim=0.24_RK / m)
+        call so_bb_restart(p%b%q, W, S, difflim=0.24_RK / m)
       case (7)
         c = SQRT(0.1_RK * p%G / (m * SIZE(p%X, 2)))
-        call so3_bb_restart(p%b%q, W, S, difflim=c, difflim_absolute=.true.)
+        call so_bb_restart(p%b%q, W, S, difflim=c, difflim_absolute=.true.)
       end select
-      if (.not. so3_bb_is_done(p%b%q, S) .and. so3_bb_n_nodes(p%b%q, S) > n) n_stop(ic) = n_stop(ic) + 1
-      lb = so3_bb_lowerbound(p%b%q, W, S)
+      if (.not. so_bb_is_done(p%b%q, S) .and. so_bb_n_nodes(p%b%q, S) > n) n_stop(ic) = n_stop(ic) + 1
+      lb = so_bb_lowerbound(p%b%q, W, S)
       res = result_of(p, W, S)
       valid = valid .and. res%valid .and. lb >= lower .and. lb <= -res%f
       lower = MAX(lower, lb)
@@ -561,12 +607,12 @@ contains
     !! Integer state.
     type(result_t) :: res
     !! Result.
-    real(RK) :: R(3, 3), E(3, 3), f, v, det
+    real(RK) :: R(D, D), E(D, D), f, v
     integer(IK) :: i, j, k, is, a, n0
-    res%f = -so3_bb_upperbound(p%b%q, W)
-    res%exact = so3_bb_is_exact(p%b%q, S)
-    res%n_nodes = so3_bb_n_nodes(p%b%q, S)
-    res%R = so3_bb_rotation(p%b%q, W)
+    res%f = -so_bb_upperbound(p%b%q, W)
+    res%exact = so_bb_is_exact(p%b%q, S)
+    res%n_nodes = so_bb_n_nodes(p%b%q, S)
+    res%R = so_bb_rotation(p%b%q, W)
     res%S = S
 
     res%valid = .false.
@@ -579,11 +625,8 @@ contains
     end do
     R = res%R
     E = MATMUL(R, TRANSPOSE(R))
-    do a = 1, 3; E(a, a) = E(a, a) - RONE; end do
-    det = R(1, 1) * (R(2, 2) * R(3, 3) - R(3, 2) * R(2, 3)) &
-        - R(1, 2) * (R(2, 1) * R(3, 3) - R(3, 1) * R(2, 3)) &
-        + R(1, 3) * (R(2, 1) * R(3, 2) - R(3, 1) * R(2, 2))
-    if (.not. MAXVAL(ABS(E)) <= VALUE_TOL .or. det < RZERO) return
+    do a = 1, D; E(a, a) = E(a, a) - RONE; end do
+    if (.not. MAXVAL(ABS(E)) <= VALUE_TOL .or. determinant(R) < RZERO) return
     f = RZERO
     n0 = 0
     do k = 1, p%nkind
@@ -599,4 +642,4 @@ contains
     res%valid = ABS(f - res%f) <= VALUE_TOL * MAX(p%G, RONE)
   end function result_of
 
-end module mod_so3_bb_testutil
+end module mod_so_bb_testutil

@@ -95,6 +95,15 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
         ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_dfs_3d.f90
         )
     endif()
+    if(dims STREQUAL "2d")
+      ADDTEST(test_so2_dfs_${dims}${prec} ${dims} ${prec} 32 "" "" ${moddir} ""
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_kinds.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_params.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_so2_cs.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_so2_dfs.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_so2_dfs_2d.f90
+        )
+    endif()
     list(APPEND sources
       ${CMAKE_CURRENT_SOURCE_DIR}/../mod_group_permutation.f90
       ${CMAKE_CURRENT_SOURCE_DIR}/../mod_mol_block.f90
@@ -127,44 +136,53 @@ foreach(dims IN ITEMS ${mobbrmsd_DIMENTIONS})
       ${sources}
       ${CMAKE_CURRENT_SOURCE_DIR}/test_bb_list.f90
       )
-    if(dims STREQUAL "3d")
-      ADDTEST(test_so3_bb_${dims}${prec} ${dims} ${prec} 32 1 "" ${moddir} ""
-        ${sources}
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_eigh4.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_ao.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_cs.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_dfs.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_bb.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb.f90
-        )
-      # Acceptance tests of so3_cuf_bb. They define the requirements, and are labeled "so3_bb_acceptance".
-      # "ctest -LE so3_bb_acceptance" skips them, and "ctest -L so3_bb_acceptance" runs only them.
-      set(acceptance
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_eigh4.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_ao.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_cs.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_dfs.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_bb.f90
-        ${CMAKE_CURRENT_SOURCE_DIR}/mod_so3_bb_testutil.f90
-        )
-      ADDTEST(test_so3_bb_exact_${dims}${prec} ${dims} ${prec} 32 1 "" ${moddir} ""
-        ${sources} ${acceptance} ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb_exact.f90
-        )
-      set_tests_properties(test_so3_bb_exact_${dims}${prec} PROPERTIES LABELS so3_bb_acceptance)
-      if(prec STREQUAL "dp")
-        ADDTEST(test_so3_bb_scaling_${dims}${prec} ${dims} ${prec} 32 1 "" ${moddir} ""
-          ${sources} ${acceptance} ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb_scaling.f90
+    if(NOT dims STREQUAL "xd")
+      # mod_so_bb is common to 2d and 3d. mod_so_dimspec is the interface to the modules for each dimension.
+      set(so_bb ${sources})
+      if(dims STREQUAL "2d")
+        list(APPEND so_bb
+          ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_so2_cs.f90
+          ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_2d/mod_so2_dfs.f90
           )
+      else()
+        list(APPEND so_bb
+          ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_eigh4.f90
+          ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_constrained_rotation.f90
+          ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_ao.f90
+          ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_cs.f90
+          ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_3d/mod_so3_dfs.f90
+          )
+      endif()
+      list(APPEND so_bb
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mobbrmsd_${dims}/mod_so_dimspec.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/../mod_so_bb.f90
+        ${CMAKE_CURRENT_SOURCE_DIR}/mod_so_bb_testutil.f90
+        )
+      ADDTEST(test_so_bb_${dims}${prec} ${dims} ${prec} 32 1 "" ${moddir} ""
+        ${so_bb}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_so_bb.f90
+        )
+      # Acceptance tests of so_cuf_bb. They define the requirements, and are labeled "so_bb_acceptance".
+      # "ctest -LE so_bb_acceptance" skips them, and "ctest -L so_bb_acceptance" runs only them.
+      ADDTEST(test_so_bb_exact_${dims}${prec} ${dims} ${prec} 32 1 "" ${moddir} ""
+        ${so_bb}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_so_bb_exact.f90
+        )
+      set_tests_properties(test_so_bb_exact_${dims}${prec} PROPERTIES LABELS so_bb_acceptance)
+      if(prec STREQUAL "dp")
+        ADDTEST(test_so_bb_scaling_${dims}${prec} ${dims} ${prec} 32 1 "" ${moddir} ""
+          ${so_bb}
+          ${CMAKE_CURRENT_SOURCE_DIR}/test_so_bb_scaling.f90
+          )
+        set_tests_properties(test_so_bb_scaling_${dims}${prec} PROPERTIES LABELS so_bb_acceptance)
+      endif()
+      if(dims STREQUAL "3d" AND prec STREQUAL "dp")
         ADDTEST(test_so3_bb_isometryopt_${dims}${prec} ${dims} ${prec} 32 1 "" ${moddir}
           ${CMAKE_CURRENT_SOURCE_DIR}/isometryopt_nmol15.txt
-          ${sources} ${acceptance} ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb_isometryopt.f90
+          ${so_bb}
+          ${CMAKE_CURRENT_SOURCE_DIR}/test_so3_bb_isometryopt.f90
           )
-        set_tests_properties(
-          test_so3_bb_scaling_${dims}${prec} test_so3_bb_isometryopt_${dims}${prec}
-          PROPERTIES LABELS so3_bb_acceptance
-          )
+        set_tests_properties(test_so3_bb_isometryopt_${dims}${prec} PROPERTIES LABELS so_bb_acceptance)
       endif()
     endif()
     list(APPEND sources

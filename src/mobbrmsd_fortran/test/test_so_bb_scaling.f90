@@ -1,4 +1,4 @@
-!| Acceptance test 2 of `so3_cuf_bb`: the average number of the nodes is polynomial in that of the molecules.
+!| Acceptance test 2 of `so_cuf_bb`: the average number of the nodes is polynomial in that of the molecules.
 !
 !### Requirement
 !
@@ -22,13 +22,17 @@
 !    A finite number of the samples cannot prove the polynomial scaling. 2 and 3 only reject the growth that is
 !    apparently faster. `MAX_EXPONENT` is a provisional value, which should be decided by the owner.
 !@endnote
-program test_so3_bb_scaling
+program test_so_bb_scaling
   use mod_params, only: IK, RK, R8
-  use mod_so3_bb_testutil
+  use mod_so_bb_testutil
   use mod_unittest
   implicit none
+#ifdef USE_DIM2
+  integer(IK), parameter :: MOLS(8) = [5, 8, 12, 18, 25, 35, 50, 70]
+#else
   integer(IK), parameter :: MOLS(8) = [3, 4, 5, 6, 8, 10, 12, 15]
-  !! Numbers of the molecules.
+#endif
+  !! Numbers of the molecules. They are larger in two dimensions, where the nodes are much fewer.
   integer, parameter :: N_SAMPLE = 50
   !! Number of the structures for each \( M \). The number of the nodes is widely distributed, and the two models
   !! are confused more often with 20.
@@ -42,7 +46,7 @@ program test_so3_bb_scaling
   real(R8) :: nodes(N_SAMPLE), x(SIZE(MOLS)), y(SIZE(MOLS)), m(SIZE(MOLS)), slope, sse_pow, sse_exp, rate
   integer :: i, t, unproved, total
 
-  call u%init('so3_cuf_bb: scaling of the number of the nodes')
+  call u%init('so_cuf_bb: scaling of the number of the nodes')
   print '(a)', '#    M  samples  unproved       mean nodes     median        max'
   total = 0
   do i = 1, SIZE(MOLS)
@@ -109,4 +113,4 @@ contains
     sse = SUM((y - my - slope * (x - mx))**2)
   end subroutine fit
 
-end program test_so3_bb_scaling
+end program test_so_bb_scaling

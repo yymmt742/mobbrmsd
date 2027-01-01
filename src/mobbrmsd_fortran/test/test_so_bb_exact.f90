@@ -1,8 +1,8 @@
-!| Acceptance test 1 of `so3_cuf_bb`: the solution is exact for any composition and any structure.
+!| Acceptance test 1 of `so_cuf_bb`: the solution is exact for any composition and any structure.
 !
 !### Requirement
 !
-!  `so3_cuf_bb` returns the global optimum with the proof, without any limit of the depth, for the systems of
+!  `so_cuf_bb` returns the global optimum with the proof, without any limit of the depth, for the systems of
 !  one or more kinds of molecules with or without intramolecular symmetry.
 !
 !### Grid
@@ -25,18 +25,18 @@
 !
 !  1. the value agrees with the enumeration within `VALUE_TOL`,
 !  2. the permutation and the rotation reproduce the value,
-!  3. `so3_bb_is_exact` is true. A correct value without the proof is a failure, and
+!  3. `so_bb_is_exact` is true. A correct value without the proof is a failure, and
 !  4. the same answer is obtained if the search is stopped and restarted repeatedly with all the conditions
 !     (`solve_with_stops`). The value, the rotation, the permutation and the number of the nodes are identical,
 !     the solution at every stop is valid, and the lower bound at every stop is not larger than the minimum.
 !
 !  The enumeration itself is also compared with `mod_bb_list`, which searches over the permutations.
-program test_so3_bb_exact
+program test_so_bb_exact
   use mod_params, only: IK, RK, R8, RONE
   use mod_bb_block, only: bb_block, bb_block_init, bb_block_destroy
   use mod_bb_list, only: bb_list, bb_list_init, bb_list_memsize, bb_list_setup, bb_list_run, &
                          bb_list_destroy, bb_list_INDEX_TO_UPPERBOUND
-  use mod_so3_bb_testutil
+  use mod_so_bb_testutil
   use mod_unittest
   implicit none
   integer, parameter :: N_RANDOM = 5
@@ -59,7 +59,7 @@ program test_so3_bb_exact
   integer(IK) :: i, j, a, b, c
   integer :: n_system = 0, n_ref = 0, s
 
-  call u%init('so3_cuf_bb: exactness')
+  call u%init('so_cuf_bb: exactness')
   print '(2a)', '# n,M,S of each kind                   random: wrong invalid unproved changed | ', &
     'degenerate: same | max nodes'
   do i = 1, SIZE(TYPES, 2)
@@ -88,7 +88,7 @@ program test_so3_bb_exact
   do s = 0, N_SHAPE
     print '(a,a10,5i9)', '# ', SHAPE_NAME(s), tally(:, s)
   end do
-  call u%init('so3_bb_restart: conditions')
+  call u%init('so_bb_restart: conditions')
   do s = 1, N_COND
     print '(a,a16,a,i8)', '# stopped by ', COND_NAME(s), ':', n_stop(s)
     call u%assert_true(n_stop(s) > 0, 'stopped by '//TRIM(COND_NAME(s)))
@@ -131,7 +131,7 @@ contains
       if (.not. ABS(r%f - f) <= VALUE_TOL * MAX(p%G, RONE)) call add(1, ic, shp, cnt)
       if (.not. r%valid) call add(2, ic, shp, cnt)
       if (.not. r%exact) call add(3, ic, shp, cnt)
-      call solve_with_stops(p, NODE_CAP, r_stop, lower, same, n_stop)
+      call solve_with_stops(p, NODE_CAP, MODULO(t, N_COND) + 1, r_stop, lower, same, n_stop)
       same = same .and. r_stop%exact .and. r_stop%f == r%f .and. ALL(r_stop%R == r%R) .and. ALL(r_stop%S == r%S)
       same = same .and. lower <= -f + VALUE_TOL * MAX(p%G, RONE)
       if (.not. same) call add(4, ic, shp, cnt)
@@ -182,4 +182,4 @@ contains
     do k = 1, p%nkind; call bb_block_destroy(blk(k)); end do
   end subroutine check_reference
 
-end program test_so3_bb_exact
+end program test_so_bb_exact

@@ -31,7 +31,7 @@
 !
 !### Layout of the working array
 !
-!  As in `mod_so3_bb`, the cross-covariance block begins at `W(W_XCOV_BASE)`, and `W(1)` is
+!  As in `mod_so_bb`, the cross-covariance block begins at `W(W_XCOV_BASE)`, and `W(1)` is
 !  reserved for the upper bound, which is not used here.
 !  See `mod_so3_ao` for the layout of the block.
 !
@@ -58,9 +58,9 @@ program test_so3_ao
   real(RK), parameter :: TOL = 10.0_RK**(-place)
   !! Absolute tolerance corresponding to `place`.
   integer(IK), parameter :: W_XCOV_BASE = 2_IK
-  !! Start of the cross-covariance block in `W`; the same value as in `mod_so3_bb`.
+  !! Start of the cross-covariance block in `W`; the same value as in `mod_so_bb`.
   integer(IK), parameter :: MAX_AO = 50_IK
-  !! Maximum number of AO iterations; the same value as in `mod_so3_bb`.
+  !! Maximum number of AO iterations; the same value as in `mod_so_bb`.
   integer(IK), parameter :: NTRIAL = 200_IK
   !! Number of pseudo-random problems in each statistical test.
   integer(IK), parameter :: STARTS(0:3) = [SO3_AO_START_SINGLE, SO3_AO_START_TETRAHEDRAL, &

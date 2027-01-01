@@ -99,7 +99,7 @@
 !    Do not replace this by the split into equal volumes. The volume is proportional to \( \theta^3 \)
 !    around \( \theta = 0 \), so the width of \( [0, \theta] \) would be reduced only by a factor of
 !    \( 2^{-1/3} \approx 0.79 \) per split, and the regions would be elongated in the radial direction.
-!    The average numbers of the nodes of `so3_cuf_bb` for random structures of \( M \) molecules were
+!    The average numbers of the nodes of `so_cuf_bb` for random structures of \( M \) molecules were
 !
 !    | Quantity to be bisected              | \( M = 5 \) | \( M = 10 \)  |
 !    | :----------------------------------- | ----------: | ------------: |

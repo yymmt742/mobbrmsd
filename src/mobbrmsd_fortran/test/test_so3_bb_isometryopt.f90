@@ -1,8 +1,8 @@
-!| Acceptance test 3 of `so3_cuf_bb`: fewer nodes than IsometryOpt of X-GRMSD for 15 molecules.
+!| Acceptance test 3 of `so_cuf_bb`: fewer nodes than IsometryOpt of X-GRMSD for 15 molecules.
 !
 !### Requirement
 !
-!  For \( M = 15 \), `so3_cuf_bb` needs fewer nodes than IsometryOpt
+!  For \( M = 15 \), `so_cuf_bb` needs fewer nodes than IsometryOpt
 !  (<https://github.com/striwata/X-GRMSD>), a branch-and-bound over the rotations with a cubic subdivision.
 !
 !### Number of the nodes
@@ -10,7 +10,7 @@
 !  The unit is a region whose bound is computed, because it takes most of the time in both of the methods.
 !
 !  - IsometryOpt: the cubes for which `calculate_lower_K_best` is called, 8 or less for each subdivided cube.
-!  - `so3_cuf_bb`: \( 16 n \), where \( n \) is `so3_bb_n_nodes`. A node is divided into 16 children at most.
+!  - `so_cuf_bb`: \( 16 n \), where \( n \) is `so_bb_n_nodes`. A node is divided into 16 children at most.
 !
 !### Usage
 !
@@ -26,7 +26,7 @@
 !  2. The average number of the nodes is smaller than that of IsometryOpt.
 program test_so3_bb_isometryopt
   use mod_params, only: IK, RK, R8
-  use mod_so3_bb_testutil
+  use mod_so_bb_testutil
   use mod_unittest
   implicit none
   integer(IK), parameter :: NMOL = 15_IK
@@ -56,11 +56,11 @@ program test_so3_bb_isometryopt
     stop
   end if
 
-  call u%init('so3_cuf_bb: number of the nodes vs IsometryOpt')
+  call u%init('so_cuf_bb: number of the nodes vs IsometryOpt')
   open (newunit=iu, file=TRIM(arg), status='old', action='read')
   unproved = 0; differ = 0; wins = 0; i = 0
   sum_ref = 0.0_R8; sum_ours = 0.0_R8
-  print '(a)', '#  id      IsometryOpt      so3_cuf_bb      RMSD (ref)   RMSD        proved'
+  print '(a)', '#  id      IsometryOpt      so_cuf_bb      RMSD (ref)   RMSD        proved'
   do
     read (iu, '(a)', iostat=ios) line
     if (ios /= 0) exit
