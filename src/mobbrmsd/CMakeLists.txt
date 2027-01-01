@@ -21,7 +21,11 @@ if(SKBUILD)
   function(F2PY_BUILD dims prec)
 
     set( target ${PROJECT_NAME}_${dims}${prec}_f2py )
-    set( sofile "${CMAKE_CURRENT_BINARY_DIR}/mobbrmsd_${dims}${prec}${Python_EXT_SUFFIX}" )
+    # .f2py_f2cmap depends on the precision and is read from the working directory.
+    # The directory must not be shared by the targets, which are built at the same time.
+    set( workdir "${CMAKE_CURRENT_BINARY_DIR}/${dims}${prec}" )
+    file( MAKE_DIRECTORY "${workdir}" )
+    set( sofile "${workdir}/mobbrmsd_${dims}${prec}${Python_EXT_SUFFIX}" )
 
     set(lomp)
     set(fflags)
@@ -71,7 +75,7 @@ if(SKBUILD)
       # f2py meson backend (Python>=3.12) reads .f2py_f2cmap from CWD; copy it there first.
       COMMAND ${CMAKE_COMMAND} -E copy
         "${CMAKE_CURRENT_SOURCE_DIR}/.f2py_f2cmap_${prec}"
-        "${CMAKE_CURRENT_BINARY_DIR}/.f2py_f2cmap"
+        "${workdir}/.f2py_f2cmap"
       # Pass Fortran flags via FFLAGS env var (meson backend ignores --f90flags).
       COMMAND ${CMAKE_COMMAND} -E env "FFLAGS=${fflags_str}"
         ${Python_EXECUTABLE} -m "numpy.f2py"
@@ -84,7 +88,7 @@ if(SKBUILD)
           -lmobbrmsd_${dims}${prec}
           ${lomp}
           $<$<CONFIG:Debug>:--debug>
-      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+      WORKING_DIRECTORY "${workdir}"
       DEPENDS "mobbrmsd_${dims}${prec}_static"
               "${CMAKE_CURRENT_SOURCE_DIR}/.f2py_f2cmap_${prec}"
               "${CMAKE_CURRENT_SOURCE_DIR}/python_driver.f90"

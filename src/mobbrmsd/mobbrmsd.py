@@ -196,13 +196,15 @@ class mobbrmsd_result:
             Overwrite the instance with the calculation results.
 
         Args:
-            cutoff (float): Terminate the calculation as soon as the lowerbound reaches `cutoff` or greater (RMSD-based).
-            ub_cutoff (float): Terminate the calculation as soon as the upperbound reaches `ub_cutoff` or greater (RMSD-based).
-            difflim (float): Terminate the calculation as soon as the difference between the upper and lowerbounds becomes `difflim` or less.
-            maxeval (int): Terminate the calculation when the number of evaluated nodes exceeds `maxeval`.
-                           At least one pruning cycle will be excuted.
-                           When maxeval < 0, the calculation continues until an exact solution is found.
-            difflim_absolute (bool): Use `difflim` in terms of RMSD (multiply the evaluation function by 1/n and take the square root).
+            cutoff (float): Terminate the calculation when RMSD_L >= `cutoff`, where RMSD_L is the lower bound of the RMSD.
+            ub_cutoff (float): Terminate the calculation when RMSD_U >= `ub_cutoff` after a search cycle,
+                               where RMSD_U is the upper bound of the RMSD, i.e. the RMSD of the best solution found so far.
+            difflim (float): Terminate the calculation when RMSD_U**2 - RMSD_L**2 < `difflim * G / n`,
+                             where G is the sum of the auto-correlations of the two structures and n is the number of atoms.
+            maxeval (int): Terminate the calculation when the number of evaluated nodes reaches `maxeval` or greater.
+                           When maxeval == 0, only one search cycle is executed.
+                           When maxeval < 0, the number is not limited.
+            difflim_absolute (bool): Terminate the calculation when RMSD_U**2 - RMSD_L**2 < `2 * difflim**2` instead.
                                      Scheduled for Discontinuation
             get_rotation (bool): Calculate the rotation matrix.
         """
@@ -487,16 +489,18 @@ class mobbrmsd:
             x (npt.NDArray): Reference coordinates $X\in\mathbb R^{d\times n}$, shape [n,d].
             y (npt.NDArray): Target coordinates $Y\in\mathbb R^{d\times n}$, shape [n,d].
                              if rotate_y=True, the best structure discovered is assigned.
-            cutoff (float): Terminate the calculation as soon as the lowerbound reaches `cutoff` or greater (RMSD-based).
-            ub_cutoff (float): Terminate the calculation as soon as the upperbound reaches `ub_cutoff` or greater (RMSD-based).
-            difflim (float): Terminate the calculation as soon as the difference between the upper and lowerbounds becomes `difflim` or less.
-            maxeval (int): Terminate the calculation when the number of evaluated nodes exceeds `maxeval`.
-                           At least one pruning cycle will be excuted.
-                           When maxeval < 0, the calculation continues until an exact solution is found.
+            cutoff (float): Terminate the calculation when RMSD_L >= `cutoff`, where RMSD_L is the lower bound of the RMSD.
+            ub_cutoff (float): Terminate the calculation when RMSD_U >= `ub_cutoff` after a search cycle,
+                               where RMSD_U is the upper bound of the RMSD, i.e. the RMSD of the best solution found so far.
+            difflim (float): Terminate the calculation when RMSD_U**2 - RMSD_L**2 < `difflim * G / n`,
+                             where G is the sum of the auto-correlations of the two structures and n is the number of atoms.
+            maxeval (int): Terminate the calculation when the number of evaluated nodes reaches `maxeval` or greater.
+                           When maxeval == 0, only one search cycle is executed.
+                           When maxeval < 0, the number is not limited.
             remove_com (bool): Remove the center of mass from the coodinates.
             sort_by_g (bool): Sort the reference structures in descending order of self-dispersion and perform the calculation.
                               This affects the computation time required to find an exact solution.
-            difflim_absolute (bool): Use `difflim` in terms of RMSD (multiply the evaluation function by 1/n and take the square root).
+            difflim_absolute (bool): Terminate the calculation when RMSD_U**2 - RMSD_L**2 < `2 * difflim**2` instead.
                                      Scheduled for Discontinuation
             rotate_y (bool): Perform permutations and rotations on the target structure $Y$.
             get_rotation (bool): Calculate the rotation matrix.
@@ -567,13 +571,17 @@ class mobbrmsd:
             n_chunk (int): The maximum batch size for calculations performed in a single batch.
                            If set to <1, calculations are performed all at once.
             **run_kwargs: Options forwarded to the underlying run. Accepted keys:
-                cutoff (float): Terminate as soon as the lowerbound reaches `cutoff` (RMSD-based). Default inf.
-                ub_cutoff (float): Terminate as soon as the upperbound reaches `ub_cutoff` (RMSD-based). Default inf.
-                difflim (float): Terminate when upper−lower bound gap ≤ `difflim`. Default 0.0.
-                maxeval (int): Max nodes to evaluate (exact solution when < 0). Default -1.
+                cutoff (float): Terminate when RMSD_L >= `cutoff` (RMSD_L: lower bound of the RMSD). Default inf.
+                ub_cutoff (float): Terminate when RMSD_U >= `ub_cutoff` after a search cycle
+                                   (RMSD_U: upper bound of the RMSD, i.e. the RMSD of the best solution found so far). Default inf.
+                difflim (float): Terminate when RMSD_U**2 - RMSD_L**2 < `difflim * G / n`
+                                 (G: sum of the auto-correlations of the two structures, n: number of atoms). Default 0.0.
+                maxeval (int): Terminate when the number of evaluated nodes reaches `maxeval` or greater
+                               (0: only one search cycle, < 0: not limited). Default -1.
                 remove_com (bool): Remove centre of mass before calculation. Default True.
                 sort_by_g (bool): Sort references by self-dispersion for better pruning. Default True.
-                difflim_absolute (bool): Interpret `difflim` in RMSD units. Scheduled for discontinuation. Default False.
+                difflim_absolute (bool): Terminate when RMSD_U**2 - RMSD_L**2 < `2 * difflim**2` instead.
+                                         Scheduled for discontinuation. Default False.
                 Any remaining keyword arguments are passed to tqdm.trange for progress-bar customisation.
 
         Returns:

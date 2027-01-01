@@ -80,6 +80,9 @@ endfunction(ADDOPTS)
 
 function(ADDTEST name dims prec int blas openmp moddir testarg)
   add_executable(${name} ${ARGN})
+  # Every test compiles its own copy of the modules. The module directory must not be shared by the tests,
+  # because the same .mod files are written and read at the same time in a parallel build.
+  set(moddir ${moddir}/${name}_mod)
   if( NOT EXISTS "${moddir}" )
     make_directory( "${moddir}" )
   endif()
