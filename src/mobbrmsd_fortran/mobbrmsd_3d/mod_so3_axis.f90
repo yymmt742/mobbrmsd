@@ -14,9 +14,12 @@
 !    It is related to the norm of the vector part by
 !    \( r = q_2^2 + q_3^2 + q_4^2 = \sin^2(\theta / 2) \).
 !
-!  Both of them bisect an angle in \( [0, \pi/2] \), and the width is halved by every split.
-!  An angle \( \alpha \) is stored as the unit vector \( (\sin\alpha, \cos\alpha) \),
-!  and the middle of two angles is the normalized sum of the vectors. See `bisect_angle`.
+!  Both of them bisect an angle in \( [0, \pi/2] \),
+!  and the width is halved by every split.
+!  An angle \( \alpha \) is stored as the unit vector
+!  \( (\sin\alpha, \cos\alpha) \),
+!  and the middle of two angles is the normalized sum of the vectors.
+!  See `bisect_angle`.
 !
 !### Octant and component pairs
 !
@@ -48,9 +51,12 @@
 !  - `pair = 1` : \( \mathbf{n} = (0,\; n o_1,\; 0,\; -m o_3) \)
 !  - `pair = 2` : \( \mathbf{n} = (0,\; 0,\; n o_2,\; -m o_3) \)
 !
-!  The LEFT child (\( \mathbf{n} \cdot \mathbf{q} \ge 0 \)) replaces the lower bound by the middle,
-!  and the RIGHT child (\( \mathbf{n} \cdot \mathbf{q} \le 0 \)) replaces the upper bound.
-!  The width is \( 2^{-k} \pi / 2 \) after \( k \) splits for any sequence of LEFT and RIGHT.
+!  The LEFT child (\( \mathbf{n} \cdot \mathbf{q} \ge 0 \))
+!  replaces the lower bound by the middle,
+!  and the RIGHT child (\( \mathbf{n} \cdot \mathbf{q} \le 0 \))
+!  replaces the upper bound.
+!  The width is \( 2^{-k} \pi / 2 \) after \( k \) splits
+!  for any sequence of LEFT and RIGHT.
 !  The normals are unit vectors.
 !
 !  Because \( n a - m b \ge 0 \) is equivalent to \( a / b \ge m / n \),
@@ -60,7 +66,8 @@
 !  \( \mathbf{n} \) for the LEFT child and \( -\mathbf{n} \) for the RIGHT child.
 !
 !  The three ratios are not independent, because \( a / c = (a / b) (b / c) \).
-!  Some combinations of the intervals have no interior, and `ang_has_interior` detects them.
+!  Some combinations of the intervals have no interior,
+!  and `ang_has_interior` detects them.
 !
 !### Split schedules
 !

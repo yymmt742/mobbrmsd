@@ -1,263 +1,286 @@
-!| Stack layout and assignment-matrix operations for the DFS branch-and-bound over SO(3).
+!| Nodes and stack of the depth-first search (DFS) over SO(3).
 !
-!  The depth-first search in `mod_so3_bb` maximizes
+!  The set of the rotations is divided recursively into 16 regions. This module provides the tree of the
+!  regions and the stack for visiting it. The bounds are supplied by the caller,
+!  so it knows nothing about the function to be maximized.
 !
-!  \[ \max_{\sigma,\, \mathbf{q}} \; \sum_{i} \mathbf{q}^\top K_{i, \sigma(i)} \mathbf{q},
-!     \qquad \mathbf{q} \in S^3 \]
+!### Tree
 !
-!  where \( \sigma \) assigns the molecules \( i \) to the positions \( \sigma(i) \), and
-!  \( K_{ij} \) is the symmetric 4-by-4 matrix of the pair. This module provides
+!  - The root, `so3_dfs_root`, is the whole set of the rotations.
+!  - A child, `so3_dfs_child`, is given by bisecting the three halfplane intervals and the radial interval.
+!    The region is represented by `ang`, `rad` and `oct` of `mod_so3_axis`.
+!  - Some of the children have no interior, and can be skipped. See `so3_dfs_has_interior`.
 !
-!  - the constants that define the layout of the DFS stack (`SO3_DFS_*`),
-!  - the size of the working memory (`so3_dfs_memsize_r`, `so3_dfs_memsize_i`), and
-!  - the operations for branching on \( \sigma \)
-!    (`dfs_select_mol`, `dfs_delete_row`, `dfs_delete_col`).
+!### Usage
 !
-!### Assignment matrix
+!  The maximum is searched for as follows, where `best` is the best value found so far.
 !
-!  A node has a region \( \mathcal{C} \) of the rotations, given by halfplanes, and the lists of
-!  the \( n \) molecules and the \( n \) positions that are not assigned yet. The assignment
-!  matrix \( F \) (`fa`) holds an upper bound for each pair,
+!```fortran
+!call so3_dfs_init(W, S)
+!do
+!  call so3_dfs_top(best, W, S, node, ic) ! the next node with ub > best
+!  if (so3_dfs_is_empty(S)) exit
+!  call so3_dfs_visit(ic, W, S)
+!  if (so3_dfs_is_full(S)) cycle          ! the proof is incomplete
+!  do i = 1, SO3_DFS_N_BRANCH
+!    ub(i) = -RHUGE
+!    child = so3_dfs_child(node, i)
+!    if (so3_dfs_has_interior(child)) ub(i) = ...
+!  end do
+!  call so3_dfs_push(node, ub, W, S)
+!end do
+!```
 !
-!  \[ F_{ab} \ge \max_{\mathbf{q} \in \mathcal{C}} \mathbf{q}^\top K_{ab} \mathbf{q} \]
+!  `W` and `S` have the whole state of the search. It can be stopped at any iteration,
+!  and resumed with them or with their copies.
 !
-!  where the row \( a \) is a remaining molecule and the column \( b \) is a remaining position.
-!  The maximum is also taken over the symmetry operations of the molecule. The elements between
-!  different kinds of molecules are zero. See `so3_cs_build_fa` in `mod_so3_cs`.
-!  The maximum-weight assignment on \( F \) gives an upper bound for the remaining molecules.
+!### Stack
 !
-!### Branching on the assignment
+!  The stack has a fixed size. It has a level for each divided node on the path from the root to the
+!  current node. A level has the region of the divided node and the upper bounds of its 16 children,
+!  `SO3_DFS_LEVEL_SIZE` = 32 elements. The regions of the children are not kept,
+!  because they are determined by that of the parent and the index of the child.
+!  The first level is an exception, and has the root as its only child.
 !
-!  1. `dfs_select_mol` selects the row \( a \) to be branched.
-!  2. `dfs_delete_row` removes the row \( a \). This is common to all the children.
-!  3. For each position \( b \), `dfs_delete_col` removes the column \( b \).
+!  The number of the levels is `SO3_DFS_MAX_LEVEL` = `DIGITS(1.0_RK) + 1`, i.e. 54 in double precision and
+!  25 in single precision. The widths of the intervals are halved by each division,
+!  so those of the last level are comparable to the machine epsilon.
+!  A node should be pruned far before that, because the difference of its bounds is then below the tolerance.
 !
-!  The result is the \( (n - 1) \times (n - 1) \) matrix of the child that assigns \( a \) to
-!  \( b \). Since \( \mathcal{C} \) is unchanged, the elements need not be recomputed.
-!  After \( \mathcal{C} \) is split, on the other hand, \( F \) must be rebuilt.
+!### Layout of the real stack `W`
 !
-!### Layout of the real stack
+!  `W(SO3_DFS_LEVEL_SIZE, SO3_DFS_MAX_LEVEL)` has a level in each column.
 !
-!  The stack is stored in the working array `W` supplied by the caller. Let `w_dfs` be the number
-!  of the elements before the stack. The frame `i` (1-based) consists of `SO3_DFS_RFRAME` elements,
-!  and the element at the 0-based offset `o` is
+!  | Row            | Content                                                                       |
+!  | :------------- | :---------------------------------------------------------------------------- |
+!  | 1 to 12        | Intervals of the ratios of the divided node, `ang`                            |
+!  | 13 to 16       | Interval of its rotation angle, `rad`                                         |
+!  | 17 to 32       | Upper bounds of its children. `-RHUGE` if visited or without interior         |
 !
-!      W(w_dfs + (i - 1) * SO3_DFS_RFRAME + 1 + o)
+!### Layout of the integer stack `S`
 !
-!  | Offset             | Shape            | Content                                             |
-!  | :----------------- | :--------------- | :-------------------------------------------------- |
-!  | 0                  | `(4, n_cs)`      | Normals of the halfplanes that define the region    |
-!  | `SO3_DFS_RO_KPREF` | `(10)`           | Sum of \( K \) over the assigned pairs, packed      |
-!  | `SO3_DFS_RO_FA`    | `(n_rem, n_rem)` | Assignment matrix \( F \), valid only if `fa_ok` is not 0 |
-!
-!  The normals and \( F \) are packed in column-major order without gaps. The space is reserved
-!  for `SO3_DFS_MAX_CS` normals and `SO3_DFS_MAX_NM**2` elements, and the rest is undefined.
-!
-!### Layout of the integer stack
-!
-!  The stack is stored in the working array `S`. Let `s_dfs` be the number of the elements before
-!  the stack. `S(s_dfs + 1)` is the stack pointer, i.e. the number of the frames in the stack
-!  (0 if the search is completed). The element of the frame `i` at the 0-based offset `o` is
-!
-!      S(s_dfs + 2 + (i - 1) * SO3_DFS_IFRAME + o)
-!
-!  | Offset            | Name     | Content                                                       |
-!  | :---------------- | :------- | :------------------------------------------------------------ |
-!  | `SO3_DFS_IO_NCS`  | `n_cs`   | Number of the normals                                         |
-!  | `SO3_DFS_IO_SD`   | `so3dep` | Number of the splits of the region from the root              |
-!  | `SO3_DFS_IO_NREM` | `n_rem`  | Number of the remaining molecules, \( n \)                    |
-!  | `SO3_DFS_IO_SLVL` | `slvl`   | Number of the molecules assigned by branching                 |
-!  | `SO3_DFS_IO_FAOK` | `fa_ok`  | 1 if the stored \( F \) is valid, 0 if it must be rebuilt     |
-!  | `SO3_DFS_IO_REMM` | `rem_m`  | Indices of the remaining molecules (rows of \( F \))          |
-!  | `SO3_DFS_IO_REMP` | `rem_p`  | Indices of the remaining positions (columns of \( F \))       |
-!  | `SO3_DFS_IO_PERM` | `perm`   | Position assigned to each molecule, or 0 if not assigned      |
-!
-!  `rem_m` and `rem_p` contain the indices through all the kinds of molecules, whereas `perm`
-!  contains the index within the kind. Each array has `SO3_DFS_MAX_NM` elements.
-!
-!@note
-!    `n_ld`, the leading dimension of the matrices, is passed separately from their actual size,
-!    so that the upper-left part of a fixed-size array can be used directly.
-!@endnote
+!  | Element        | Content                                                                       |
+!  | :------------- | :---------------------------------------------------------------------------- |
+!  | 1              | Number of the levels, 0 if the search is finished                             |
+!  | 2 to 4         | Signs of \( q_2, q_3, q_4 \), `oct`, common to the third and later levels      |
 !
 module mod_so3_dfs
-  use mod_params, only: IK, RK, RHUGE
+  use mod_params, only: IK, RK, RZERO, RONE, RHUGE
+  use mod_so3_axis, only: s_init, s_bisect, ang_has_interior
   implicit none
   private
+  public :: so3_dfs_node
+  public :: so3_dfs_root
+  public :: so3_dfs_child
+  public :: so3_dfs_has_interior
+  public :: so3_dfs_init
+  public :: so3_dfs_top
+  public :: so3_dfs_visit
+  public :: so3_dfs_push
+  public :: so3_dfs_level
+  public :: so3_dfs_is_empty
+  public :: so3_dfs_is_full
+  public :: SO3_DFS_N_BRANCH
+  public :: SO3_DFS_LEVEL_SIZE
+  public :: SO3_DFS_MAX_LEVEL
+  public :: SO3_DFS_S_SIZE
 
-  !---------------------------------------------------------------------
-  ! Dimensions of the stack
-  !---------------------------------------------------------------------
+  integer(IK), parameter :: SO3_DFS_N_BRANCH = 16_IK
+  !! Number of the children of a node, including those without interior.
+  integer(IK), parameter :: L_UB = 16_IK
+  !! Number of the elements before the upper bounds in a level, those of `ang` and `rad`.
+  integer(IK), parameter :: SO3_DFS_LEVEL_SIZE = L_UB + SO3_DFS_N_BRANCH
+  !! Number of the elements of a level of the stack.
+  integer(IK), parameter :: SO3_DFS_MAX_LEVEL = DIGITS(RONE) + 1_IK
+  !! Maximum number of the levels of the stack. See the module description.
+  integer(IK), parameter :: SO3_DFS_S_SIZE = 4_IK
+  !! Number of the elements of the integer stack.
 
-  integer(IK), parameter, public :: SO3_DFS_MAX_STK = 512_IK
-  !! Maximum number of the frames in the stack.
-  !!
-  !! A split of the region pops one frame and pushes two, and a branching on the assignment of
-  !! \( n \) molecules pops one and pushes at most \( n \). For 20 molecules and at most 60 splits
-  !! (`D_CONV` in `mod_so3_bb`), the number of the frames is at most
-  !! \( 1 + 60 + \sum_{n=1}^{20} (n - 1) = 251 \).
-
-  integer(IK), parameter, public :: SO3_DFS_MAX_CS  = 68_IK
-  !! Maximum number of the normals in a frame.
-  !!
-  !! The root has one normal and each split adds one, so 61 are needed for 60 splits.
-
-  integer(IK), parameter, public :: SO3_DFS_MAX_NM  = 20_IK
-  !! Maximum number of the molecules. Must agree with `MAX_NMOL` in `mod_so3_bb`.
-
-  integer(IK), parameter, public :: SO3_DFS_RFRAME = &
-      4_IK*SO3_DFS_MAX_CS + 10_IK + SO3_DFS_MAX_NM*SO3_DFS_MAX_NM
-  !! Number of the real elements in a frame, \( 4 \times 68 + 10 + 20^2 = 682 \).
-
-  integer(IK), parameter, public :: SO3_DFS_IFRAME = 5_IK + 3_IK*SO3_DFS_MAX_NM
-  !! Number of the integer elements in a frame, \( 5 + 3 \times 20 = 65 \).
-
-  !---------------------------------------------------------------------
-  ! 0-based offsets in a frame
-  !---------------------------------------------------------------------
-
-  integer(IK), parameter, public :: SO3_DFS_RO_KPREF = 4_IK*SO3_DFS_MAX_CS
-  !! Real offset of the sum of \( K \) over the assigned pairs, 272.
-  !! It has 10 elements, the independent elements of a symmetric 4-by-4 matrix.
-
-  integer(IK), parameter, public :: SO3_DFS_RO_FA    = 4_IK*SO3_DFS_MAX_CS + 10_IK
-  !! Real offset of the assignment matrix \( F \), 282.
-
-  integer(IK), parameter, public :: SO3_DFS_IO_NCS  = 0_IK
-  !! Integer offset of `n_cs`, the number of the normals.
-
-  integer(IK), parameter, public :: SO3_DFS_IO_SD   = 1_IK
-  !! Integer offset of `so3dep`, the number of the splits of the region.
-
-  integer(IK), parameter, public :: SO3_DFS_IO_NREM = 2_IK
-  !! Integer offset of `n_rem`, the number of the remaining molecules.
-
-  integer(IK), parameter, public :: SO3_DFS_IO_SLVL = 3_IK
-  !! Integer offset of `slvl`, the number of the molecules assigned by branching.
-
-  integer(IK), parameter, public :: SO3_DFS_IO_FAOK = 4_IK
-  !! Integer offset of `fa_ok`, the flag for the validity of \( F \).
-
-  integer(IK), parameter, public :: SO3_DFS_IO_REMM = 5_IK
-  !! Integer offset of the array `rem_m`, the remaining molecules.
-
-  integer(IK), parameter, public :: SO3_DFS_IO_REMP = 5_IK + SO3_DFS_MAX_NM
-  !! Integer offset of the array `rem_p`, the remaining positions.
-
-  integer(IK), parameter, public :: SO3_DFS_IO_PERM = 5_IK + 2_IK*SO3_DFS_MAX_NM
-  !! Integer offset of the array `perm`, the assigned positions.
-
-  public :: dfs_select_mol, dfs_delete_row, dfs_delete_col
-  public :: so3_dfs_memsize_r, so3_dfs_memsize_i
+  !| Node of the search, i.e. a region of the rotations.
+  type so3_dfs_node
+    logical :: is_root = .false.
+    !! True if the node is the root, where the signs are not determined yet.
+    real(RK) :: ub = RHUGE
+    !! Upper bound of the function in the region.
+    integer(IK) :: oct(3) = 1
+    !! Signs of \( q_2, q_3, q_4 \).
+    real(RK) :: ang(4, 3) = RZERO
+    !! Intervals of the ratios of the pairs. See `mod_so3_axis`.
+    real(RK) :: rad(4) = RZERO
+    !! Interval of the rotation angle. See `mod_so3_axis`.
+  end type so3_dfs_node
 
 contains
 
-  !| Return the number of the real elements needed for the stack.
-  !
-  !  The size does not depend on the system: \( 512 \times 682 = 349184 \).
-  !
-  pure function so3_dfs_memsize_r() result(sz)
-    integer(IK) :: sz
-    !! Number of the elements.
-    sz = SO3_DFS_MAX_STK * SO3_DFS_RFRAME
-  end function so3_dfs_memsize_r
+  !---------------------------------------------------------------------
+  ! Nodes
+  !---------------------------------------------------------------------
 
-  !| Return the number of the integer elements needed for the stack.
-  !
-  !  The size includes the stack pointer: \( 1 + 512 \times 65 = 33281 \).
-  !
-  pure function so3_dfs_memsize_i() result(sz)
-    integer(IK) :: sz
-    !! Number of the elements.
-    sz = 1_IK + SO3_DFS_MAX_STK * SO3_DFS_IFRAME
-  end function so3_dfs_memsize_i
+  !| Return the node of the whole set of the rotations. The upper bound is `RHUGE`.
+  pure function so3_dfs_root() result(res)
+    type(so3_dfs_node) :: res
+    !! Root node.
+    res%is_root = .true.
+    res%ub = RHUGE
+    res%oct = 1_IK
+    call s_init(res%ang, res%rad)
+  end function so3_dfs_root
 
-  !| Select the molecule to be branched, i.e. the row of \( F \) with the largest spread.
+  !| Return a child of a node, which is divided into 16 by bisecting the three halfplane intervals
+  !  and the radial interval.
   !
-  !  \[ a^{*} = \mathrm{arg\,max}_{a} \left( \max_{b} F_{ab} - \min_{b} F_{ab} \right) \]
-  !
-  !  The larger the spread, the more the upper bound depends on the position of the molecule, so
-  !  that the children are expected to be pruned earlier. This is a heuristic that affects only
-  !  the efficiency; the search remains exact for any choice of the row.
-  !  The smallest index is returned in case of a tie.
-  !
-  pure subroutine dfs_select_mol(n, n_ld, fa, mol_idx)
-    integer(IK), intent(in)  :: n
-    !! Number of the rows and columns of \( F \).
-    integer(IK), intent(in)  :: n_ld
-    !! Leading dimension of `fa`, `n_ld >= n`.
-    real(RK),    intent(in)  :: fa(n_ld, *)
-    !! Assignment matrix \( F \), stored in `fa(1:n, 1:n)`.
-    integer(IK), intent(out) :: mol_idx
-    !! Selected row \( a^{*} \), 1-based. This is not the index of the molecule itself, which is
-    !! given by `rem_m(mol_idx)`.
-    integer(IK) :: ia
-    real(RK)    :: sprd, max_sprd
-    mol_idx  = 1_IK
-    max_sprd = -RHUGE
-    do ia = 1, n
-      sprd = MAXVAL(fa(ia, 1:n)) - MINVAL(fa(ia, 1:n))
-      if (sprd > max_sprd) then
-        max_sprd = sprd; mol_idx = ia
+  !  This is a cycle of `s_bisect`, the pairs 0, 1, 2 and the radial interval.
+  !  At the root, the three halfplanes are those of the signs of \( q_2, q_3, q_4 \).
+  !  The same child is always returned for the same arguments, so the region of a child need not be kept.
+  pure function so3_dfs_child(node, ic) result(res)
+    type(so3_dfs_node), intent(in) :: node
+    !! Node to be divided.
+    integer(IK), intent(in) :: ic
+    !! Index of the child, 1 to `SO3_DFS_N_BRANCH`.
+    type(so3_dfs_node) :: res
+    !! Child. The upper bound is that of `node`.
+    real(RK) :: ang(4, 3), rad(4), axis(4)
+    integer(IK) :: step
+    res = node
+    res%is_root = .false.
+    do step = 0, 3
+      if (node%is_root .and. step < 3) then
+        res%oct(step + 1) = MERGE(-1_IK, 1_IK, BTEST(ic - 1_IK, step))
+      else
+        call s_bisect(res%ang, res%rad, res%oct, step,.not. BTEST(ic - 1_IK, step), ang, rad, axis)
+        res%ang = ang; res%rad = rad
       end if
     end do
-  end subroutine dfs_select_mol
+  end function so3_dfs_child
 
-  !| Remove a row from an \( n \times n \) matrix.
+  !| False if a node has no interior.
   !
-  !  The rows below the removed one are shifted up. The result is stored in
-  !  `fa_out(1:n-1, 1:n)`, and the other elements of `fa_out` are not assigned.
-  !  `fa_in` and `fa_out` must be different arrays.
-  !
-  pure subroutine dfs_delete_row(n, n_ld, fa_in, mol_idx, fa_out)
-    integer(IK), intent(in)  :: n
-    !! Number of the rows and columns of the input.
-    integer(IK), intent(in)  :: n_ld
-    !! Leading dimension of `fa_in` and `fa_out`, `n_ld >= n`.
-    integer(IK), intent(in)  :: mol_idx
-    !! Row to be removed, 1-based.
-    real(RK),    intent(in)  :: fa_in(n_ld, *)
-    !! Input matrix, stored in `fa_in(1:n, 1:n)`.
-    real(RK),    intent(out) :: fa_out(n_ld, *)
-    !! Output matrix, stored in `fa_out(1:n-1, 1:n)`.
-    integer(IK) :: ia, ia_l
-    ia_l = 0_IK
-    do ia = 1, n
-      if (ia == mol_idx) cycle
-      ia_l = ia_l + 1_IK
-      fa_out(ia_l, 1:n) = fa_in(ia, 1:n)
-    end do
-  end subroutine dfs_delete_row
+  !  This is found from \( a / c = (a / b) (b / c) \). Such a node is covered by the adjacent ones.
+  pure function so3_dfs_has_interior(node) result(res)
+    type(so3_dfs_node), intent(in) :: node
+    !! Node.
+    logical :: res
+    !! False if the node can be skipped.
+    res = ang_has_interior(node%ang)
+  end function so3_dfs_has_interior
 
-  !| Remove a column from an \( n_\mathrm{row} \times n \) matrix.
+  !---------------------------------------------------------------------
+  ! Stack
+  !---------------------------------------------------------------------
+
+  !| Initialize the stack with the root.
+  pure subroutine so3_dfs_init(W, S)
+    real(RK), intent(inout) :: W(SO3_DFS_LEVEL_SIZE, SO3_DFS_MAX_LEVEL)
+    !! Real stack.
+    integer(IK), intent(inout) :: S(SO3_DFS_S_SIZE)
+    !! Integer stack.
+    W(:, 1) = -RHUGE
+    W(L_UB + 1, 1) = RHUGE
+    S(1) = 1_IK
+    S(2:4) = 1_IK
+  end subroutine so3_dfs_init
+
+  !| Find the next node, without removing it from the stack.
   !
-  !  The columns to the right of the removed one are shifted left. The result is stored in
-  !  `fa_out(1:n_row, 1:n-1)`, and the other elements of `fa_out` are not assigned.
-  !  `fa_in` and `fa_out` must be different arrays.
+  !  It is the child with the largest upper bound in the last level.
+  !  A level is removed if all of its children have been visited or are pruned.
+  !  If no node is left, `so3_dfs_is_empty` becomes true, and `node` and `ic` are not significant.
   !
-  !  The number of the rows is separate from that of the columns because this routine is applied
-  !  after `dfs_delete_row`, where `n_row = n - 1`.
-  !
-  pure subroutine dfs_delete_col(n_row, n, n_ld, fa_in, ib, fa_out)
-    integer(IK), intent(in)  :: n_row
-    !! Number of the rows.
-    integer(IK), intent(in)  :: n
-    !! Number of the columns of the input.
-    integer(IK), intent(in)  :: n_ld
-    !! Leading dimension of `fa_in` and `fa_out`, `n_ld >= n_row`.
-    integer(IK), intent(in)  :: ib
-    !! Column to be removed, 1-based.
-    real(RK),    intent(in)  :: fa_in(n_ld, *)
-    !! Input matrix, stored in `fa_in(1:n_row, 1:n)`.
-    real(RK),    intent(out) :: fa_out(n_ld, *)
-    !! Output matrix, stored in `fa_out(1:n_row, 1:n-1)`.
-    integer(IK) :: jj, ib_l
-    ib_l = 0_IK
-    do jj = 1, n
-      if (jj == ib) cycle
-      ib_l = ib_l + 1_IK
-      fa_out(1:n_row, ib_l) = fa_in(1:n_row, jj)
+  !  The same node is returned until `so3_dfs_visit` is called.
+  pure subroutine so3_dfs_top(threshold, W, S, node, ic)
+    real(RK), intent(in) :: threshold
+    !! The nodes whose upper bounds are not larger than this are pruned.
+    real(RK), intent(in) :: W(SO3_DFS_LEVEL_SIZE, SO3_DFS_MAX_LEVEL)
+    !! Real stack.
+    integer(IK), intent(inout) :: S(SO3_DFS_S_SIZE)
+    !! Integer stack.
+    type(so3_dfs_node), intent(out) :: node
+    !! Next node.
+    integer(IK), intent(out) :: ic
+    !! Index of the next node in the last level.
+    integer(IK) :: i, l
+    ic = 1_IK
+    do while (S(1) > 0)
+      l = S(1)
+      ic = 1_IK
+      do i = 2, SO3_DFS_N_BRANCH
+        if (W(L_UB + i, l) >= W(L_UB + ic, l)) ic = i
+      end do
+      if (W(L_UB + ic, l) > threshold) exit
+      S(1) = l - 1_IK
     end do
-  end subroutine dfs_delete_col
+    if (S(1) < 1) return
+    node = so3_dfs_root()
+    if (l > 1) then
+      if (l > 2) then
+        node%is_root = .false.
+        node%oct = S(2:4)
+        node%ang = RESHAPE(W(1:12, l), [4, 3])
+        node%rad = W(13:16, l)
+      end if
+      node = so3_dfs_child(node, ic)
+    end if
+    node%ub = W(L_UB + ic, l)
+  end subroutine so3_dfs_top
+
+  !| Mark a node of the last level as visited.
+  pure subroutine so3_dfs_visit(ic, W, S)
+    integer(IK), intent(in) :: ic
+    !! Index of the node in the last level, given by `so3_dfs_top`.
+    real(RK), intent(inout) :: W(SO3_DFS_LEVEL_SIZE, SO3_DFS_MAX_LEVEL)
+    !! Real stack.
+    integer(IK), intent(in) :: S(SO3_DFS_S_SIZE)
+    !! Integer stack.
+    W(L_UB + ic, S(1)) = -RHUGE
+  end subroutine so3_dfs_visit
+
+  !| Add a level of a divided node to the stack. `so3_dfs_is_full` must be false.
+  pure subroutine so3_dfs_push(node, ub, W, S)
+    type(so3_dfs_node), intent(in) :: node
+    !! Divided node, given by `so3_dfs_top`.
+    real(RK), intent(in) :: ub(SO3_DFS_N_BRANCH)
+    !! Upper bounds of the children. `-RHUGE` for those to be skipped.
+    real(RK), intent(inout) :: W(SO3_DFS_LEVEL_SIZE, SO3_DFS_MAX_LEVEL)
+    !! Real stack.
+    integer(IK), intent(inout) :: S(SO3_DFS_S_SIZE)
+    !! Integer stack.
+    integer(IK) :: l
+    l = S(1) + 1_IK
+    W(1:12, l) = RESHAPE(node%ang, [12])
+    W(13:16, l) = node%rad
+    W(L_UB + 1:SO3_DFS_LEVEL_SIZE, l) = ub
+    S(1) = l
+    S(2:4) = node%oct
+  end subroutine so3_dfs_push
+
+  !| Number of the levels in the stack.
+  !
+  !  After `so3_dfs_top`, it is the level of the returned node, where the root is 1.
+  !  The children of the node will be in the next level.
+  pure function so3_dfs_level(S) result(res)
+    integer(IK), intent(in) :: S(SO3_DFS_S_SIZE)
+    !! Integer stack.
+    integer(IK) :: res
+    !! Number of the levels.
+    res = S(1)
+  end function so3_dfs_level
+
+  !| True if no node is left.
+  pure function so3_dfs_is_empty(S) result(res)
+    integer(IK), intent(in) :: S(SO3_DFS_S_SIZE)
+    !! Integer stack.
+    logical :: res
+    !! True if the search is finished.
+    res = S(1) < 1
+  end function so3_dfs_is_empty
+
+  !| True if no level can be added.
+  pure function so3_dfs_is_full(S) result(res)
+    integer(IK), intent(in) :: S(SO3_DFS_S_SIZE)
+    !! Integer stack.
+    logical :: res
+    !! True if `so3_dfs_push` must not be called.
+    res = S(1) >= SO3_DFS_MAX_LEVEL
+  end function so3_dfs_is_full
 
 end module mod_so3_dfs

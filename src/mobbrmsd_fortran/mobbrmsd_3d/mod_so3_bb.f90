@@ -55,7 +55,30 @@
 !### Bounds
 !
 !  - Lower bound: AO from the center of the region. See `bb_update_lower`.
-!  - Upper bound: the smaller of the two LAPs, `upper_by_pairs` and `upper_by_reference`.
+!  - Upper bound: the smaller of `upper_by_pairs` and `upper_by_split`.
+!    The former is an LAP on the bounds of the pairs, where each pair may choose its own rotation.
+!    The latter makes the rotations of the pairs close to each other by the split matrices.
+!
+!### Split matrices
+!
+!  For any symmetric matrices \( A_i \) and \( B_j \),
+!
+!  \[ \sum_i K_{i, \sigma(i), s_i} = \left( \sum_i A_i + \sum_j B_j \right)
+!     + \sum_i \left( K_{i, \sigma(i), s_i} - A_i - B_{\sigma(i)} \right) \]
+!
+!  because \( \sigma \) is a permutation. The bounds of the two terms give
+!
+!  \[ u(A, B) = u\left( \sum_i A_i + \sum_j B_j \right)
+!     + \max_{\sigma} \sum_i \max_s u( K_{i, \sigma(i), s} - A_i - B_{\sigma(i)} ) \]
+!
+!  which is an upper bound of the node for any \( A \) and \( B \), and is convex with respect to them.
+!  `split_optimize` minimizes it by a subgradient method. This is a Lagrangian decomposition:
+!  \( A \) and \( B \) are the multipliers for the constraint that all the terms have the same rotation.
+!
+!  The initial matrices are made from the best solution at the center of the node (`split_reference`) and
+!  the matrices of the parent node, which are kept in `W` for the first `SPLIT_MAX_LEVEL` levels.
+!  The iterations can be stopped at any time without losing the exactness of the search.
+!  Their maximum number is given by the argument `ub_iter` of `so3_cuf_bb`.
 !
 !  A node is pruned if its upper bound does not exceed the best value by more than `BB_TOL` \( G \).
 !  The solution is therefore exact within this tolerance when the stack is empty.
@@ -72,13 +95,42 @@
 !  1. `so3_bb_init` makes the parameter block `q` from the specifications of the molecules.
 !  2. Allocate `W` with `so3_bb_memsize(q)` elements and `S` with `so3_bb_statsize(q)` elements.
 !  3. `so3_bb_setup` computes the cross-covariance matrices.
-!  4. Call `so3_cuf_bb`.
+!  4. Call `so3_cuf_bb`. The starting points of the initial AO can be selected by `ao_start`.
 !  5. `so3_bb_upperbound` returns \( -f \) of the best solution,
 !     and `so3_bb_gtotal` returns \( G \).
 !     `S(1:n)` is the permutation, and `so3_bb_rotation` returns the rotation.
-!  6. `so3_bb_is_done` returns true if the search has not been stopped by the limit of the nodes,
+!  6. `so3_bb_is_done` returns true if the search has been finished,
 !     and `so3_bb_is_exact` returns true if the solution is proved to be optimal.
 !     The result is a valid solution even if they are false.
+!
+!  The search can be stopped and resumed. `q`, `W` and `S` have the whole state of the search,
+!  so a stopped search is resumed by calling `so3_cuf_bb` again with them, or with their copies.
+!  The result and the number of the nodes are the same as those of the search without a stop
+!  if `ub_iter` is the same.
+!
+!```fortran
+!call so3_bb_setup(b%q, W, S, X, Y)
+!do
+!  call so3_cuf_bb(b%q, W, S, max_iter=1000)
+!  if (so3_bb_is_done(b%q, S)) exit
+!  if (time_is_over()) exit ! W and S have the best solution found so far
+!end do
+!```
+!
+!  Call `so3_bb_setup` to start the search from the beginning.
+!
+!### Related modules
+!
+!  - `mod_so3_axis`: the region of a node and its bisection.
+!  - `mod_so3_dfs`: the nodes and the stack of the depth-first search.
+!    The stack has a fixed size.
+!    If a node remained at its last level,
+!    which is as small as the machine epsilon,
+!    it would be discarded without division,
+!    and `so3_bb_is_exact` would return false.
+!    The proof is therefore never claimed wrongly.
+!  - `mod_so3_cs`: the upper bound of a quadratic form in the region of a node.
+!  - `mod_so3_ao`: the starting points of the initial AO.
 !
 !### Layout of the parameter block `q`
 !
@@ -97,6 +149,11 @@
 !  | 1     | 1                             | \( -f \) of the best solution found so far            |
 !  | 2     | `cl * nmol` for each kind     | Cross-covariance block                                |
 !  | 3     | 4                             | Quaternion of the best solution, scalar first         |
+!  | 4     | `SO3_DFS_LEVEL_SIZE * SO3_DFS_MAX_LEVEL` | Real stack of `mod_so3_dfs`                |
+!  | 5     | `1600 * n * SPLIT_MAX_LEVEL`  | Split matrices of the nodes in the stack              |
+!
+!  The split matrices are `(10, n, 2, SO3_DFS_N_BRANCH)` for each level of the stack from the second one,
+!  where `n` is the total number of the molecules.
 !
 !  The cross-covariance block of a kind is made of the blocks of `cb = 1 + DD * nsym` elements
 !  for each pair of the molecule \( i \) and the position \( j \).
@@ -112,19 +169,23 @@
 !  | Order | Size                  | Content                                                          |
 !  | :---- | :-------------------- | :--------------------------------------------------------------- |
 !  | 1     | Number of molecules   | Position of each molecule in the best solution, 1-based within the kind |
-!  | 2     | 1                     | Number of the nodes divided in the last search                   |
-!  | 3     | 1                     | 1 if the last search was not stopped by the limit, 0 otherwise   |
-!  | 4     | 1                     | 1 if the solution is proved to be optimal, 0 otherwise           |
+!  | 2     | 1                     | Number of the nodes divided since `so3_bb_setup`                 |
+!  | 3     | 1                     | Status: 0 before the search, 1 during the search, 2 if finished  |
+!  | 4     | 1                     | 1 if a node was discarded at the last level, 0 otherwise         |
+!  | 5     | `SO3_DFS_S_SIZE`      | Integer stack of `mod_so3_dfs`                                   |
 !
 module mod_so3_bb
   use mod_dimspec_functions, only: D, DD, compute_com
   use mod_constrained_rotation, only: build_K
   use mod_eigh4, only: eigh4
-  ! mod_Hungarian is not used here. gfortran 10.x cannot access PURE module procedures with "only:",
-  ! and generates wrong calling conventions without it. The private copies bb_get_piv and
-  ! bb_hungarian_perm in this module are used instead.
-  use mod_so3_ao, only: so3_ao_num_starts, so3_ao_start_quat, SO3_AO_START_OCTAHEDRAL
-  use mod_so3_axis, only: s_init, s_bisect, ang_to_S, ang_has_interior, rad_midpoint
+  use mod_so3_ao, only: so3_ao_num_starts, so3_ao_start_quat, &
+                        SO3_AO_START_SINGLE, SO3_AO_START_TETRAHEDRAL, &
+                        SO3_AO_START_OCTAHEDRAL, SO3_AO_START_ICOSAHEDRAL
+  use mod_so3_cs, only: so3_cs, so3_cs_init, so3_cs_upper, so3_cs_argmax, so3_cs_bilinear
+  use mod_so3_dfs, only: so3_dfs_node, so3_dfs_child, so3_dfs_has_interior, &
+                         so3_dfs_init, so3_dfs_top, so3_dfs_visit, so3_dfs_push, &
+                         so3_dfs_level, so3_dfs_is_empty, so3_dfs_is_full, &
+                         SO3_DFS_N_BRANCH, SO3_DFS_LEVEL_SIZE, SO3_DFS_MAX_LEVEL, SO3_DFS_S_SIZE
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   implicit none
   private
@@ -143,6 +204,11 @@ module mod_so3_bb
   public :: so3_bb_n_nodes
   public :: so3_bb_is_done
   public :: so3_bb_is_exact
+  public :: so3_bb_region_bound
+  public :: SO3_AO_START_SINGLE
+  public :: SO3_AO_START_TETRAHEDRAL
+  public :: SO3_AO_START_OCTAHEDRAL
+  public :: SO3_AO_START_ICOSAHEDRAL
 
   !---------------------------------------------------------------------
   ! Layout of W and q
@@ -153,6 +219,24 @@ module mod_so3_bb
   integer(IK), parameter :: W_XCOV_BASE = 2_IK
   !! Position of the first element of the cross-covariance blocks in `W`.
 
+  integer(IK), parameter :: S_NODES = 1_IK
+  !! Position of the number of the nodes in `S`, after the permutation.
+  integer(IK), parameter :: S_STATUS = 2_IK
+  !! Position of the status in `S`, after the permutation. It is one of `STATUS_*`.
+  integer(IK), parameter :: S_CUT = 3_IK
+  !! Position of the flag of the nodes discarded at the last level in `S`, after the permutation.
+  integer(IK), parameter :: S_STACK = 4_IK
+  !! Position of the integer stack in `S`, after the permutation.
+  integer(IK), parameter :: S_SIZE = S_STACK + SO3_DFS_S_SIZE - 1_IK
+  !! Number of the elements of `S` after the permutation.
+
+  integer(IK), parameter :: STATUS_INIT = 0_IK
+  !! The search has not been started.
+  integer(IK), parameter :: STATUS_RUN = 1_IK
+  !! The search has been started, and is not finished.
+  integer(IK), parameter :: STATUS_DONE = 2_IK
+  !! The search has been finished.
+
   integer(IK), parameter :: QI_NKIND = 1_IK
   !! Position of the number of the kinds in `q`.
   integer(IK), parameter :: QI_TNMOL = 2_IK
@@ -162,25 +246,22 @@ module mod_so3_bb
   integer(IK), parameter :: QI_HEADER = 3_IK
   !! Number of the elements of `q` before the parameters of each kind.
 
-  integer(IK), parameter :: MAX_NMOL = 20_IK
-  !! Maximum number of the molecules.
-
   !---------------------------------------------------------------------
   ! Parameters of so3_cuf_bb
   !---------------------------------------------------------------------
 
-  integer(IK), parameter :: N_BRANCH = 16_IK
-  !! Number of the children of a node, including those without interior.
-  integer(IK), parameter :: N_RAY = 15_IK
-  !! Maximum number of the extreme rays, the number of the pairs of the 6 planes. It is 6 or less in practice.
-  integer(IK), parameter :: N_GEN = 2_IK * N_RAY
-  !! Maximum number of the generators of the cone of a node.
-  integer(IK), parameter :: N_PAIR = N_GEN * (N_GEN + 1_IK) / 2_IK
-  !! Maximum number of the pairs of the generators.
-  integer(IK), parameter :: INIT_STACK = 256_IK
-  !! Initial size of the stack.
   integer(IK), parameter :: MAX_AO = 50_IK
   !! Maximum number of the iterations of AO.
+  integer(IK), parameter :: SPLIT_MAX_ITER = 30_IK
+  !! Default of the maximum number of the iterations of `split_optimize`.
+  integer(IK), parameter :: SPLIT_CHECK = 5_IK
+  !! Interval of the iterations at which the progress of `split_optimize` is checked.
+  integer(IK), parameter :: SPLIT_MAX_LEVEL = 5_IK
+  !! Number of the levels whose split matrices are kept in `W`, from the children of the root.
+  !! The deeper nodes start from `split_reference` only.
+  real(RK), parameter :: SPLIT_MAX_GROWTH = 8.0_RK
+  !! Limit of the elements of the split matrices relative to the initial ones.
+  !! It keeps the rounding error of the bound smaller than `BB_TOL`.
 #ifdef USE_REAL32
   real(RK), parameter :: BB_TOL = 1.0E-5_RK
   !! Tolerance of \( f \) relative to \( G \). It must be larger than the rounding error of the bounds.
@@ -199,6 +280,8 @@ module mod_so3_bb
     !! Number of the molecules before each kind.
     integer(IK), allocatable :: nmol(:)
     !! Number of the molecules of each kind.
+    integer(IK) :: nmol_max = 0
+    !! Largest number of the molecules of a kind, i.e. the largest size of the LAPs.
     integer(IK), allocatable :: nsym(:)
     !! Number of the symmetry operations of each kind.
     real(RK), allocatable :: K(:, :, :, :)
@@ -210,34 +293,6 @@ module mod_so3_bb
     real(RK) :: scale = RZERO
     !! Typical value of \( f \) per molecule, \( G / M \) with the number of the molecules \( M \).
   end type bb_problem
-
-  !| Node of the search. See the module description for the region.
-  type bb_node
-    logical :: is_root = .false.
-    !! True if the node is the root, where the signs are not determined yet.
-    real(RK) :: ub = RHUGE
-    !! Upper bound of \( f \).
-    integer(IK) :: oct(3) = 1
-    !! Signs of \( q_2, q_3, q_4 \).
-    real(RK) :: ang(4, 3) = RZERO
-    !! Intervals of the ratios of the pairs. See `mod_so3_axis`.
-    real(RK) :: rad(4) = RZERO
-    !! Interval of the rotation angle. See `mod_so3_axis`.
-  end type bb_node
-
-  !| Convex cone that covers the region of a node. See `node_hull`.
-  type bb_hull
-    logical :: is_valid = .false.
-    !! False if the node is too large for `hull_max`.
-    integer(IK) :: n = 0
-    !! Number of the pairs of the generators.
-    real(RK) :: center(4) = RZERO
-    !! Unit quaternion in the region.
-    real(RK) :: radius = RONE
-    !! Maximum distance between `center` and the generators.
-    real(RK) :: P(N_PAIR, 10)
-    !! Coefficients of \( \mathbf{g}_k^\top K \mathbf{g}_l / (\mathbf{g}_k \cdot \mathbf{g}_l) \).
-  end type bb_hull
 
   !| Specification of a kind of molecules.
   type so3_bb_mol_spec
@@ -389,8 +444,35 @@ contains
     !! Parameter block of the problem, `so3_bb%q`.
     integer(IK) :: res
     !! Position of the first element.
-    res = so3_bb_memsize(q) - 3_IK
+    res = xcov_woff(q, q(QI_NKIND) + 1_IK)
   end function w_quat
+
+  !| Position of the stack in `W`.
+  pure function w_stack(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    !! Parameter block of the problem, `so3_bb%q`.
+    integer(IK) :: res
+    !! Position of the first element.
+    res = w_quat(q) + 4_IK
+  end function w_stack
+
+  !| Position of the split matrices in `W`.
+  pure function w_split(q) result(res)
+    integer(IK), intent(in) :: q(*)
+    !! Parameter block of the problem, `so3_bb%q`.
+    integer(IK) :: res
+    !! Position of the first element.
+    res = w_stack(q) + SO3_DFS_LEVEL_SIZE * SO3_DFS_MAX_LEVEL
+  end function w_split
+
+  !| Number of the split matrices of a level in `W`, in elements.
+  pure function split_level_size(n) result(res)
+    integer(IK), intent(in) :: n
+    !! Total number of the molecules.
+    integer(IK) :: res
+    !! Number of the elements.
+    res = 20_IK * n * SO3_DFS_N_BRANCH
+  end function split_level_size
 
   !| Position of the coordinates of a kind.
   pure function xy_kind_off(q, k) result(res)
@@ -457,12 +539,7 @@ contains
     !! Parameter block of the problem, `so3_bb%q`.
     integer(IK) :: res
     !! Number of the elements.
-    integer(IK) :: k
-    res = W_XCOV_BASE - 1_IK
-    do k = 1, q(QI_NKIND)
-      res = res + xcov_kind_sz(q, k)
-    end do
-    res = res + 4_IK
+    res = w_split(q) + split_level_size(q(QI_TNMOL)) * SPLIT_MAX_LEVEL - 1_IK
   end function so3_bb_memsize
 
   !| Number of the elements of the integer state `S`. See the module description for the layout.
@@ -471,7 +548,7 @@ contains
     !! Parameter block of the problem, `so3_bb%q`.
     integer(IK) :: res
     !! Number of the elements.
-    res = q(QI_TNMOL) + 3_IK
+    res = q(QI_TNMOL) + S_SIZE
   end function so3_bb_statsize
 
   !| Compute the cross-covariance matrices and initialize the state.
@@ -479,6 +556,7 @@ contains
   !  The state is initialized with the identity permutation, the identity rotation and the best value of
   !  zero, which is a lower bound of the maximum of \( f \) because \( K \) is traceless.
   !  The coordinates are ordered as `(D, napm, nmol)` for each kind, one kind after another.
+  !  If a search has been stopped, it is discarded.
   subroutine so3_bb_setup(q, W, S, X, Y)
     integer(IK), intent(in)    :: q(*)
     !! Parameter block of the problem, `so3_bb%q`.
@@ -497,9 +575,8 @@ contains
       do i = 1, kind_nmol(q, k); S(n + i) = i; end do
       n = n + kind_nmol(q, k)
     end do
-    S(n + 1) = 0_IK   ! number of the nodes
-    S(n + 2) = 0_IK   ! not done
-    S(n + 3) = 0_IK   ! not proved
+    S(n + 1:n + S_SIZE) = 0_IK
+    S(n + S_STATUS) = STATUS_INIT
     call compute_com(D, q(QI_TNATM), X, CX_global)
     call compute_com(D, q(QI_TNATM), Y, CY_global)
     do k = 1, q(QI_NKIND)
@@ -532,8 +609,9 @@ contains
     call quat_rot(W(w_quat(q)), res)
   end function so3_bb_rotation
 
-  !| Number of the nodes divided in the last search, including the root.
+  !| Number of the nodes divided since `so3_bb_setup`, including the root.
   !
+  !  If the search has been stopped and resumed, this is the total of all the calls of `so3_cuf_bb`.
   !  The bounds are computed for 16 children or less per node.
   pure function so3_bb_n_nodes(q, S) result(res)
     integer(IK), intent(in) :: q(*)
@@ -542,12 +620,12 @@ contains
     !! Integer state of the search. See the module description for the layout.
     integer(IK) :: res
     !! Number of the nodes.
-    res = S(q(QI_TNMOL) + 1)
+    res = S(q(QI_TNMOL) + S_NODES)
   end function so3_bb_n_nodes
 
-  !| True if the last search was not stopped by the limit of the nodes.
+  !| True if the search has been finished.
   !
-  !  This is false before the search, and if the number of the molecules is not supported.
+  !  This is false before the search, and if it has been stopped by the limit of the nodes.
   pure function so3_bb_is_done(q, S) result(res)
     integer(IK), intent(in) :: q(*)
     !! Parameter block of the problem, `so3_bb%q`.
@@ -555,13 +633,13 @@ contains
     !! Integer state of the search. See the module description for the layout.
     logical :: res
     !! True if no node is left.
-    res = S(q(QI_TNMOL) + 2) == 1_IK
+    res = S(q(QI_TNMOL) + S_STATUS) == STATUS_DONE
   end function so3_bb_is_done
 
-  !| True if the solution is proved to be optimal by the last search.
+  !| True if the solution is proved to be optimal.
   !
-  !  This is false if the search was stopped by the limit of the nodes. The solution may be optimal even
-  !  if this is false.
+  !  This is false if the search has not been finished, or if a node was discarded at the last level of
+  !  the stack. The solution may be optimal even if this is false.
   pure function so3_bb_is_exact(q, S) result(res)
     integer(IK), intent(in) :: q(*)
     !! Parameter block of the problem, `so3_bb%q`.
@@ -569,7 +647,7 @@ contains
     !! Integer state of the search. See the module description for the layout.
     logical :: res
     !! True if no node that may contain a better solution is left.
-    res = S(q(QI_TNMOL) + 3) == 1_IK
+    res = so3_bb_is_done(q, S) .and. S(q(QI_TNMOL) + S_CUT) == 0_IK
   end function so3_bb_is_exact
 
   !| Sum of the squared distances from the centroids, \( G = \sum_i G_{ii} \).
@@ -730,16 +808,18 @@ contains
   !| Solve the linear assignment problem by the Hungarian algorithm.
   !
   !  \[ \min_{\pi} \sum_{a=1}^{n} F_{a, \pi(a)} \]
-  pure subroutine xL_root(nmol, Fa, xL_out, perm_out, dual)
+  pure subroutine xL_root(nmol, ld, Fa, xL_out, perm_out, dual)
     integer(IK), intent(in)  :: nmol
     !! Number of the rows and columns, \( n \).
-    real(RK), intent(in)     :: Fa(MAX_NMOL, MAX_NMOL)
-    !! Cost matrix \( F \), in the upper-left `nmol` by `nmol` part.
+    integer(IK), intent(in)  :: ld
+    !! Leading dimension of `Fa`, `nmol` or more.
+    real(RK), intent(in)     :: Fa(ld, nmol)
+    !! Cost matrix \( F \), in the first `nmol` rows.
     real(RK), intent(out)    :: xL_out
     !! Minimum of the total cost.
-    integer(IK), intent(out) :: perm_out(MAX_NMOL)
+    integer(IK), intent(out) :: perm_out(nmol)
     !! Optimal permutation. `perm_out(a)` is the column \( \pi(a) \) assigned to the row `a`.
-    real(RK), intent(out), optional :: dual(MAX_NMOL)
+    real(RK), intent(out), optional :: dual(nmol)
     !! Dual variable \( y_b \) of each column. The reduced cost
     !! \( ( F_{ab} - y_b ) - ( F_{a, \pi(a)} - y_{\pi(a)} ) \) is not negative.
     real(RK)    :: Fa_c(nmol, nmol), Wh(MAX(6, nmol + nmol + 6))
@@ -749,10 +829,7 @@ contains
     end do
     call bb_hungarian_perm(nmol, nmol, Fa_c(1, 1), Wh(1), perm_out(1))
     xL_out = Wh(1)
-    if (PRESENT(dual)) then
-      dual = RZERO
-      dual(1:nmol) = Wh(5:nmol + 4)
-    end if
+    if (PRESENT(dual)) dual = Wh(5:nmol + 4)
   end subroutine xL_root
 
   !---------------------------------------------------------------------
@@ -911,6 +988,7 @@ contains
       n = n + p%nmol(k)
       max_nsym = MAX(max_nsym, p%nsym(k))
     end do
+    p%nmol_max = MAXVAL(p%nmol)
     allocate (p%K(10, max_nsym, n, n), p%lam(max_nsym, n, n))
     do k = 1, p%nkind
       do j = 1, p%nmol(k)
@@ -932,68 +1010,67 @@ contains
   !| Obtain the initial lower bound by AO from the 24 rotations of the octahedral group.
   !
   !  See `mod_so3_ao` for the starting points.
-  pure subroutine bb_initial_solution(p, best, q_best, perm_best)
+  pure subroutine bb_initial_solution(p, ao_start, best, q_best, perm_best)
     type(bb_problem), intent(in) :: p
     !! Problem.
+    integer(IK), intent(in) :: ao_start
+    !! Set of starting points, one of `SO3_AO_START_*`.
+    !! `SO3_AO_START_OCTAHEDRAL` is used for any other value.
     real(RK), intent(inout) :: best
     !! \( -f \) of the best solution.
     real(RK), intent(inout) :: q_best(4)
     !! Quaternion of the best solution.
     integer(IK), intent(inout) :: perm_best(*)
     !! Permutation of the best solution.
-    integer(IK) :: i, perm(MAX_NMOL)
-    do i = 1, so3_ao_num_starts(SO3_AO_START_OCTAHEDRAL)
-      call bb_update_lower(p, so3_ao_start_quat(SO3_AO_START_OCTAHEDRAL, i), best, q_best, perm_best, perm)
+    integer(IK) :: i, set, perm(p%n)
+    select case (ao_start)
+    case (SO3_AO_START_SINGLE, SO3_AO_START_TETRAHEDRAL, SO3_AO_START_ICOSAHEDRAL)
+      set = ao_start
+    case default
+      set = SO3_AO_START_OCTAHEDRAL
+    end select
+    do i = 1, so3_ao_num_starts(set)
+      call bb_update_lower(p, so3_ao_start_quat(set, i), best, q_best, perm_best, perm)
     end do
   end subroutine bb_initial_solution
-
-  !| Return the node of the whole set of the rotations.
-  pure function node_root() result(res)
-    type(bb_node) :: res
-    !! Root node.
-    res%is_root = .true.
-    res%ub = RHUGE
-    res%oct = 1_IK
-    call s_init(res%ang, res%rad)
-  end function node_root
 
   !---------------------------------------------------------------------
   ! Branch-and-bound, stage 2: branching
   !---------------------------------------------------------------------
 
-  !| Divide a node into 16 by bisecting the three halfplane intervals and the radial interval.
+  !| Divide a node, and update the upper bounds of the children and the best solution.
   !
-  !  This is a cycle of `s_bisect`, the pairs 0, 1, 2 and the radial interval.
-  !  At the root, the three halfplanes are those of the signs of \( q_2, q_3, q_4 \).
-  !  The children without interior are not returned. They are found from
-  !  \( a / c = (a / b) (b / c) \), and are covered by the adjacent children.
-  pure subroutine node_split(node, child, n_child)
-    type(bb_node), intent(in) :: node
+  !  The children without interior are skipped.
+  pure subroutine node_divide(p, node, ub_iter, T_node, best, q_best, perm_best, ub, T)
+    type(bb_problem), intent(in) :: p
+    !! Problem.
+    type(so3_dfs_node), intent(in) :: node
     !! Node to be divided.
-    type(bb_node), intent(out) :: child(N_BRANCH)
-    !! Children. The upper bound is that of `node`.
-    integer(IK), intent(out) :: n_child
-    !! Number of the children.
-    type(bb_node) :: c
-    real(RK) :: ang(4, 3), rad(4), axis(4)
-    integer(IK) :: ic, step
-    n_child = 0_IK
-    do ic = 0, N_BRANCH - 1
-      c = node
-      c%is_root = .false.
-      do step = 0, 3
-        if (node%is_root .and. step < 3) then
-          c%oct(step + 1) = MERGE(-1_IK, 1_IK, BTEST(ic, step))
-        else
-          call s_bisect(c%ang, c%rad, c%oct, step, .not. BTEST(ic, step), ang, rad, axis)
-          c%ang = ang; c%rad = rad
-        end if
-      end do
-      if (.not. ang_has_interior(c%ang)) cycle
-      n_child = n_child + 1_IK
-      child(n_child) = c
+    integer(IK), intent(in) :: ub_iter
+    !! Maximum number of the iterations of `split_optimize`.
+    real(RK), intent(in) :: T_node(10, p%n, 2)
+    !! Split matrices of `node`. The first element is `RHUGE` if they are not available.
+    real(RK), intent(inout) :: best
+    !! \( -f \) of the best solution.
+    real(RK), intent(inout) :: q_best(4)
+    !! Quaternion of the best solution.
+    integer(IK), intent(inout) :: perm_best(*)
+    !! Permutation of the best solution.
+    real(RK), intent(out) :: ub(SO3_DFS_N_BRANCH)
+    !! Upper bounds of the children. It is `-RHUGE` if the child has no interior.
+    real(RK), intent(out) :: T(10, p%n, 2, SO3_DFS_N_BRANCH)
+    !! Split matrices of the children, in the same form as `T_node`.
+    type(so3_dfs_node) :: child
+    integer(IK) :: ic
+    do ic = 1, SO3_DFS_N_BRANCH
+      ub(ic) = -RHUGE
+      T(:, :, :, ic) = RHUGE
+      child = so3_dfs_child(node, ic)
+      if (.not. so3_dfs_has_interior(child)) cycle
+      call node_evaluate(p, child, ub_iter, T_node, best, q_best, perm_best, T(:, :, :, ic))
+      ub(ic) = child%ub
     end do
-  end subroutine node_split
+  end subroutine node_divide
 
   !---------------------------------------------------------------------
   ! Branch-and-bound, stage 3: bounding
@@ -1002,183 +1079,61 @@ contains
   !| Update the upper bound of a node, and the best solution.
   !
   !  The latter two steps are skipped if the node is pruned by the first upper bound.
-  pure subroutine node_evaluate(p, node, best, q_best, perm_best)
+  pure subroutine node_evaluate(p, node, ub_iter, T_parent, best, q_best, perm_best, T)
     type(bb_problem), intent(in) :: p
     !! Problem.
-    type(bb_node), intent(inout) :: node
+    type(so3_dfs_node), intent(inout) :: node
     !! Node. `ub` is updated.
+    integer(IK), intent(in) :: ub_iter
+    !! Maximum number of the iterations of `split_optimize`.
+    real(RK), intent(in) :: T_parent(10, p%n, 2)
+    !! Split matrices of the parent. The first element is `RHUGE` if they are not available.
     real(RK), intent(inout) :: best
     !! \( -f \) of the best solution.
     real(RK), intent(inout) :: q_best(4)
     !! Quaternion of the best solution.
     integer(IK), intent(inout) :: perm_best(*)
     !! Permutation of the best solution.
-    type(bb_hull) :: hull
-    integer(IK) :: perm(MAX_NMOL)
-    call node_hull(node, hull)
-    node%ub = MIN(node%ub, upper_by_pairs(p, hull))
-    if (is_pruned(p, node, best)) return
-    call bb_update_lower(p, hull%center, best, q_best, perm_best, perm)
-    if (hull%is_valid) node%ub = MIN(node%ub, upper_by_reference(p, hull, perm))
+    real(RK), intent(inout) :: T(10, p%n, 2)
+    !! Split matrices of the node. They are not changed if the last step is skipped.
+    type(so3_cs) :: cs
+    real(RK) :: ub
+    integer(IK) :: perm(p%n)
+    call so3_cs_init(node%ang, node%rad, node%oct, cs)
+    node%ub = MIN(node%ub, upper_by_pairs(p, cs))
+    if (node%ub <= prune_threshold(p, best)) return
+    call bb_update_lower(p, cs%center, best, q_best, perm_best, perm)
+    if (.not. cs%is_valid) return
+    call split_optimize(p, cs, perm, prune_threshold(p, best), ub_iter, T_parent, ub, T)
+    node%ub = MIN(node%ub, ub)
   end subroutine node_evaluate
 
-  !| True if a node has no solution better than the best one by more than the tolerance.
-  pure function is_pruned(p, node, best) result(res)
+  !| Value that the upper bound of a node must exceed. Otherwise, the node is pruned,
+  !  because it has no solution better than the best one by more than the tolerance.
+  pure function prune_threshold(p, best) result(res)
     type(bb_problem), intent(in) :: p
     !! Problem.
-    type(bb_node), intent(in) :: node
-    !! Node.
     real(RK), intent(in) :: best
     !! \( -f \) of the best solution.
-    logical :: res
-    !! True if the node can be discarded.
-    res = node%ub <= -best + p%tol
-  end function is_pruned
-
-  !| Make the convex cone that covers the region of a node, and prepare the bound of quadratic forms.
-  !
-  !  The directions \( (a, b, c) \) of a node form a convex cone, whose extreme rays \( \mathbf{e}_k \) are
-  !  the intersections of two of the six planes. The generators of the cone of \( \mathbf{q} \) are
-  !
-  !  \[ \mathbf{g} = (\cos\alpha, \; \sin\alpha \, \mathbf{e}_k), \qquad
-  !     \alpha = \alpha_1, \, \alpha_2', \qquad \tan\alpha_2' = \frac{\tan\alpha_2}{\rho} \]
-  !
-  !  where \( \alpha = \theta / 2 \) is a half of the rotation angle, and
-  !  \( \rho = \min_k \mathbf{c} \cdot \mathbf{e}_k \) with the center \( \mathbf{c} \).
-  !  Since \( 1 \le \sum_k \mu_k \le 1 / \rho \) for a unit vector \( \sum_k \mu_k \mathbf{e}_k \) with
-  !  \( \mu_k \ge 0 \), the cone contains the whole region.
-  pure subroutine node_hull(node, hull)
-    type(bb_node), intent(in) :: node
-    !! Node.
-    type(bb_hull), intent(out) :: hull
-    !! Cone.
-    real(RK), parameter :: TOL = 16.0_RK * EPSILON(RONE)
-    real(RK), parameter :: MIN_DOT = 1.0E-3_RK
-    integer(IK), parameter :: POSITIVE(3) = 1_IK
-    real(RK) :: h4(4, 6), h(3, 6), e(3, N_RAY), g(4, N_GEN), v(3), c(3), t(2), r, rho
-    integer(IK) :: i, j, k, n_ray_, m
-
-    ! Planes of the three pairs for (a, b, c), i.e. without the signs
-    call ang_to_S(node%ang, POSITIVE, h4(:, 1), h4(:, 2), h4(:, 3), h4(:, 4), h4(:, 5), h4(:, 6))
-    h = h4(2:4, :)
-
-    ! Extreme rays. The tolerance is for not missing a ray; an excess one does not break the bound.
-    n_ray_ = 0_IK
-    do i = 1, 5
-      do j = i + 1, 6
-        v = [h(2, i) * h(3, j) - h(3, i) * h(2, j), &
-             h(3, i) * h(1, j) - h(1, i) * h(3, j), &
-             h(1, i) * h(2, j) - h(2, i) * h(1, j)]
-        r = SQRT(SUM(v**2))
-        if (r < TOL) cycle
-        v = v / r
-        if (SUM(v) < RZERO) v = -v
-        if (ANY(MATMUL(v, h) < -TOL)) cycle
-        do k = 1, n_ray_
-          if (SUM((e(:, k) - v)**2) < TOL**2) exit
-        end do
-        if (k <= n_ray_) cycle
-        n_ray_ = n_ray_ + 1_IK
-        e(:, n_ray_) = v
-      end do
-    end do
-
-    hull%n = 0_IK
-    hull%is_valid = n_ray_ > 0
-    c = RONE
-    if (n_ray_ > 0) c = SUM(e(:, 1:n_ray_), dim=2)
-    c = c / SQRT(SUM(c**2))
-    t = rad_midpoint(node%rad)
-    hull%center = [t(2), t(1) * node%oct * c]
-    if (.not. hull%is_valid) return
-
-    ! Generators on the outer and inner surfaces
-    rho = RONE
-    do k = 1, n_ray_; rho = MIN(rho, DOT_PRODUCT(c, e(:, k))); end do
-    t = [node%rad(3), node%rad(4) * rho]
-    t = t / SQRT(SUM(t**2))
-    m = 0_IK
-    do k = 1, n_ray_
-      m = m + 1_IK; g(:, m) = [t(2), t(1) * node%oct * e(:, k)]
-    end do
-    t = node%rad(1:2)
-    if (t(1) <= RZERO) n_ray_ = 1_IK   ! the inner surface is a point, the identity
-    do k = 1, n_ray_
-      m = m + 1_IK; g(:, m) = [t(2), t(1) * node%oct * e(:, k)]
-    end do
-
-    hull%radius = RZERO
-    do i = 1, m
-      hull%radius = MAX(hull%radius, SQRT(SUM((g(:, i) - hull%center)**2)))
-    end do
-
-    ! Coefficients of the bound
-    do j = 1, m
-      do i = 1, j
-        r = DOT_PRODUCT(g(:, i), g(:, j))
-        if (r < MIN_DOT) then
-          hull%is_valid = .false.; return
-        end if
-        hull%n = hull%n + 1_IK
-        hull%P(hull%n, :) = bilinear(g(:, i), g(:, j)) / r
-      end do
-    end do
-  end subroutine node_hull
-
-  !| Upper bound of a quadratic form on the cone of a node.
-  !
-  !  For \( \mathbf{q} = \sum_k \mu_k \mathbf{g}_k \) with \( \mu_k \ge 0 \),
-  !
-  !  \[ \frac{\mathbf{q}^\top K \mathbf{q}}{\mathbf{q}^\top \mathbf{q}}
-  !     = \frac{\sum_{kl} \mu_k \mu_l \, \mathbf{g}_k^\top K \mathbf{g}_l}
-  !            {\sum_{kl} \mu_k \mu_l \, \mathbf{g}_k \cdot \mathbf{g}_l}
-  !     \le \max_{k \le l} \frac{\mathbf{g}_k^\top K \mathbf{g}_l}{\mathbf{g}_k \cdot \mathbf{g}_l} \]
-  !
-  !  if all of \( \mathbf{g}_k \cdot \mathbf{g}_l \) are positive.
-  pure function hull_max(hull, K) result(res)
-    type(bb_hull), intent(in) :: hull
-    !! Cone. `is_valid` must be true.
-    real(RK), intent(in) :: K(10)
-    !! Packed symmetric matrix.
     real(RK) :: res
-    !! Upper bound.
-    real(RK) :: v(hull%n)
-    integer(IK) :: i
-    v = hull%P(1:hull%n, 1) * K(1)
-    do i = 2, 10
-      v = v + hull%P(1:hull%n, i) * K(i)
-    end do
-    res = MAXVAL(v)
-  end function hull_max
-
-  !| Coefficients \( \mathbf{m} \) that give \( \mathbf{a}^\top K \mathbf{b} = \mathbf{m} \cdot K \)
-  !  for the packed matrix of `build_K`.
-  pure function bilinear(a, b) result(res)
-    real(RK), intent(in) :: a(4)
-    !! Left vector.
-    real(RK), intent(in) :: b(4)
-    !! Right vector.
-    real(RK) :: res(10)
-    !! Coefficients.
-    res = [a(1) * b(1), a(1) * b(2) + a(2) * b(1), a(1) * b(3) + a(3) * b(1), a(1) * b(4) + a(4) * b(1), &
-           a(2) * b(2), a(2) * b(3) + a(3) * b(2), a(2) * b(4) + a(4) * b(2), &
-           a(3) * b(3), a(3) * b(4) + a(4) * b(3), a(4) * b(4)]
-  end function bilinear
+    !! Threshold of the upper bound of \( f \).
+    res = -best + p%tol
+  end function prune_threshold
 
   !| First upper bound of a node: the LAP on the bounds of the pairs.
   !
   !  \[ u_1 = \max_{\sigma} \sum_i \max_s u(K_{i, \sigma(i), s}) \]
   !
-  !  where \( u(K) \) is the smaller of `hull_max` and the largest eigenvalue.
-  pure function upper_by_pairs(p, hull) result(res)
+  !  where \( u(K) \) is the smaller of `so3_cs_upper` and the largest eigenvalue.
+  pure function upper_by_pairs(p, cs) result(res)
     type(bb_problem), intent(in) :: p
     !! Problem.
-    type(bb_hull), intent(in) :: hull
-    !! Cone of the node. Only the eigenvalues are used if `is_valid` is false.
+    type(so3_cs), intent(in) :: cs
+    !! Constraint set of the node. Only the eigenvalues are used if `is_valid` is false.
     real(RK) :: res
     !! Upper bound.
-    real(RK) :: F(MAX_NMOL, MAX_NMOL), v, u, cost
-    integer(IK) :: k, i, j, is, ig, jg, perm_k(MAX_NMOL)
+    real(RK) :: F(p%nmol_max, p%nmol_max), v, u, cost
+    integer(IK) :: k, i, j, is, ig, jg, perm_k(p%nmol_max)
     res = RZERO
     do k = 1, p%nkind
       do j = 1, p%nmol(k)
@@ -1188,52 +1143,204 @@ contains
           do is = 1, p%nsym(k)
             u = p%lam(is, ig, jg)
             if (u <= v) cycle
-            if (hull%is_valid) u = MIN(u, hull_max(hull, p%K(:, is, ig, jg)))
+            if (cs%is_valid) u = MIN(u, so3_cs_upper(cs, p%K(:, is, ig, jg)))
             v = MAX(v, u)
           end do
           F(i, j) = -v
         end do
       end do
-      call xL_root(p%nmol(k), F, cost, perm_k)
+      call xL_root(p%nmol(k), p%nmol_max, F, cost, perm_k)
       res = res - cost
     end do
   end function upper_by_pairs
 
-  !| Second upper bound of a node: the gain from a reference solution.
+  !| Second upper bound of a node for given split matrices, \( u(A, B) \) of the module description.
+  !
+  !  The direction is the opposite of a subgradient of \( u(A, B) \). Let \( \mathbf{m}_0 \) be the coefficients
+  !  that give the maximum of the first term, and \( \mathbf{m}_i \) be those of the molecule \( i \)
+  !  in the optimal assignment. See `so3_cs_argmax`.
+  !
+  !  \[ \Delta A_i = \Delta B_{\sigma(i)} = \mathbf{m}_i - \mathbf{m}_0 \]
+  !
+  !  It is zero if all the terms choose the same rotation.
+  pure subroutine upper_by_split(p, cs, T, ub, dT)
+    type(bb_problem), intent(in) :: p
+    !! Problem.
+    type(so3_cs), intent(in) :: cs
+    !! Constraint set of the node. `is_valid` must be true.
+    real(RK), intent(in) :: T(10, p%n, 2)
+    !! Split matrices, \( A_i \) as `T(:, i, 1)` and \( B_j \) as `T(:, j, 2)`.
+    !! `i` and `j` are counted through all the kinds.
+    real(RK), intent(out) :: ub
+    !! Upper bound.
+    real(RK), intent(out) :: dT(10, p%n, 2)
+    !! Direction in which the bound decreases, in the same form as `T`.
+    real(RK) :: F(p%nmol_max, p%nmol_max), lam(4), V(4, 4), We(40), m0(10), m(10), x, x_max, cost
+    integer(IK) :: k, i, j, is, ig, jg, perm_k(p%nmol_max)
+    m = SUM(T(:, :, 1), 2) + SUM(T(:, :, 2), 2)
+    call so3_cs_argmax(cs, m, ub, m0)
+    call eigh4(m, lam, V, We)
+    if (lam(4) < ub) then
+      ub = lam(4)
+      m0 = so3_cs_bilinear(V(:, 4), V(:, 4))
+    end if
+    do k = 1, p%nkind
+      do j = 1, p%nmol(k)
+        jg = p%off(k) + j
+        do i = 1, p%nmol(k)
+          ig = p%off(k) + i
+          x_max = -RHUGE
+          do is = 1, p%nsym(k)
+            x_max = MAX(x_max, so3_cs_upper(cs, p%K(:, is, ig, jg) - T(:, ig, 1) - T(:, jg, 2)))
+          end do
+          F(i, j) = -x_max
+        end do
+      end do
+      call xL_root(p%nmol(k), p%nmol_max, F, cost, perm_k)
+      ub = ub - cost
+      do i = 1, p%nmol(k)
+        ig = p%off(k) + i; jg = p%off(k) + perm_k(i)
+        x_max = -RHUGE
+        do is = 1, p%nsym(k)
+          call so3_cs_argmax(cs, p%K(:, is, ig, jg) - T(:, ig, 1) - T(:, jg, 2), x, m)
+          if (x <= x_max) cycle
+          x_max = x
+          dT(:, ig, 1) = m - m0
+        end do
+        dT(:, jg, 2) = dT(:, ig, 1)
+      end do
+    end do
+  end subroutine upper_by_split
+
+  !| Minimize `upper_by_split` with respect to the split matrices, until the node is pruned.
+  !
+  !  1. Start from `split_reference`, or from the mean of it and the matrices of the parent
+  !     if the latter gives the smaller bound. The matrices of the parent are for the whole region of the
+  !     parent, and `split_reference` is for the center of the node. Their mean is usually better than both.
+  !  2. Move along the direction of `upper_by_split` with the step of Polyak,
+  !     \( ( u - u_{\mathrm{target}} ) / \lVert \Delta \rVert^2 \), where \( u_{\mathrm{target}} \) is the
+  !     threshold of the pruning. If the direction has a negative component along the last one,
+  !     a part of the last one is added for avoiding zigzags
+  !     (P. M. Camerini, L. Fratta and F. Maffioli, Math. Program. Study 3, 26 (1975)).
+  !  3. Stop if the bound is not larger than the target, or if it is not expected to reach the target in
+  !     the rest of the iterations at the present rate.
+  !
+  !  The bound does not decrease monotonically, so the best one is returned.
+  pure subroutine split_optimize(p, cs, perm, target, max_iter, T_parent, ub, T)
+    type(bb_problem), intent(in) :: p
+    !! Problem.
+    type(so3_cs), intent(in) :: cs
+    !! Constraint set of the node. `is_valid` must be true.
+    integer(IK), intent(in) :: perm(p%n)
+    !! Best permutation at the center, 1-based within the kind.
+    real(RK), intent(in) :: target
+    !! Value with which the node is pruned.
+    integer(IK), intent(in) :: max_iter
+    !! Maximum number of the iterations. If it is not positive, only the bound of `split_reference` is computed.
+    real(RK), intent(in) :: T_parent(10, p%n, 2)
+    !! Split matrices of the parent. The first element is `RHUGE` if they are not available.
+    real(RK), intent(out) :: ub
+    !! Upper bound.
+    real(RK), intent(out) :: T(10, p%n, 2)
+    !! Split matrices that give `ub`.
+    real(RK), parameter :: DEFLECTION = 1.5_RK
+    real(RK) :: Tx(10, p%n, 2), dT(10, p%n, 2), dx(10, p%n, 2), dl(10, p%n, 2), x, last, nrm, T_max
+    integer(IK) :: it
+    call split_reference(p, cs, perm, T)
+    call upper_by_split(p, cs, T, ub, dT)
+    if (max_iter < 1 .or. ub <= target) return
+    T_max = SPLIT_MAX_GROWTH * MAX(p%scale, MAXVAL(ABS(T)))
+    if (T_parent(1, 1, 1) < RHUGE) then
+      Tx = 0.5_RK * (T + T_parent)
+      call upper_by_split(p, cs, Tx, x, dx)
+      if (x < ub) then
+        ub = x; T = Tx; dT = dx
+      end if
+    end if
+    Tx = T; x = ub; last = ub; dl = RZERO; nrm = RZERO
+    do it = 1, max_iter
+      if (ub <= target) exit
+      if (nrm > RZERO) dT = dT + MAX(RZERO, -DEFLECTION * SUM(dl * dT) / nrm) * dl
+      nrm = SUM(dT**2)
+      if (nrm <= EPSILON(RONE)) exit   ! all the terms choose the same rotation
+      dl = dT
+      Tx = Tx + (x - target) / nrm * dT
+      if (MAXVAL(ABS(Tx)) > T_max) exit
+      call upper_by_split(p, cs, Tx, x, dT)
+      if (x < ub) then
+        ub = x; T = Tx
+      end if
+      if (it == 1) last = ub
+      if (MODULO(it, SPLIT_CHECK) /= 0) cycle
+      if ((last - ub) * (max_iter - it) < (ub - target) * SPLIT_CHECK) exit
+      last = ub
+    end do
+  end subroutine split_optimize
+
+  !| Second upper bound of a region, for testing `split_optimize` without the search.
+  !
+  !  The search does not show an error of the bound if AO finds the best solution by chance,
+  !  so the bound should be compared with the values of \( f \) in the region.
+  pure subroutine so3_bb_region_bound(q, W, node, target, ub_iter, T_parent, ub, T)
+    integer(IK), intent(in) :: q(*)
+    !! Parameter block of the problem, `so3_bb%q`.
+    real(RK), intent(in) :: W(*)
+    !! Real state of the search, initialized by `so3_bb_setup`.
+    type(so3_dfs_node), intent(in) :: node
+    !! Region.
+    real(RK), intent(in) :: target
+    !! Value of \( f \) at which the iterations are stopped.
+    integer(IK), intent(in) :: ub_iter
+    !! Maximum number of the iterations.
+    real(RK), intent(in) :: T_parent(10, q(2), 2)
+    !! Split matrices of the parent. The first element is `RHUGE` if they are not available.
+    real(RK), intent(out) :: ub
+    !! Upper bound of \( f \) in the region. It is `RHUGE` if the region is too large.
+    real(RK), intent(out) :: T(10, q(2), 2)
+    !! Split matrices that give `ub`.
+    type(bb_problem) :: p
+    type(so3_cs) :: cs
+    real(RK) :: best, q_best(4)
+    integer(IK) :: perm(q(2)), perm_best(q(2))
+    ub = RHUGE
+    T = RHUGE
+    call bb_prepare(q, W, p)
+    call so3_cs_init(node%ang, node%rad, node%oct, cs)
+    if (.not. cs%is_valid) return
+    best = RZERO
+    call bb_update_lower(p, cs%center, best, q_best, perm_best, perm)
+    call split_optimize(p, cs, perm, target, ub_iter, T_parent, ub, T)
+  end subroutine so3_bb_region_bound
+
+  !| Split matrices made from the best solution at the center of a node, the reference.
   !
   !  The positions are relabeled so that the reference permutation is the identity. Let \( K^0_{ij} \) be
-  !  \( K_{ijs} \) with the best \( s \) at the center of the node. For any matrices \( U_i \),
+  !  \( K_{ijs} \) with the best \( s \) at the center of the node. The matrices are
   !
-  !  \[ \sum_i K_{i, \sigma(i), s} = \sum_i K^0_{ii} + \sum_i D_{i, \sigma(i), s}, \qquad
+  !  \[ A_i = U_i, \qquad B_j = K^0_{jj} - U_j \]
+  !
+  !  with \( U_i \) of `reference_potential`. Then, \( \sum_i A_i + \sum_j B_j = \sum_i K^0_{ii} \)
+  !  is the matrix of the reference, and the other term of `upper_by_split` is the gain from the reference,
+  !
+  !  \[ \sum_i K_{i, \sigma(i), s} - \sum_i K^0_{ii} = \sum_i D_{i, \sigma(i), s}, \qquad
   !     D_{ijs} = K_{ijs} - K^0_{jj} - U_i + U_j \]
   !
-  !  because \( \sigma \) is a permutation. The first term does not depend on \( \sigma \),
-  !  and the second one is bounded by an LAP in the same way as `upper_by_pairs`:
-  !
-  !  \[ u_2 = u\left( \sum_i K^0_{ii} \right)
-  !     + \max_{\sigma} \sum_i \max_s u( D_{i, \sigma(i), s} ) \]
-  !
-  !  The LAP gives zero if the reference is the best everywhere in the node. Then, \( u_2 \) is not larger
+  !  The LAP gives zero if the reference is the best everywhere in the node. Then, the bound is not larger
   !  than the largest eigenvalue for the reference, which is the value of a solution, and the node is
   !  pruned. The search would not terminate with `upper_by_pairs` only, because its error is proportional
   !  to the size of the node, whereas the decrease of \( f \) around the optimum is quadratic.
-  !
-  !  \( U_i \) is given by `reference_potential` to make \( u_2 \) small.
-  pure function upper_by_reference(p, hull, perm) result(res)
+  pure subroutine split_reference(p, cs, perm, T)
     type(bb_problem), intent(in) :: p
     !! Problem.
-    type(bb_hull), intent(in) :: hull
-    !! Cone of the node. `is_valid` must be true.
-    integer(IK), intent(in) :: perm(MAX_NMOL)
+    type(so3_cs), intent(in) :: cs
+    !! Constraint set of the node.
+    integer(IK), intent(in) :: perm(p%n)
     !! Permutation of the reference, 1-based within the kind. It must be the best one at the center.
-    real(RK) :: res
-    !! Upper bound.
-    real(RK) :: F(MAX_NMOL, MAX_NMOL), K0(10, MAX_NMOL, MAX_NMOL), U(10, MAX_NMOL), K_sum(10), m(10)
-    real(RK) :: lam(4), V(4, 4), We(40), x, x_max, cost
-    integer(IK) :: k, i, j, is, ig, jg, perm_k(MAX_NMOL)
-    res = RZERO
-    K_sum = RZERO
-    m = bilinear(hull%center, hull%center)
+    real(RK), intent(out) :: T(10, p%n, 2)
+    !! Split matrices, in the same form as those of `upper_by_split`.
+    real(RK) :: F(p%nmol_max, p%nmol_max), K0(10, p%nmol_max, p%nmol_max), U(10, p%nmol_max), m(10), x, x_max
+    integer(IK) :: k, i, j, is, ig, jg
+    m = so3_cs_bilinear(cs%center, cs%center)
     do k = 1, p%nkind
       do j = 1, p%nmol(k)
         jg = p%off(k) + perm(p%off(k) + j)
@@ -1248,28 +1355,17 @@ contains
           end do
           F(i, j) = -x_max
         end do
-        K_sum = K_sum + K0(:, j, j)
       end do
-      call reference_potential(p%nmol(k), F, K0, p%scale, hull%radius, U)
+      call reference_potential(p%nmol(k), p%nmol_max, F, K0, p%scale, cs%radius, U)
       do j = 1, p%nmol(k)
         jg = p%off(k) + perm(p%off(k) + j)
-        do i = 1, p%nmol(k)
-          ig = p%off(k) + i
-          x_max = -RHUGE
-          do is = 1, p%nsym(k)
-            x_max = MAX(x_max, hull_max(hull, p%K(:, is, ig, jg) - K0(:, j, j) - U(:, i) + U(:, j)))
-          end do
-          F(i, j) = -x_max
-        end do
+        T(:, p%off(k) + j, 1) = U(:, j)
+        T(:, jg, 2) = K0(:, j, j) - U(:, j)
       end do
-      call xL_root(p%nmol(k), F, cost, perm_k)
-      res = res - cost
     end do
-    call eigh4(K_sum, lam, V, We)
-    res = res + MIN(lam(4), hull_max(hull, K_sum))
-  end function upper_by_reference
+  end subroutine split_reference
 
-  !| Matrices \( U_i \) of `upper_by_reference`.
+  !| Matrices \( U_i \) of `split_reference`.
   !
   !  They are the solution of the weighted least squares
   !
@@ -1284,24 +1380,26 @@ contains
   !
   !  The normal equations have the Laplacian of the graph with the weights \( w_{ij} + w_{ji} \). It is
   !  solved by elimination with \( U_1 = 0 \), where the diagonal is always minus the sum of the others.
-  pure subroutine reference_potential(n, F, K0, scale, radius, U)
+  pure subroutine reference_potential(n, ld, F, K0, scale, radius, U)
     integer(IK), intent(in) :: n
     !! Number of the molecules of the kind.
-    real(RK), intent(in) :: F(MAX_NMOL, MAX_NMOL)
+    integer(IK), intent(in) :: ld
+    !! Leading dimension of `F` and `K0`, `n` or more.
+    real(RK), intent(in) :: F(ld, n)
     !! Cost matrix at the center of the node. The identity must be the best assignment.
-    real(RK), intent(in) :: K0(10, MAX_NMOL, MAX_NMOL)
+    real(RK), intent(in) :: K0(10, ld, n)
     !! \( K^0_{ij} \).
     real(RK), intent(in) :: scale
     !! Typical value of `F`.
     real(RK), intent(in) :: radius
     !! Size of the node.
-    real(RK), intent(out) :: U(10, MAX_NMOL)
+    real(RK), intent(out) :: U(10, n)
     !! \( U_i \).
-    real(RK) :: wt(MAX_NMOL, MAX_NMOL), L(MAX_NMOL, MAX_NMOL), y(MAX_NMOL), cost, a
-    integer(IK) :: i, j, perm_k(MAX_NMOL)
+    real(RK) :: wt(n, n), L(n, n), y(n), cost, a
+    integer(IK) :: i, j, perm_k(n)
     U = RZERO
     if (n < 2 .or. scale <= RZERO) return
-    call xL_root(n, F, cost, perm_k, y)
+    call xL_root(n, ld, F, cost, perm_k, y)
     do j = 1, n
       do i = 1, n
         wt(i, j) = (MAX(RZERO, F(i, j) - F(i, i) + y(i) - y(j)) / scale + radius + EPSILON(RONE))**(-2)
@@ -1335,7 +1433,7 @@ contains
   !
   !  AO repeats `ao_step` until the value is not improved. The permutation of the first step is also
   !  returned. It is the best one at the starting point, and is used as the reference of
-  !  `upper_by_reference`.
+  !  `split_reference`.
   pure subroutine bb_update_lower(p, q_start, best, q_best, perm_best, perm)
     type(bb_problem), intent(in) :: p
     !! Problem.
@@ -1347,10 +1445,10 @@ contains
     !! Quaternion of the best solution.
     integer(IK), intent(inout) :: perm_best(*)
     !! Permutation of the best solution.
-    integer(IK), intent(out) :: perm(MAX_NMOL)
+    integer(IK), intent(out) :: perm(p%n)
     !! Best permutation at `q_start`, 1-based within the kind.
     real(RK) :: q_cur(4), q_new(4), val, val_prev
-    integer(IK) :: it, perm_cur(MAX_NMOL)
+    integer(IK) :: it, perm_cur(p%n)
     q_cur = q_start
     val_prev = -RHUGE
     do it = 1, MAX_AO
@@ -1359,7 +1457,7 @@ contains
       if (val > -best) then
         best = -val
         q_best = q_new
-        perm_best(1:p%n) = perm_cur(1:p%n)
+        perm_best(1:p%n) = perm_cur
       end if
       if (val <= val_prev + p%tol) exit
       val_prev = val
@@ -1373,15 +1471,15 @@ contains
     !! Problem.
     real(RK), intent(in) :: q_cur(4)
     !! Unit quaternion at which the LAP is solved.
-    integer(IK), intent(out) :: perm(MAX_NMOL)
+    integer(IK), intent(out) :: perm(p%n)
     !! Permutation, 1-based within the kind.
     real(RK), intent(out) :: q_new(4)
     !! Best quaternion for the assignment.
     real(RK), intent(out) :: val
     !! Value of the solution, \( \sum_i \mathbf{q}^\top K_{i, \sigma(i), s_i} \mathbf{q} \) at `q_new`.
-    real(RK) :: F(MAX_NMOL, MAX_NMOL), K_sum(10), m(10), v, u, lam(4), Vec(4, 4), We(40)
-    integer(IK) :: k, i, j, is, ig, jg, is_best(MAX_NMOL, MAX_NMOL), perm_k(MAX_NMOL)
-    m = bilinear(q_cur, q_cur)
+    real(RK) :: F(p%nmol_max, p%nmol_max), K_sum(10), m(10), v, u, lam(4), Vec(4, 4), We(40)
+    integer(IK) :: k, i, j, is, ig, jg, is_best(p%nmol_max, p%nmol_max), perm_k(p%nmol_max)
+    m = so3_cs_bilinear(q_cur, q_cur)
     K_sum = RZERO
     perm = 0_IK
     do k = 1, p%nkind
@@ -1399,7 +1497,7 @@ contains
           F(i, j) = -v
         end do
       end do
-      call xL_root(p%nmol(k), F, v, perm_k)
+      call xL_root(p%nmol(k), p%nmol_max, F, v, perm_k)
       do i = 1, p%nmol(k)
         ig = p%off(k) + i; j = perm_k(i)
         perm(ig) = j
@@ -1412,110 +1510,102 @@ contains
   end subroutine ao_step
 
   !---------------------------------------------------------------------
-  ! Branch-and-bound, stage 4: stack and pruning
-  !---------------------------------------------------------------------
-
-  !| Push the children that are not pruned, so that the one with the largest upper bound is popped first.
-  !
-  !  The stack is extended if necessary.
-  pure subroutine stack_push(p, child, n_child, best, stack, n_stack)
-    type(bb_problem), intent(in) :: p
-    !! Problem.
-    type(bb_node), intent(in) :: child(N_BRANCH)
-    !! Children.
-    integer(IK), intent(in) :: n_child
-    !! Number of the children.
-    real(RK), intent(in) :: best
-    !! \( -f \) of the best solution.
-    type(bb_node), allocatable, intent(inout) :: stack(:)
-    !! Stack.
-    integer(IK), intent(inout) :: n_stack
-    !! Number of the nodes in the stack.
-    type(bb_node), allocatable :: larger(:)
-    integer(IK) :: i, j, base
-    if (n_stack + n_child > SIZE(stack)) then
-      allocate (larger(2 * SIZE(stack) + n_child))
-      larger(1:n_stack) = stack(1:n_stack)
-      call MOVE_ALLOC(larger, stack)
-    end if
-    base = n_stack
-    do i = 1, n_child
-      if (is_pruned(p, child(i), best)) cycle
-      j = n_stack
-      do while (j > base)
-        if (stack(j)%ub <= child(i)%ub) exit
-        stack(j + 1) = stack(j)
-        j = j - 1
-      end do
-      stack(j + 1) = child(i)
-      n_stack = n_stack + 1_IK
-    end do
-  end subroutine stack_push
-
-  !---------------------------------------------------------------------
   ! Branch-and-bound
   !---------------------------------------------------------------------
 
   !| Depth-first branch-and-bound over SO(3).
   !
   !  1. Setup: compute \( K_{ijs} \) (`bb_prepare`), and obtain the initial lower bound by AO
-  !     (`bb_initial_solution`). Push the root.
-  !  2. Pop a node. Discard it if it is pruned. Otherwise, divide it into 16 (`node_split`).
-  !  3. Update the upper bound of each child and the lower bound (`node_evaluate`), and push the children
-  !     that are not pruned (`stack_push`).
+  !     (`bb_initial_solution`). Push the root (`so3_dfs_init`).
+  !  2. Take the next node that is not pruned (`so3_dfs_top`).
+  !  3. Divide it into 16, and update the upper bound of each child and the lower bound (`node_divide`).
+  !     Push the children (`so3_dfs_push`).
   !  4. Repeat 2 and 3 until the stack is empty.
   !
-  !  See the module description for the nodes and the bounds. The depth of the tree is not limited.
+  !  See the module description for the nodes, the bounds and the stack.
   !
   !  If the search is stopped by `max_iter`, the result is the best solution found so far, and
-  !  `so3_bb_is_exact` returns false. Nothing is searched if the number of the molecules is not between 1
-  !  and `MAX_NMOL`.
-  pure subroutine so3_cuf_bb(q, W, S, max_iter)
+  !  `so3_bb_is_done` returns false. The next call resumes the search, where AO of the step 1 is skipped.
+  !  Nothing is done if the search has been finished.
+  !
+  !  The number of the molecules is not limited.
+  !  If there are no molecules, the search is finished without dividing a node.
+  pure subroutine so3_cuf_bb(q, W, S, max_iter, ao_start, ub_iter)
     integer(IK), intent(in)           :: q(*)
     !! Parameter block of the problem, `so3_bb%q`.
     real(RK), intent(inout)           :: W(*)
-    !! Real state of the search, initialized by `so3_bb_setup`. The best value and quaternion are updated.
+    !! Real state of the search, initialized by `so3_bb_setup`.
     integer(IK), intent(inout)        :: S(*)
     !! Integer state of the search, initialized by `so3_bb_setup`.
     integer(IK), intent(in), optional :: max_iter
-    !! Maximum number of the nodes to be divided. The default is `HUGE(max_iter)`, i.e. not limited.
-    type(bb_problem) :: p
-    type(bb_node) :: node, child(N_BRANCH)
-    type(bb_node), allocatable :: stack(:)
-    integer(IK) :: n, iq, i, n_stack, n_child, n_nodes, max_nodes
+    !! Maximum number of the nodes to be divided in this call.
+    !! The default is `HUGE(max_iter)`, i.e. not limited.
+    integer(IK), intent(in), optional :: ao_start
+    !! Set of starting points of the initial AO, one of `SO3_AO_START_*`. See `mod_so3_ao`.
+    !! The default is `SO3_AO_START_OCTAHEDRAL`, which is also used for any other value.
+    !! It changes the initial lower bound, and does not change the exactness.
+    !! It is ignored if the search is resumed.
+    integer(IK), intent(in), optional :: ub_iter
+    !! Maximum number of the iterations of the upper bound of a node, `split_optimize`.
+    !! The default is `SPLIT_MAX_ITER`. The larger it is, the fewer the nodes are, and the longer
+    !! the time per node is. The bound is not iterated if it is zero or less.
+    !! It does not change the exactness.
+    type(bb_problem)                  :: p
+    type(so3_dfs_node)                :: node
+    real(RK), allocatable             :: T_node(:, :, :), T(:, :, :, :)
+    real(RK)                          :: ub(SO3_DFS_N_BRANCH)
+    integer(IK)                       :: n, iq, is, ic, it, l, iw, n_iter, max_nodes, start, max_split
 
     n = q(QI_TNMOL)
-    S(n + 1:n + 3) = 0_IK
-    if (n < 1 .or. n > MAX_NMOL) return
+    if (n < 1) S(n + S_STATUS) = STATUS_DONE
+    if (S(n + S_STATUS) == STATUS_DONE) return
     max_nodes = HUGE(max_nodes)
     if (PRESENT(max_iter)) max_nodes = max_iter
+    start = SO3_AO_START_OCTAHEDRAL
+    if (PRESENT(ao_start)) start = ao_start
+    max_split = SPLIT_MAX_ITER
+    if (PRESENT(ub_iter)) max_split = ub_iter
     iq = w_quat(q)
+    is = w_stack(q)
+    it = n + S_STACK
 
     call bb_prepare(q, W, p)
-    call bb_initial_solution(p, W(W_UPPERBOUND), W(iq:iq + 3), S)
-    allocate (stack(INIT_STACK))
-    stack(1) = node_root()
-    n_stack = 1_IK
-    n_nodes = 0_IK
+    if (S(n + S_STATUS) == STATUS_INIT) then
+      call bb_initial_solution(p, start, W(W_UPPERBOUND), W(iq:iq + 3), S)
+      call so3_dfs_init(W(is), S(it))
+      S(n + S_STATUS) = STATUS_RUN
+    end if
 
-    do while (n_stack > 0)
-      node = stack(n_stack)
-      if (is_pruned(p, node, W(W_UPPERBOUND))) then
-        n_stack = n_stack - 1_IK
+    allocate (T_node(10, n, 2), T(10, n, 2, SO3_DFS_N_BRANCH))
+    n_iter = 0_IK
+    do
+      call so3_dfs_top(prune_threshold(p, W(W_UPPERBOUND)), W(is), S(it), node, ic)
+      if (so3_dfs_is_empty(S(it))) then
+        S(n + S_STATUS) = STATUS_DONE
+        exit
+      end if
+      if (n_iter >= max_nodes) exit
+      call so3_dfs_visit(ic, W(is), S(it))
+      if (so3_dfs_is_full(S(it))) then
+        S(n + S_CUT) = 1_IK
         cycle
       end if
-      if (n_nodes >= max_nodes) exit
-      n_stack = n_stack - 1_IK
-      n_nodes = n_nodes + 1_IK
-      call node_split(node, child, n_child)
-      do i = 1, n_child
-        call node_evaluate(p, child(i), W(W_UPPERBOUND), W(iq:iq + 3), S)
-      end do
-      call stack_push(p, child, n_child, W(W_UPPERBOUND), stack, n_stack)
+      n_iter = n_iter + 1_IK
+      S(n + S_NODES) = S(n + S_NODES) + 1_IK
+      ! Split matrices of the node. The root does not have them
+      l = so3_dfs_level(S(it))
+      T_node = RHUGE
+      if (l >= 2 .and. l <= SPLIT_MAX_LEVEL + 1) then
+        iw = w_split(q) + split_level_size(n) * (l - 2) + 20 * n * (ic - 1)
+        T_node = RESHAPE(W(iw:iw + 20 * n - 1), [10_IK, n, 2_IK])
+      end if
+      call node_divide(p, node, max_split, T_node, W(W_UPPERBOUND), W(iq:iq + 3), S, ub, T)
+      if (l <= SPLIT_MAX_LEVEL) then
+        iw = w_split(q) + split_level_size(n) * (l - 1)
+        W(iw:iw + split_level_size(n) - 1) = RESHAPE(T, [split_level_size(n)])
+      end if
+      call so3_dfs_push(node, ub, W(is), S(it))
     end do
-
-    S(n + 1) = n_nodes
-    S(n + 2:n + 3) = MERGE(1_IK, 0_IK, n_stack == 0)
   end subroutine so3_cuf_bb
 
 end module mod_so3_bb

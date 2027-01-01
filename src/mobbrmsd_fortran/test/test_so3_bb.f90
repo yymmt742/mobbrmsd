@@ -7,10 +7,15 @@
 !  3. The search agrees with the enumeration of all the permutations, for one to three kinds.
 !  4. The search agrees with that over the permutations by `mod_bb_list`.
 !  5. The search finds the permutation and the rotation that were applied to the reference.
-!  6. The search is stopped by `max_iter`, and the best solution is taken over by the next search.
+!  6. The search is stopped by `max_iter` and resumed, even from the copies of the state.
+!     The result is identical to that of the search without a stop.
 !  7. Degenerate coordinates do not break the search.
-!  8. A problem with too many molecules is not searched.
+!  8. The number of the molecules is not limited. A problem without molecules is finished at once.
 !  9. A kind with symmetry operations is solved. The value is checked by `test_so3_bb_exact`.
+! 10. The solution is the same for every set of starting points of the initial AO.
+! 11. The solution does not depend on `ub_iter`, and the nodes are reduced by it.
+! 12. The upper bound of a region is not smaller than \( f \) in the region, for any split matrices.
+!     The comparison of the solutions does not show an error of the bound if AO finds the best solution.
 !
 !  Every solution is also checked by `check_solution`, i.e. the permutation and the rotation must
 !  reproduce the best value.
@@ -18,8 +23,10 @@
 program test_so3_bb
   use mod_params, only: IK, RK, RZERO, RONE, RHUGE
   use mod_dimspec_functions, only: D
-  use mod_constrained_rotation, only: build_K
+  use mod_constrained_rotation, only: build_K, qtKq
   use mod_eigh4, only: eigh4
+  use mod_so3_axis, only: ang_to_S
+  use mod_so3_dfs, only: so3_dfs_node, so3_dfs_root, so3_dfs_child, so3_dfs_has_interior, SO3_DFS_N_BRANCH
   use mod_so3_bb
   use mod_bb_list, only: bb_list, bb_list_init, bb_list_memsize, bb_list_setup, bb_list_run, &
                          bb_list_destroy, bb_list_INDEX_TO_UPPERBOUND
@@ -93,11 +100,32 @@ program test_so3_bb
   call u%init('so3_cuf_bb: limit of the nodes')
   call test_max_iter()
 
+  call u%init('so3_cuf_bb: stop and resume')
+  call test_resume([6], [1])
+  call test_resume([4, 3], [1, 2])
+
+  call u%init('so3_cuf_bb: starting points of the initial AO')
+  call test_ao_start()
+
+  call u%init('so3_cuf_bb: iterations of the upper bound')
+  call test_ub_iter([5], [1])
+  call test_ub_iter([3, 3], [2, 1])
+
+  call u%init('so3_bb_region_bound')
+  call test_region_bound([4], [1])
+  call test_region_bound([2, 3], [2, 1])
+
   call u%init('so3_cuf_bb: degenerate coordinates')
   call test_degenerate()
 
-  call u%init('so3_cuf_bb: unsupported problems')
-  call test_unsupported()
+  call u%init('so3_cuf_bb: number of the molecules')
+  call test_known_solution([21], [1])
+  call test_known_solution([50], [1])
+  call test_known_solution([3, 30], [2, 1])
+  call test_no_molecules()
+
+  call u%init('so3_cuf_bb: symmetry operations')
+  call test_symmetry()
 
   call u%finish_and_terminate()
 
@@ -304,10 +332,11 @@ contains
     call u%assert_true(ALLOCATED(b%q), 'q allocated')
     call u%assert_equal(13_IK, SIZE(b%q, kind=IK), 'size of q')
     call u%assert_true(ALL(b%q == [2, 7, 23, 5, 3, 1, 2, 4, 2, 4, 3, 2, 1]), 'contents of q')
-    ! 1 + 5 * 5 * (1 + 9) + 2 * 2 * (1 + 9 * 2) + 4
-    call u%assert_equal(331_IK, so3_bb_memsize(b%q), 'memsize')
-    ! 7 + 3
-    call u%assert_equal(10_IK, so3_bb_statsize(b%q), 'statsize')
+    ! 1 + 5 * 5 * (1 + 9) + 2 * 2 * (1 + 9 * 2) + 4, and the stack
+    call u%assert_equal(331_IK + 32_IK * (DIGITS(RONE) + 1_IK) + 20_IK * 7_IK * 16_IK * 5_IK, &
+                        so3_bb_memsize(b%q), 'memsize')
+    ! 7 + 7
+    call u%assert_equal(14_IK, so3_bb_statsize(b%q), 'statsize')
 
     ! The previous block is discarded
     call so3_bb_init(b, 1_IK, spec(1:1))
@@ -433,6 +462,7 @@ contains
       m0 = m0 + nmol(k)
     end do
     call u%assert_almost_equal(RZERO, MAXVAL(ABS(so3_bb_rotation(p%b%q, p%W) - R)), 'rotation', place=place)
+    call u%assert_true(so3_bb_is_exact(p%b%q, p%S), 'known, exact')
     call check_solution(p, 'known')
   end subroutine test_known_solution
 
@@ -440,7 +470,7 @@ contains
   ! State of the search
   !---------------------------------------------------------------------
 
-  !| Search with the limit of the nodes, followed by that without it.
+  !| Search with the limit of the nodes, followed by the rest without it.
   subroutine test_max_iter()
     type(problem) :: p, r
     real(RK) :: v0
@@ -459,18 +489,254 @@ contains
 
       v0 = so3_bb_upperbound(p%b%q, p%W)
       call so3_cuf_bb(p%b%q, p%W, p%S)
-      call u%assert_true(so3_bb_is_done(p%b%q, p%S), 'searched again')
+      call u%assert_true(so3_bb_is_done(p%b%q, p%S), 'resumed')
       call u%assert_true(so3_bb_upperbound(p%b%q, p%W) <= v0, 'not worse than before')
       call u%assert_almost_equal(so3_bb_upperbound(r%b%q, r%W), so3_bb_upperbound(p%b%q, p%W), &
                                  'same as the search without the limit', place=place)
-      call check_solution(p, 'searched again')
+      call check_solution(p, 'resumed')
 
-      ! The solution on entry is kept although no better one is found
-      call so3_cuf_bb(p%b%q, p%W, p%S, max_iter=0_IK)
+      ! Nothing is done after the end of the search
+      call so3_cuf_bb(p%b%q, p%W, p%S)
+      call u%assert_true(ALL(p%S == r%S), 'finished search is not repeated')
+
+      ! Only the initial solution is obtained
+      call solve(p, max_iter=0_IK)
       call u%assert_equal(0_IK, so3_bb_n_nodes(p%b%q, p%S), 'max_iter = 0')
+      call u%assert_false(so3_bb_is_done(p%b%q, p%S), 'max_iter = 0, not done')
+      call u%assert_true(so3_bb_upperbound(p%b%q, p%W) < RZERO, 'max_iter = 0, AO')
       call check_solution(p, 'max_iter = 0')
     end do
   end subroutine test_max_iter
+
+  !| The search is stopped at every `step` nodes, and resumed from the copies of `W` and `S`.
+  !
+  !  The copies are made in new arrays, and the original ones are destroyed.
+  !  The results must be identical to those without a stop, including all the bits of the best value.
+  subroutine test_resume(nmol, napm)
+    integer(IK), intent(in) :: nmol(:)
+    !! Number of the molecules of each kind.
+    integer(IK), intent(in) :: napm(:)
+    !! Number of the atoms per molecule of each kind.
+    type(problem) :: p, r
+    real(RK), allocatable :: W(:)
+    integer(IK), allocatable :: S(:)
+    integer(IK), parameter :: step(3) = [1_IK, 7_IK, 50_IK]
+    integer(IK) :: i, n_call
+    call make_problem(p, nmol, napm)
+    r = p
+    call solve(r)
+    call u%assert_true(so3_bb_is_exact(r%b%q, r%S), 'without a stop')
+    do i = 1, SIZE(step)
+      call so3_bb_setup(p%b%q, p%W, p%S, p%X, p%Y)
+      n_call = 0
+      do while (.not. so3_bb_is_done(p%b%q, p%S))
+        W = p%W; S = p%S
+        p%W = -99.0_RK; p%S = -99_IK
+        call so3_cuf_bb(p%b%q, W, S, max_iter=step(i))
+        p%W = W; p%S = S
+        n_call = n_call + 1
+        if (n_call > so3_bb_n_nodes(r%b%q, r%S) + 1) exit
+      end do
+      call u%assert_true(so3_bb_is_exact(p%b%q, p%S), 'resumed, exact')
+      call u%assert_equal((so3_bb_n_nodes(r%b%q, r%S) + step(i) - 1) / step(i), n_call, 'number of the calls')
+      call u%assert_true(ALL(p%S == r%S), 'same permutation and number of the nodes')
+      call u%assert_true(so3_bb_upperbound(p%b%q, p%W) == so3_bb_upperbound(r%b%q, r%W), 'same value')
+      call u%assert_true(ALL(so3_bb_rotation(p%b%q, p%W) == so3_bb_rotation(r%b%q, r%W)), 'same rotation')
+      call check_solution(p, 'resumed')
+    end do
+  end subroutine test_resume
+
+  !| Every set of starting points gives the same solution, and a wider set gives a better initial one.
+  subroutine test_ao_start()
+    type(problem) :: p
+    real(RK) :: v_init(0:4), v
+    integer(IK) :: i, k
+    do i = 1, 5
+      call make_problem(p, [7], [1])
+      call solve(p)
+      v = so3_bb_upperbound(p%b%q, p%W)
+      do k = 0, 4   ! 4 is not one of the sets
+        call so3_bb_setup(p%b%q, p%W, p%S, p%X, p%Y)
+        call so3_cuf_bb(p%b%q, p%W, p%S, max_iter=0_IK, ao_start=k)
+        v_init(k) = so3_bb_upperbound(p%b%q, p%W)
+        call check_solution(p, 'initial solution')
+        call so3_cuf_bb(p%b%q, p%W, p%S)
+        call u%assert_true(so3_bb_is_exact(p%b%q, p%S), 'exact for every set')
+        call u%assert_almost_equal(v, so3_bb_upperbound(p%b%q, p%W), 'same value for every set', place=place)
+      end do
+      ! The single point and the 12 points are included in the larger sets
+      call u%assert_true(v_init(SO3_AO_START_TETRAHEDRAL) <= v_init(SO3_AO_START_SINGLE), '12 points vs 1')
+      call u%assert_true(v_init(SO3_AO_START_OCTAHEDRAL) <= v_init(SO3_AO_START_TETRAHEDRAL), '24 points vs 12')
+      call u%assert_true(v_init(SO3_AO_START_ICOSAHEDRAL) <= v_init(SO3_AO_START_TETRAHEDRAL), '60 points vs 12')
+      call u%assert_true(v_init(4) == v_init(SO3_AO_START_OCTAHEDRAL), 'default for the other values')
+    end do
+  end subroutine test_ao_start
+
+  !| The upper bound of a region is not smaller than \( f \) at the rotations in the region.
+  !
+  !  The region contains the best rotation or a random one. The split matrices of the parent
+  !  are those of the larger region, or random ones, for which the bound must also be valid.
+  subroutine test_region_bound(nmol, napm)
+    integer(IK), intent(in) :: nmol(:)
+    !! Number of the molecules of each kind.
+    integer(IK), intent(in) :: napm(:)
+    !! Number of the atoms per molecule of each kind.
+    integer(IK), parameter :: MAX_DEPTH = 7_IK
+    type(problem) :: p
+    type(so3_dfs_node) :: node
+    real(RK) :: qt(4), f, ub(3), scale, gap(2, MAX_DEPTH), K(10), lam(4), V(4, 4), We(40), R(3, 3)
+    real(RK), allocatable :: T_par(:, :, :), T_rnd(:, :, :), T(:, :, :)
+    integer(IK) :: trial, i, j, l, depth, ic, n, n_bound
+    logical :: ok(3)
+    n = SUM(nmol)
+    allocate (T_par(10, n, 2), T_rnd(10, n, 2), T(10, n, 2))
+    ok = .true.; gap = RZERO; n_bound = 0
+    do trial = 1, 30
+      call make_problem(p, nmol, napm)
+      call solve(p)
+      if (MODULO(trial, 2) == 0) then
+        R = so3_bb_rotation(p%b%q, p%W)   ! quaternion as the eigenvector for tr(R^T R) = 3
+        call build_K(TRANSPOSE(R), K)
+        call eigh4(K, lam, V, We)
+        qt = V(:, 4)
+        if (ABS(lam(4) - 3.0_RK) > 1.0E-3_RK) qt = [RONE, RZERO, RZERO, RZERO]
+      else
+        do i = 1, 4; qt(i) = rnd(); end do
+      end if
+      qt = qt / SQRT(SUM(qt**2))
+      if (qt(1) < RZERO) qt = -qt
+      f = value_at(p, qt)
+      if (MODULO(trial, 2) == 0) then
+        call u%assert_almost_equal(-so3_bb_upperbound(p%b%q, p%W), f, 'best rotation', place=place)
+      end if
+      scale = so3_bb_gtotal(p%b%q, p%W)
+      node = so3_dfs_root()
+      T_par = RHUGE
+      do depth = 1, MAX_DEPTH
+        do ic = 1, SO3_DFS_N_BRANCH
+          if (.not. so3_dfs_has_interior(so3_dfs_child(node, ic))) cycle
+          if (in_node(so3_dfs_child(node, ic), qt)) exit
+        end do
+        if (ic > SO3_DFS_N_BRANCH) exit   ! on a boundary within the rounding error
+        node = so3_dfs_child(node, ic)
+        ! The targets are not attainable, so that all the iterations are done
+        call so3_bb_region_bound(p%b%q, p%W, node, f - 0.1_RK * scale, 0_IK, T_par, ub(1), T)
+        if (ub(1) > 0.5_RK * RHUGE) cycle
+        call so3_bb_region_bound(p%b%q, p%W, node, f - 0.1_RK * scale, 100_IK, T_par, ub(2), T)
+        T_par = T
+        do l = 1, 2; do j = 1, n; do i = 1, 10; T_rnd(i, j, l) = scale * rnd() / n; end do; end do; end do
+        call so3_bb_region_bound(p%b%q, p%W, node, f - 0.01_RK * scale, 100_IK, T_rnd, ub(3), T)
+        n_bound = n_bound + 1
+        ok = ok .and. ub >= f - 64.0_RK * EPSILON(RONE) * scale
+        gap(:, depth) = gap(:, depth) + (ub(1:2) - f) / scale
+      end do
+    end do
+    print '(a,7es9.1)', '# mean of (ub - f) / G, without the iterations:', gap(1, :) / 30
+    print '(a,7es9.1)', '# mean of (ub - f) / G, with the iterations   :', gap(2, :) / 30
+    call u%assert_true(n_bound > 100_IK, 'bounds are available')
+    call u%assert_true(ok(1), 'ub >= f, without the iterations')
+    call u%assert_true(ok(2), 'ub >= f, with the iterations')
+    call u%assert_true(ok(3), 'ub >= f, from random matrices')
+    call u%assert_true(ALL(gap(2, :) <= gap(1, :)), 'not looser by the iterations')
+    call u%assert_true(gap(2, MAX_DEPTH) < 0.05_RK * gap(1, 3), 'ub converges to f')
+  end subroutine test_region_bound
+
+  !| Maximum of \( f \) over the permutations at a rotation, by enumeration.
+  function value_at(p, qt) result(res)
+    type(problem), intent(in) :: p
+    !! Problem.
+    real(RK), intent(in) :: qt(4)
+    !! Unit quaternion.
+    real(RK) :: res
+    !! Value.
+    real(RK) :: C(3, 3)
+    logical :: used(MAXVAL(p%nmol))
+    C = RZERO; res = -HUGE(res); used = .false.
+    call enumerate_at(p, qt, 1_IK, 1_IK, used, C, res)
+  end function value_at
+
+  !| Assign the molecule `i` of the kind `k` and the following ones, and update the maximum.
+  recursive subroutine enumerate_at(p, qt, k, i, used, C, best)
+    type(problem), intent(in) :: p
+    !! Problem.
+    real(RK), intent(in) :: qt(4)
+    !! Unit quaternion.
+    integer(IK), intent(in) :: k
+    !! Kind.
+    integer(IK), intent(in) :: i
+    !! Molecule.
+    logical, intent(inout) :: used(:)
+    !! True for the positions of the kind that have been assigned.
+    real(RK), intent(in) :: C(3, 3)
+    !! Sum of the cross-covariance matrices.
+    real(RK), intent(inout) :: best
+    !! Maximum.
+    logical :: next(SIZE(used))
+    real(RK) :: K10(10)
+    integer(IK) :: j
+    if (k > p%nkind) then
+      call build_K(C, K10)
+      best = MAX(best, qtKq(K10, qt))
+      return
+    end if
+    if (i > p%nmol(k)) then
+      next = .false.
+      call enumerate_at(p, qt, k + 1_IK, 1_IK, next, C, best)
+      return
+    end if
+    do j = 1, p%nmol(k)
+      if (used(j)) cycle
+      used(j) = .true.
+      call enumerate_at(p, qt, k, i + 1_IK, used, C + xcov(p, k, i, j), best)
+      used(j) = .false.
+    end do
+  end subroutine enumerate_at
+
+  !| True if a quaternion is in the region of a node.
+  function in_node(node, qt) result(res)
+    type(so3_dfs_node), intent(in) :: node
+    !! Node.
+    real(RK), intent(in) :: qt(4)
+    !! Unit quaternion whose scalar part is not negative.
+    logical :: res
+    !! True if all the constraints are satisfied.
+    real(RK) :: h(4, 6), s
+    call ang_to_S(node%ang, node%oct, h(:, 1), h(:, 2), h(:, 3), h(:, 4), h(:, 5), h(:, 6))
+    s = SQRT(SUM(qt(2:4)**2))
+    res = ALL(MATMUL(qt, h) >= RZERO) .and. ALL(node%oct * qt(2:4) >= RZERO) .and. &
+          s >= node%rad(1) .and. s <= node%rad(3)
+  end function in_node
+
+  !| The solution does not depend on `ub_iter`, and the nodes are reduced by it.
+  subroutine test_ub_iter(nmol, napm)
+    integer(IK), intent(in) :: nmol(:)
+    !! Number of the molecules of each kind.
+    integer(IK), intent(in) :: napm(:)
+    !! Number of the atoms per molecule of each kind.
+    type(problem) :: p
+    integer(IK), parameter :: iter(5) = [-1_IK, 0_IK, 1_IK, 30_IK, 200_IK]
+    integer(IK) :: i, j, n_nodes(SIZE(iter)), n_default
+    real(RK) :: v
+    n_nodes = 0; n_default = 0
+    do i = 1, 10
+      call make_problem(p, nmol, napm)
+      v = brute_force(p)
+      do j = 1, SIZE(iter)
+        call so3_bb_setup(p%b%q, p%W, p%S, p%X, p%Y)
+        call so3_cuf_bb(p%b%q, p%W, p%S, ub_iter=iter(j))
+        call u%assert_true(so3_bb_is_exact(p%b%q, p%S), 'ub_iter, exact')
+        call u%assert_almost_equal(v, -so3_bb_upperbound(p%b%q, p%W), 'ub_iter, value', place=place)
+        n_nodes(j) = n_nodes(j) + so3_bb_n_nodes(p%b%q, p%S)
+      end do
+      call solve(p)
+      n_default = n_default + so3_bb_n_nodes(p%b%q, p%S)
+    end do
+    print '(a,*(i7))', '# nodes for ub_iter = -1, 0, 1, 30, 200, default:', n_nodes, n_default
+    call u%assert_equal(n_nodes(2), n_nodes(1), 'negative ub_iter is the same as zero')
+    call u%assert_equal(n_nodes(4), n_default, 'default')
+    call u%assert_true(2 * n_nodes(4) < n_nodes(2), 'nodes are reduced')
+    call u%assert_true(n_nodes(5) <= n_nodes(4), 'nodes are reduced by more iterations')
+  end subroutine test_ub_iter
 
   !| Coordinates with which some or all of the cross-covariance matrices vanish.
   subroutine test_degenerate()
@@ -496,16 +762,20 @@ contains
     call u%assert_almost_equal(brute_force(p), -so3_bb_upperbound(p%b%q, p%W), 'at the centroid', place=place)
   end subroutine test_degenerate
 
-  !| Too many molecules, and a kind with 2 symmetry operations.
-  subroutine test_unsupported()
+  !| The search is finished without any molecules.
+  subroutine test_no_molecules()
+    type(problem) :: p
+    call make_problem(p, [0], [1])
+    call solve(p)
+    call u%assert_true(so3_bb_is_exact(p%b%q, p%S), 'no molecules, exact')
+    call u%assert_equal(0_IK, so3_bb_n_nodes(p%b%q, p%S), 'no molecules, no nodes')
+    call u%assert_almost_equal(RZERO, so3_bb_upperbound(p%b%q, p%W), 'no molecules', place=place)
+  end subroutine test_no_molecules
+
+  !| A kind with 2 symmetry operations.
+  subroutine test_symmetry()
     type(problem) :: p
     type(so3_bb_mol_spec) :: spec(1)
-    call make_problem(p, [21], [1])
-    call solve(p)
-    call u%assert_false(so3_bb_is_done(p%b%q, p%S), '21 molecules, not done')
-    call u%assert_false(so3_bb_is_exact(p%b%q, p%S), '21 molecules, not exact')
-    call u%assert_almost_equal(RZERO, so3_bb_upperbound(p%b%q, p%W), '21 molecules, not searched', place=place)
-
     call make_problem(p, [2], [2])
     spec(1)%nmol = 2; spec(1)%napm = 2; spec(1)%nsym = 2
     allocate (spec(1)%sym(2, 1)); spec(1)%sym(:, 1) = [2, 1]
@@ -514,6 +784,6 @@ contains
     allocate (p%W(so3_bb_memsize(p%b%q)), p%S(so3_bb_statsize(p%b%q)))
     call solve(p)
     call u%assert_true(so3_bb_is_exact(p%b%q, p%S), 'nsym = 2, exact')
-  end subroutine test_unsupported
+  end subroutine test_symmetry
 
 end program test_so3_bb

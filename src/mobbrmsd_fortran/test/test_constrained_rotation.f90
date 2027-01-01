@@ -9,6 +9,10 @@
 !       (b) monotone:    ub <= lam(4) + TOL
 !       (c) flat == nc:  |ub - ub_nc| <= TOL
 !       (d) UB valid:    ub >= brute-force max over feasible S^3 samples
+!    5) radial constraint r1 <= |v|^2 <= r2, for random halfplanes and for the regions of mod_so3_axis
+!       (a) ub >= maximum found by random ascents in the region
+!       (b) ub is attained by q_out, which is in the region. ub is therefore exact with (a)
+!       (c) degenerate matrices: 0, K of an atom on the x axis, and K = diag(1, 1, -1, -1)
 !
 !  Compile-time tuning knob: set NREP at the top of the file.
 program test_constrained_rotation
@@ -277,5 +281,136 @@ program test_constrained_rotation
       stop 1
     end if
   end block
+
+  ! -- 5. radial constraint -------------------------------------------------
+  write (*, '(a)') '=== constrained_upper radial constraint ==='
+  block
+    integer, parameter :: N_RAD = 3000, N_ASC = 3, N_STEP = 1000
+#ifdef USE_REAL32
+    real(RK), parameter :: TOL_RAD = 2.0E-3_RK
+#else
+    real(RK), parameter :: TOL_RAD = 1.0E-8_RK
+#endif
+    real(RK) :: Cr(3, 3), Kr(10), lamr(4), Vr(4, 4), Wr(95), h(4, 7), q0(4), q1(4), q2(4), qo(4), x(4)
+    real(RK) :: r1, r2, width, best, scale, step, al(2), a, val, gap_sum
+    integer  :: n_h, k, m, ia, is, fail_low, fail_att, n_act, sgn(3)
+    integer, parameter :: PAIR(2, 3) = RESHAPE([2, 3, 2, 4, 3, 4], [2, 3])
+    fail_low = 0; fail_att = 0; n_act = 0; gap_sum = 0.0_RK
+    do trial = 1, N_RAD
+      call RANDOM_NUMBER(Cr)
+      Cr = Cr * 2.0_RK - 1.0_RK
+      if (MOD(trial, 10) == 1) Cr(:, 2:3) = 0.0_RK                 ! degenerate
+      if (MOD(trial, 30) == 1) Cr(2:3, 1) = 0.0_RK
+      call build_K(Cr, Kr)
+      if (MOD(trial, 50) == 2) Kr = [1., 0., 0., 0., 1., 0., 0., -1., 0., -1.]
+      if (MOD(trial, 100) == 3) Kr = 0.0_RK
+      scale = MAXVAL(ABS(Kr))
+      call eigh4(Kr, lamr, Vr, W_e4)
+      ! The region contains q0 with q0(1) >= 0
+      call RANDOM_NUMBER(q0)
+      q0 = q0 * 2.0_RK - 1.0_RK
+      q0(1) = ABS(q0(1))
+      q0 = q0 / SQRT(SUM(q0**2))
+      width = 0.5_RK**MOD(trial, 7)
+      call RANDOM_NUMBER(al)
+      a = ASIN(MIN(1.0_RK, SQRT(SUM(q0(2:4)**2))))
+      r1 = SIN(MAX(0.0_RK, a - al(1) * width))**2
+      r2 = SIN(MIN(2.0_RK * ATAN(1.0_RK), a + al(2) * width))**2
+      if (MOD(trial, 11) == 0) r1 = 0.0_RK
+      if (MOD(trial, 13) == 0) r2 = 1.0_RK
+      h = 0.0_RK
+      if (MOD(trial, 2) == 0) then
+        ! Region of mod_so3_axis with q(1) >= 0
+        n_h = 7
+        h(1, 7) = 1.0_RK
+        sgn = MERGE(1, -1, q0(2:4) >= 0.0_RK)
+        do k = 1, 3
+          a = ATAN2(ABS(q0(PAIR(1, k))), ABS(q0(PAIR(2, k))))
+          call RANDOM_NUMBER(al)
+          al = [MAX(0.0_RK, a - al(1) * width), MIN(2.0_RK * ATAN(1.0_RK), a + al(2) * width)]
+          h(PAIR(1, k), 2 * k - 1) = COS(al(1)) * sgn(PAIR(1, k) - 1)
+          h(PAIR(2, k), 2 * k - 1) = -SIN(al(1)) * sgn(PAIR(2, k) - 1)
+          h(PAIR(1, k), 2 * k) = -COS(al(2)) * sgn(PAIR(1, k) - 1)
+          h(PAIR(2, k), 2 * k) = SIN(al(2)) * sgn(PAIR(2, k) - 1)
+        end do
+        call constrained_upper_nc(Kr, lamr, Vr, h, n_h, r1, r2, TOL_CU, ub, Wr, qo)
+      else
+        ! Random halfplanes
+        n_h = MOD(trial / 2, 7)
+        do k = 1, n_h
+          call RANDOM_NUMBER(h(:, k))
+          h(:, k) = h(:, k) * 2.0_RK - 1.0_RK
+          h(:, k) = h(:, k) / SQRT(SUM(h(:, k)**2))
+          if (DOT_PRODUCT(h(:, k), q0) < 0.0_RK) h(:, k) = -h(:, k)
+        end do
+        call constrained_upper(Kr, lamr, Vr, h(:, 1), h(:, 2), h(:, 3), h(:, 4), h(:, 5), h(:, 6), &
+                               r1, r2, TOL_CU, ub, Wr, qo)
+      end if
+      ! (a) random ascents. The first step length is different among them
+      best = -HUGE(best)
+      do ia = 1, N_ASC
+        q1 = q0; val = qtKq(Kr, q1)
+        step = 2.0_RK / 4.0_RK**(ia - 1)
+        do is = 1, N_STEP
+          call RANDOM_NUMBER(x)
+          q2 = q1 + step * (x - 0.5_RK)
+          q2 = q2 / SQRT(SUM(q2**2))
+          if (.not. in_region(q2, h, n_h, r1, r2, 0.0_RK)) cycle
+          if (qtKq(Kr, q2) > val) then
+            q1 = q2; val = qtKq(Kr, q1)
+          else
+            step = MAX(step * 0.98_RK, 1.0E-4_RK)
+          end if
+        end do
+        best = MAX(best, val)
+      end do
+      if (ub < best - TOL_RAD) then
+        fail_low = fail_low + 1
+        if (fail_low <= 3) write (*, '(2x,a,i5,a,i2,3es14.6)') 'too low: trial=', trial, ' n=', n_h, ub, best, ub - best
+      end if
+      if (scale > 0.0_RK) gap_sum = gap_sum + (ub - best) / scale
+      ! (b) the maximum is attained in the region
+      if (.not. in_region(qo, h, n_h, r1, r2, 2 * TOL_CU) .or. ABS(qtKq(Kr, qo) - ub) > TOL_RAD) then
+        fail_att = fail_att + 1
+        if (fail_att <= 3) write (*, '(2x,a,i5,a,i2,2es14.6)') &
+          'not attained: trial=', trial, ' n=', n_h, ub, qtKq(Kr, qo)
+      end if
+      a = SUM(qo(2:4)**2)
+      if ((r1 > 0.0_RK .and. ABS(a - r1) < TOL_RAD) .or. (r2 < 1.0_RK .and. ABS(a - r2) < TOL_RAD)) n_act = n_act + 1
+    end do
+    write (*, '(2x,a,es10.2)') 'average of ub - (maximum of the samples), relative to K: ', gap_sum / N_RAD
+    write (*, '(2x,a,i0)') 'maxima on the radial boundaries: ', n_act
+    if (fail_low == 0 .and. fail_att == 0 .and. n_act > N_RAD / 10) then
+      write (*, '(2x,i0,a)') N_RAD, ' trials PASSED'
+    else
+      write (*, '(2x,3(i0,a))') fail_low, ' too low, ', fail_att, ' not attained / ', N_RAD, ' trials'
+      stop 1
+    end if
+  end block
+
+contains
+
+  !| True if a quaternion satisfies all the constraints within the tolerance.
+  pure function in_region(q, h, n_h, r1, r2, tol) result(res)
+    real(RK), intent(in) :: q(4)
+    !! Unit quaternion.
+    real(RK), intent(in) :: h(4, *)
+    !! Normals of the halfplanes.
+    integer, intent(in) :: n_h
+    !! Number of the halfplanes.
+    real(RK), intent(in) :: r1
+    !! Lower bound of the squared norm of the vector part.
+    real(RK), intent(in) :: r2
+    !! Upper bound of the squared norm of the vector part.
+    real(RK), intent(in) :: tol
+    !! Tolerance.
+    logical :: res
+    !! True if `q` is in the region.
+    integer :: k
+    res = SUM(q(2:4)**2) >= r1 - tol .and. SUM(q(2:4)**2) <= r2 + tol
+    do k = 1, n_h
+      res = res .and. DOT_PRODUCT(h(:, k), q) >= -tol
+    end do
+  end function in_region
 
 end program test_constrained_rotation

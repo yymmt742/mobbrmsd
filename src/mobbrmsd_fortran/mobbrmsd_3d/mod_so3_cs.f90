@@ -1,205 +1,242 @@
-!| Constraint-set (CS) operations for the σ-SO3 B&B.
+!| Constraint set of the branch-and-bound over SO(3), and the upper bound of quadratic forms on it.
 !
-!  The constraint set CS is a conjunction of halfplane constraints on S^3:
+!  The constraint set (CS) is the region \( \mathcal{C} \) of the unit quaternions given by `ang`, `rad`
+!  and `oct` of `mod_so3_axis`. With \( (a, b, c) = (o_1 q_2, o_2 q_3, o_3 q_4) \),
 !
-!  \[ \mathrm{CS} = \{ q \in S^3 \mid n_k \cdot q \geq 0,\; k = 1 \ldots n_{\mathrm{cs}} \} \]
+!  \[ \mathcal{C} = \left\{ \mathbf{q} \in S^3 \; \middle| \; a, b, c \ge 0, \;
+!     \frac{a}{b} \in [l_1, h_1], \; \frac{a}{c} \in [l_2, h_2], \;
+!     \frac{b}{c} \in [l_3, h_3], \; \theta \in [\theta_1, \theta_2] \right\} \]
 !
-!  This module provides:
-!    - `so3_cs_build_fa` – build the assignment cost matrix
-!      \( F_a(i_a, i_b) = \max_s \mathrm{cu}(K(C_{i_a,i_b,s}), \mathrm{CS}) \)
-!    - `so3_cs_halfplane_nrm` – axis-aligned halfplane normal
-!    - `so3_cs_radial_nrm` – normalised radial (SB) halfplane normal
-!    - `so3_cs_normals_size` – required storage for a normals array
+!  where \( \theta \) is the rotation angle. This module gives an upper bound \( u(K) \) of a quadratic form,
 !
-!  All routines are `pure` (no I/O, no SAVE).
-!  3-D specific: uses `mod_constrained_rotation`.
+!  \[ u(K) \ge \max_{\mathbf{q} \in \mathcal{C}} \mathbf{q}^\top K \mathbf{q} \]
 !
-!  **Cxcov layout** (1-indexed, Fortran column-major):
+!  for any symmetric 4-by-4 matrix \( K \). It knows nothing about the molecules or the search.
 !
-!  `Cxcov(*)` is the cross-covariance block of the caller's working array.
-!  For each molecule kind k, `kind_woff(k)` is the 1-indexed start of kind k in `Cxcov`.
-!  Within kind k (`cb = kind_cb(k)`, `cl = kind_cl(k)`, `nsym = kind_nsym(k)`):
+!### Method
 !
-!  \[ C_{i_a, i_b, s} = \mathrm{Cxcov}(\mathrm{woff} + (i_b-1) \cdot \mathrm{cl}
-!     + (i_a-1) \cdot \mathrm{cb} + (s-1) \cdot \mathrm{DD} + 1 : \ldots + \mathrm{DD}) \]
+!  1. `so3_cs_init` covers \( \mathcal{C} \) with a convex cone
+!     \( \{ \sum_k \mu_k \mathbf{g}_k \mid \mu_k \ge 0 \} \).
+!  2. `so3_cs_upper` gives the bound on the cone,
 !
-!  where `cb = 1 + DD * nsym` and `cl = nmol * cb`.
+!  \[ u(K) = \max_{k \le l} \frac{\mathbf{g}_k^\top K \mathbf{g}_l}{\mathbf{g}_k \cdot \mathbf{g}_l} \]
+!
+!  The first step does not depend on \( K \), so the bounds of many matrices are obtained with a few
+!  multiplications. The error \( u(K) - \mathbf{q}^\top K \mathbf{q} \) for \( \mathbf{q} \in \mathcal{C} \)
+!  decreases in proportion to the size of the region, `radius`.
+!
+!### Packed matrix
+!
+!  \( K \) is given by its upper triangle as in `build_K` of `mod_constrained_rotation`,
+!  \( (K_{11}, K_{12}, K_{13}, K_{14}, K_{22}, K_{23}, K_{24}, K_{33}, K_{34}, K_{44}) \).
+!
+!### Usage
+!
+!```fortran
+!type(so3_cs) :: cs
+!call so3_cs_init(ang, rad, oct, cs)
+!if (cs%is_valid) u = so3_cs_upper(cs, K)
+!```
+!
+!  If `is_valid` is false, the region is too large for the bound.
+!  Use the largest eigenvalue of \( K \) instead.
+!  `center` is always available.
+!
+!  `so3_cs_argmax` also returns where the maximum is, which is a subgradient of the convex function \( u \).
+!
 module mod_so3_cs
-  use mod_params, only: IK, RK, RZERO, RONE, RHUGE
-  use mod_dimspec_functions, only: DD
-  use mod_constrained_rotation, only: build_K, constrained_upper
-  use mod_eigh4, only: eigh4
+  use mod_params, only: IK, RK, RZERO, RONE
+  use mod_so3_axis, only: ang_to_S, rad_midpoint
   implicit none
   private
-  public :: so3_cs_build_fa
-  public :: so3_cs_halfplane_nrm
-  public :: so3_cs_radial_nrm
-  public :: so3_cs_normals_size
+  public :: so3_cs
+  public :: so3_cs_init
+  public :: so3_cs_upper
+  public :: so3_cs_argmax
+  public :: so3_cs_bilinear
+
+  integer(IK), parameter :: N_RAY = 15_IK
+  !! Maximum number of the extreme rays, the number of the pairs of the 6 planes. It is 6 or less in practice.
+  integer(IK), parameter :: N_GEN = 2_IK * N_RAY
+  !! Maximum number of the generators of the cone.
+  integer(IK), parameter :: N_PAIR = N_GEN * (N_GEN + 1_IK) / 2_IK
+  !! Maximum number of the pairs of the generators.
+
+  !| Convex cone that covers the constraint set. See `so3_cs_init`.
+  type so3_cs
+    logical :: is_valid = .false.
+    !! False if the region is too large for `so3_cs_upper`.
+    integer(IK) :: n = 0
+    !! Number of the pairs of the generators.
+    real(RK) :: center(4) = RZERO
+    !! Unit quaternion in the region.
+    real(RK) :: radius = RONE
+    !! Maximum distance between `center` and the generators. It is not set if `is_valid` is false.
+    real(RK) :: P(N_PAIR, 10)
+    !! Coefficients of \( \mathbf{g}_k^\top K \mathbf{g}_l / (\mathbf{g}_k \cdot \mathbf{g}_l) \).
+  end type so3_cs
 
 contains
 
-  !| Returns the number of real elements needed for `max_n_cs` halfplane normals.
+  !| Make the convex cone that covers the region, and prepare the bound of quadratic forms.
   !
-  !  The normals array has layout `normals(4, max_n_cs)`.
-  !  Callers pre-allocate `Wnorm(1 : so3_cs_normals_size(max_n_cs))` and use it
-  !  as `normals(4, *)`.
+  !  The directions \( (a, b, c) \) of the region form a convex cone, whose extreme rays \( \mathbf{e}_k \) are
+  !  the intersections of two of the six planes. The generators of the cone of \( \mathbf{q} \) are
   !
-  !  @param max_n_cs  Maximum number of halfplane constraints.
-  !  @return          Number of `real(RK)` elements: `4 * max_n_cs`.
-  pure function so3_cs_normals_size(max_n_cs) result(sz)
-    integer(IK), intent(in) :: max_n_cs
-    integer(IK)             :: sz
-    sz = 4_IK * max_n_cs
-  end function so3_cs_normals_size
+  !  \[ \mathbf{g} = (\cos\alpha, \; \sin\alpha \, \mathbf{e}_k), \qquad
+  !     \alpha = \alpha_1, \, \alpha_2', \qquad \tan\alpha_2' = \frac{\tan\alpha_2}{\rho} \]
+  !
+  !  where \( \alpha = \theta / 2 \) is a half of the rotation angle, and
+  !  \( \rho = \min_k \mathbf{c} \cdot \mathbf{e}_k \) with the center \( \mathbf{c} \).
+  !  Since \( 1 \le \sum_k \mu_k \le 1 / \rho \) for a unit vector \( \sum_k \mu_k \mathbf{e}_k \) with
+  !  \( \mu_k \ge 0 \), the cone contains the whole region.
+  pure subroutine so3_cs_init(ang, rad, oct, cs)
+    real(RK), intent(in) :: ang(4, 3)
+    !! Intervals of the ratios of the pairs. See `mod_so3_axis`.
+    real(RK), intent(in) :: rad(4)
+    !! Interval of the rotation angle. See `mod_so3_axis`.
+    integer(IK), intent(in) :: oct(3)
+    !! Signs \( \pm 1 \) of \( q_2, q_3, q_4 \).
+    type(so3_cs), intent(out) :: cs
+    !! Cone.
+    real(RK), parameter :: TOL = 16.0_RK * EPSILON(RONE)
+    real(RK), parameter :: MIN_DOT = 1.0E-3_RK
+    integer(IK), parameter :: POSITIVE(3) = 1_IK
+    real(RK) :: h4(4, 6), h(3, 6), e(3, N_RAY), g(4, N_GEN), v(3), c(3), t(2), r, rho
+    integer(IK) :: i, j, k, n_e, m
 
-  !| Build the assignment cost matrix Fa for a given constraint set.
-  !
-  !  Computes
-  !  \[ F_a(i_a, i_b) = \max_{s=1}^{n_{\mathrm{sym},k}}
-  !     \mathrm{cu}\!\left( K\!\left( C_{i_a, i_b, s} \right), \mathrm{CS} \right) \]
-  !  for every same-kind pair \((i_a, i_b)\), setting cross-kind entries to zero.
-  !
-  !  The inner computation is delegated to the private routine `cs_mol_pair_upper`,
-  !  which receives each \( C_{i_a, i_b, s} \) as an individual flat array `Cflat(DD)`.
-  !  Address arithmetic (`addr`) is performed at the call site via `associate` blocks.
-  !
-  pure subroutine so3_cs_build_fa(n_rem, n_ld, rem_m, rem_p, normals, n_cs, &
-                                  flat_kind, flat_local, nkind, &
-                                  kind_woff, kind_cb, kind_cl, kind_nsym, &
-                                  Cxcov, tol, fa_out)
-    integer(IK), intent(in)  :: n_rem
-    !! Number of remaining (unassigned) molecules.
-    integer(IK), intent(in)  :: n_ld
-    !! Leading dimension of `fa_out`.
-    integer(IK), intent(in)  :: rem_m(n_rem)
-    !! Global molecule indices for the remaining rows (1-indexed).
-    integer(IK), intent(in)  :: rem_p(n_rem)
-    !! Global position indices for the remaining columns (1-indexed).
-    real(RK), intent(in)     :: normals(4, *)
-    !! Halfplane normals `normals(4, n_cs)`.
-    integer(IK), intent(in)  :: n_cs
-    !! Number of halfplane constraints.
-    integer(IK), intent(in)  :: flat_kind(*)
-    !! Map: global molecule index -> kind index.
-    integer(IK), intent(in)  :: flat_local(*)
-    !! Map: global molecule index -> local-within-kind index.
-    integer(IK), intent(in)  :: nkind
-    !! Number of molecule kinds.
-    integer(IK), intent(in)  :: kind_woff(nkind)
-    !! Per-kind starting offset in `Cxcov` (1-indexed).
-    integer(IK), intent(in)  :: kind_cb(nkind)
-    !! Per-kind column-block stride (`1 + DD * nsym`).
-    integer(IK), intent(in)  :: kind_cl(nkind)
-    !! Per-kind column length (`kind_cb * nmol`).
-    integer(IK), intent(in)  :: kind_nsym(nkind)
-    !! Per-kind number of symmetry operations.
-    real(RK), intent(in)     :: Cxcov(*)
-    !! Cross-covariance block; kind k occupies `Cxcov(kind_woff(k) : ...)`.
-    real(RK), intent(in)     :: tol
-    !! Numerical tolerance for `constrained_upper`.
-    real(RK), intent(out)    :: fa_out(n_ld, *)
-    !! Output `fa_out(n_ld, *)`, written for rows and cols `1,...,n_rem`.
+    ! Planes of the three pairs for (a, b, c), i.e. without the signs
+    call ang_to_S(ang, POSITIVE, h4(:, 1), h4(:, 2), h4(:, 3), h4(:, 4), h4(:, 5), h4(:, 6))
+    h = h4(2:4, :)
 
-    integer(IK) :: ia, ib, ig_m, ig_p, ka, kb, ia_loc, ib_loc, addr, s
-    real(RK)    :: cu, val_max
-
-    do ib = 1, n_rem
-      fa_out(1:n_rem, ib) = RZERO
-    end do
-
-    do ib = 1, n_rem
-      ig_p = rem_p(ib)
-      kb = flat_kind(ig_p)
-      ib_loc = flat_local(ig_p)
-      do ia = 1, n_rem
-        ig_m = rem_m(ia)
-        ka = flat_kind(ig_m)
-        if (ka /= kb) cycle
-        ia_loc = flat_local(ig_m)
-        associate (woff => kind_woff(ka), cb => kind_cb(ka), &
-                   cl => kind_cl(ka), nsym => kind_nsym(ka))
-          val_max = -RHUGE
-          do s = 1, nsym
-            addr = woff + cl * (ib_loc - 1) + cb * (ia_loc - 1) + DD * (s - 1) + 1
-            associate (Cflat => Cxcov(addr:addr + DD - 1))
-              call cs_mol_pair_upper(Cflat, normals, n_cs, tol, cu)
-            end associate
-            if (cu > val_max) val_max = cu
-          end do
-        end associate
-        fa_out(ia, ib) = val_max
+    ! Extreme rays. The tolerance is for not missing a ray; an excess one does not break the bound.
+    n_e = 0_IK
+    do i = 1, 5
+      do j = i + 1, 6
+        v = [h(2, i) * h(3, j) - h(3, i) * h(2, j), &
+             h(3, i) * h(1, j) - h(1, i) * h(3, j), &
+             h(1, i) * h(2, j) - h(2, i) * h(1, j)]
+        r = SQRT(SUM(v**2))
+        if (r < TOL) cycle
+        v = v / r
+        if (SUM(v) < RZERO) v = -v
+        if (ANY(MATMUL(v, h) < -TOL)) cycle
+        do k = 1, n_e
+          if (SUM((e(:, k) - v)**2) < TOL**2) exit
+        end do
+        if (k <= n_e) cycle
+        n_e = n_e + 1_IK
+        e(:, n_e) = v
       end do
     end do
-  end subroutine so3_cs_build_fa
 
-  !| Compute the halfplane normal for an axis-aligned CS split.
-  !
-  !  Returns \( +e_{f_{\mathrm{ax}}} \) when `sign_plus = .true.`, and
-  !  \( -e_{f_{\mathrm{ax}}} \) otherwise, where \( e_j \) is the \( j \)-th
-  !  standard basis vector of \( \mathbb{R}^4 \).
-  !
-  !  @param f_ax      Axis index (1–4) selecting the standard basis vector.
-  !  @param sign_plus If `.true.`, the positive halfspace; negative otherwise.
-  !  @param nrm       Output: unit halfplane normal.
-  pure subroutine so3_cs_halfplane_nrm(f_ax, sign_plus, nrm)
-    integer(IK), intent(in)  :: f_ax
-    logical, intent(in)  :: sign_plus
-    real(RK), intent(out) :: nrm(4)
-    nrm = RZERO
-    nrm(f_ax) = MERGE(RONE, -RONE, sign_plus)
-  end subroutine so3_cs_halfplane_nrm
+    cs%n = 0_IK
+    cs%is_valid = n_e > 0
+    c = RONE
+    if (n_e > 0) c = SUM(e(:, 1:n_e), dim=2)
+    c = c / SQRT(SUM(c**2))
+    t = rad_midpoint(rad)
+    cs%center = [t(2), t(1) * oct * c]
+    if (.not. cs%is_valid) return
 
-  !| Compute the radial (Stern-Brocot) halfplane normal from a quaternion direction.
-  !
-  !  Normalises `qdir`, flips it so its first component is non-negative (accounting
-  !  for the antipodal identification \( q \sim -q \) on \( S^3 \)), then returns
-  !  `+nnrm` (`sign_plus = .true.`) or `-nnrm` (`sign_plus = .false.`).
-  !
-  !  @param qdir       Input quaternion direction (need not be unit).
-  !  @param sign_plus  Sign of the returned normal.
-  !  @param nrm        Output: normalised halfplane normal.
-  pure subroutine so3_cs_radial_nrm(qdir, sign_plus, nrm)
-    real(RK), intent(in)  :: qdir(4)
-    logical, intent(in)  :: sign_plus
-    real(RK), intent(out) :: nrm(4)
-    real(RK) :: nnrm(4), r
-    nnrm = qdir
-    if (nnrm(1) < RZERO) nnrm = -nnrm
-    r = SQRT(SUM(nnrm**2))
-    if (r > 1.0E-14_RK) nnrm = nnrm / r
-    nrm = MERGE(nnrm, -nnrm, sign_plus)
-  end subroutine so3_cs_radial_nrm
+    ! Generators on the outer and inner surfaces
+    rho = RONE
+    do k = 1, n_e; rho = MIN(rho, DOT_PRODUCT(c, e(:, k))); end do
+    t = [rad(3), rad(4) * rho]
+    t = t / SQRT(SUM(t**2))
+    m = 0_IK
+    do k = 1, n_e
+      m = m + 1_IK; g(:, m) = [t(2), t(1) * oct * e(:, k)]
+    end do
+    t = rad(1:2)
+    if (t(1) <= RZERO) n_e = 1_IK   ! the inner surface is a point, the identity
+    do k = 1, n_e
+      m = m + 1_IK; g(:, m) = [t(2), t(1) * oct * e(:, k)]
+    end do
 
-  !| Evaluate the constrained upper bound for one molecule pair and one symmetry op.
+    cs%radius = RZERO
+    do i = 1, m
+      cs%radius = MAX(cs%radius, SQRT(SUM((g(:, i) - cs%center)**2)))
+    end do
+
+    ! Coefficients of the bound
+    do j = 1, m
+      do i = 1, j
+        r = DOT_PRODUCT(g(:, i), g(:, j))
+        if (r < MIN_DOT) then
+          cs%is_valid = .false.; return
+        end if
+        cs%n = cs%n + 1_IK
+        cs%P(cs%n, :) = so3_cs_bilinear(g(:, i), g(:, j)) / r
+      end do
+    end do
+  end subroutine so3_cs_init
+
+  !| Upper bound of a quadratic form on the constraint set.
   !
-  !  Receives the flattened cross-covariance
-  !  `Cflat(DD)` = \( C_{i_a, i_b, s} \)
-  !  as an individual argument
-  !  (no address arithmetic inside this routine).
-  !  Builds the \( 4 \times 4 \) K matrix,
-  !  computes its eigendecomposition,
-  !  then delegates to `constrained_upper`.
+  !  For \( \mathbf{q} = \sum_k \mu_k \mathbf{g}_k \) with \( \mu_k \ge 0 \),
   !
-  !  @param Cflat    Flattened \( 3 \times 3 \) cross-covariance, length `DD = 9`.
-  !  @param normals  Halfplane normals `normals(4, n_cs)`.
-  !  @param n_cs     Number of active halfplane constraints (0 for unconstrained).
-  !  @param tol      Numerical tolerance for `constrained_upper`.
-  !  @param cu       Output: constrained upper bound value.
-  pure subroutine cs_mol_pair_upper(Cflat, normals, n_cs, tol, cu)
-    real(RK), intent(in)  :: Cflat(DD)
-    real(RK), intent(in)  :: normals(4, *)
-    integer(IK), intent(in)  :: n_cs
-    real(RK), intent(in)  :: tol
-    real(RK), intent(out) :: cu
-    real(RK) :: Cij(3, 3), Kij(10), lam(4), V(4, 4), W_e4(40), W_cu(95), cs_pad(4, 6)
-    Cij = RESHAPE(Cflat, [3, 3])
-    call build_K(Cij, Kij)
-    call eigh4(Kij, lam, V, W_e4)
-    cs_pad = RZERO
-    cs_pad(:, 1:MIN(n_cs, 6_IK)) = normals(:, 1:MIN(n_cs, 6_IK))
-    call constrained_upper(Kij, lam, V, &
-                           cs_pad(:, 1), cs_pad(:, 2), cs_pad(:, 3), cs_pad(:, 4), cs_pad(:, 5), cs_pad(:, 6), &
-                           RZERO, RONE, tol, cu, W_cu)
-  end subroutine cs_mol_pair_upper
+  !  \[ \frac{\mathbf{q}^\top K \mathbf{q}}{\mathbf{q}^\top \mathbf{q}}
+  !     = \frac{\sum_{kl} \mu_k \mu_l \, \mathbf{g}_k^\top K \mathbf{g}_l}
+  !            {\sum_{kl} \mu_k \mu_l \, \mathbf{g}_k \cdot \mathbf{g}_l}
+  !     \le \max_{k \le l} \frac{\mathbf{g}_k^\top K \mathbf{g}_l}{\mathbf{g}_k \cdot \mathbf{g}_l} \]
+  !
+  !  if all of \( \mathbf{g}_k \cdot \mathbf{g}_l \) are positive.
+  pure function so3_cs_upper(cs, K) result(res)
+    type(so3_cs), intent(in) :: cs
+    !! Cone. `is_valid` must be true.
+    real(RK), intent(in) :: K(10)
+    !! Packed symmetric matrix.
+    real(RK) :: res
+    !! Upper bound.
+    real(RK) :: v(cs%n)
+    integer(IK) :: i
+    v = cs%P(1:cs%n, 1) * K(1)
+    do i = 2, 10
+      v = v + cs%P(1:cs%n, i) * K(i)
+    end do
+    res = MAXVAL(v)
+  end function so3_cs_upper
+
+  !| Value of `so3_cs_upper`, and the coefficients that give it.
+  !
+  !  \( u(K) = \mathbf{m} \cdot K \) with the coefficients \( \mathbf{m} \) of the maximum pair of \( k, l \).
+  !  \( u \) is the maximum of linear functions, so it is convex, and \( \mathbf{m} \) is its subgradient,
+  !  i.e. \( u(K') \ge \mathbf{m} \cdot K' \) for any \( K' \).
+  !  For a small region, \( \mathbf{m} \) is close to `so3_cs_bilinear(q, q)`
+  !  of the quaternion \( \mathbf{q} \) that maximizes \( \mathbf{q}^\top K \mathbf{q} \).
+  pure subroutine so3_cs_argmax(cs, K, ub, m)
+    type(so3_cs), intent(in) :: cs
+    !! Cone. `is_valid` must be true.
+    real(RK), intent(in) :: K(10)
+    !! Packed symmetric matrix.
+    real(RK), intent(out) :: ub
+    !! Upper bound, \( u(K) \).
+    real(RK), intent(out) :: m(10)
+    !! Coefficients, \( \mathbf{m} \).
+    real(RK) :: v(cs%n)
+    integer(IK) :: i
+    v = cs%P(1:cs%n, 1) * K(1)
+    do i = 2, 10
+      v = v + cs%P(1:cs%n, i) * K(i)
+    end do
+    i = MAXLOC(v, dim=1)
+    ub = v(i)
+    m = cs%P(i, :)
+  end subroutine so3_cs_argmax
+
+  !| Coefficients \( \mathbf{m} \) that give \( \mathbf{a}^\top K \mathbf{b} = \mathbf{m} \cdot K \)
+  !  for the packed matrix of `build_K`.
+  pure function so3_cs_bilinear(a, b) result(res)
+    real(RK), intent(in) :: a(4)
+    !! Left vector.
+    real(RK), intent(in) :: b(4)
+    !! Right vector.
+    real(RK) :: res(10)
+    !! Coefficients.
+    res = [a(1) * b(1), a(1) * b(2) + a(2) * b(1), a(1) * b(3) + a(3) * b(1), a(1) * b(4) + a(4) * b(1), &
+   &       a(2) * b(2), a(2) * b(3) + a(3) * b(2), a(2) * b(4) + a(4) * b(2), &
+   &       a(3) * b(3), a(3) * b(4) + a(4) * b(3), a(4) * b(4)]
+  end function so3_cs_bilinear
 
 end module mod_so3_cs
