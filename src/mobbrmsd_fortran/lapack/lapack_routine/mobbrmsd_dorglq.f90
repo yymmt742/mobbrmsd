@@ -153,6 +153,7 @@ pure subroutine mobbrmsd_DORGLQ(M, N, K, A, LDA, TAU, WORK, LWORK, INFO)
       end do
     end do
   else
+    KI = 0
     KK = 0
   end if
 !

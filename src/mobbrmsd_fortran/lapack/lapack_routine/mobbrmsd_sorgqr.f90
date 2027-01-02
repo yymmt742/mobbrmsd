@@ -151,6 +151,7 @@ pure subroutine mobbrmsd_SORGQR(M, N, K, A, LDA, TAU, WORK, LWORK, INFO)
       end do
     end do
   else
+    KI = 0
     KK = 0
   end if
 !
