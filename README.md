@@ -106,6 +106,23 @@ pip install -e ".[test]"
 python -m pytest tests/ -v
 ```
 
+The search methods can be compared by the benchmark `tests/test_bench_method.py`.
+The results are written to a CSV file.
+
+```sh
+python -m pytest tests/test_bench_method.py --run-bench -v
+```
+
+It can also be run with the CMake build option `PYTHON_BENCH`,
+which installs the package in the build directory without changing the Python environment:
+
+```sh
+cmake -S . -B build -DPYTHON_BENCH=ON
+cmake --build build --target python_bench
+```
+
+`-DPYTHON_BENCH_ARGS="--bench-samples=10;--bench-limit=1"` passes the options to pytest.
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ## Simple Example
@@ -242,6 +259,13 @@ When the reference has multiple frames, numbered output files are created
 automatically (`fitted.001.pdb`, `fitted.002.pdb`, …).
 Use `-O` to overwrite existing files.
 
+**Select the search method** (`auto`, `permutation`, `rotation` or `constrained_upper`; see [Python API](#python-api)):
+
+```sh
+python -m mobbrmsd run -i topology.json reference.pdb target.pdb --method rotation
+python -m mobbrmsd run -i topology.json reference.pdb target.pdb --method constrained_upper --constrained-depth 3
+```
+
 **Run a demo:**
 
 ```sh
@@ -262,6 +286,27 @@ result = mrmsd.run(x, y)          # single pair → mobbrmsd_result
 D = mrmsd.batch_run(frames)       # distance matrix, shape [n, n]
 ```
 
+The search method is selected by `method`. All of them give the minimum RMSD:
+
+| `method`              | Search over                        | Use                                                       |
+| :-------------------- | :--------------------------------- | :-------------------------------------------------------- |
+| `"auto"` (default)    | Either of the following two        | Selected from the numbers of molecules and symmetry operations |
+| `"permutation"`       | Permutations of the molecules      | Fast for a small number of molecules                      |
+| `"rotation"`          | Rotations (d = 2, 3)               | Fast for many molecules                                   |
+| `"constrained_upper"` | Rotations with tighter bounds (d = 2, 3) | For comparison. Fewer nodes, but much slower for d = 3 |
+
+```python
+mrmsd = mobbrmsd(mols=mols, method="rotation")
+mrmsd.method                      # method in use; never "auto"
+```
+
+For `"constrained_upper"`, `constrained_depth=N` limits the tighter bounds to the nodes at depth N or smaller
+(the children of the root are at depth 1). The default, `-1`, is not limited, and `0` is the same as `"rotation"`.
+
+```python
+mrmsd = mobbrmsd(mols=mols, method="constrained_upper", constrained_depth=3)
+```
+
 Load automatically from MDTraj:
 
 ```python
@@ -277,17 +322,15 @@ mols = molecular_system.from_mdtraj(traj.topology, coords)
 
 ## Roadmap
 
-- [ ] Enable skip tree
 - [ ] Compatible with compilers (intel)
 - [x] Add detail documentation
 - [x] Add detail documentation (Python interface)
-- [ ] Add benchmarks
+- [x] Add benchmarks
 - [x] Python interface
 - [x] MDTraj auto-detection (`from_topology`, `from_mdtraj`)
 - [x] Topology builder (interactive CLI)
 - [x] Variance-based species ordering
 - [x] Structure output (`run -o`)
-- [ ] Skip tree
 - [ ] Intel compiler support
 - [ ] Detailed benchmarks
 

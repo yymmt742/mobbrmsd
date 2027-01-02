@@ -126,6 +126,32 @@ python -m mobbrmsd run ref.pdb tgt.pdb
 
 # extra run parameters via -p (repeatable)
 python -m mobbrmsd run -i topology.json ref.pdb tgt.pdb -p maxeval=1000 -p cutoff=2.0
+
+# select the search method
+python -m mobbrmsd run -i topology.json ref.pdb tgt.pdb --method rotation
+```
+
+### Search method (`-m`, `--method`)
+
+All the methods give the same minimum RMSD.
+
+| Method | Search over | Use |
+|--------|-------------|-----|
+| `auto` (default) | `permutation` or `rotation` | Selected from the numbers of molecules and symmetry operations |
+| `permutation` | Permutations of the molecules | Small systems, or similar structures |
+| `rotation` | Rotations | Many molecules |
+| `constrained_upper` | Rotations with tighter bounds | For comparison; fewer nodes, but much slower |
+
+It can also be given as `-p method=rotation` or as `"method": "rotation"` in the input JSON.
+`--method` has priority over `-p`, and `-p` over the JSON.
+For `rotation` and `constrained_upper`, `maxeval` and the number of evaluated nodes count the divided regions of the rotations.
+
+For `constrained_upper`, `--constrained-depth N` (or `constrained_depth` with `-p` or in the JSON) limits the tighter
+bounds to the nodes at depth N or smaller, where the children of the root are at depth 1. The deeper nodes are bounded
+as in `rotation`. The default, `-1`, is not limited. It is an error for the other methods.
+
+```bash
+python -m mobbrmsd run -i topology.json ref.pdb tgt.pdb --method constrained_upper --constrained-depth 3
 ```
 
 ### Run parameters (`-p KEY=VALUE`)
