@@ -78,7 +78,8 @@
 !
 !  The bound \( u(K) \) of a term is `so_upper`. If the argument `exact` of `so_cuf_bb` is true, it is
 !  `so_upper_exact`, the maximum in the region. It reduces the number of the nodes, but it is so slow in three
-!  dimensions that the search takes much more time. It is for comparison. They are the same in two dimensions.
+!  dimensions that the search takes more time. It is for comparison. They are the same in two dimensions.
+!  It is computed only for the terms that are necessary for the LAP. See `upper_by_exact`.
 !  The argument `exact_depth` limits it to the large regions: `so_upper_exact` is used for the nodes at the depth
 !  `exact_depth` or smaller, and `so_upper` for the others. The depth of the root is 0, and that of its children is 1.
 !
@@ -204,7 +205,7 @@ module mod_so_bb
                             so_dfs_level, so_dfs_upperbound, so_dfs_is_empty, so_dfs_is_full, &
                             SO_DFS_N_BRANCH, SO_DFS_LEVEL_SIZE, SO_DFS_MAX_LEVEL, SO_DFS_S_SIZE, &
                             SO_NQ, SO_NK, SO_IDENTITY, so_kvec, so_mvec, so_max, so_upper, so_argmax, &
-                            so_upper_exact, so_argmax_exact, &
+                            so_argmax_exact, &
                             so_rotation, so_ao_num_starts, so_ao_start_point, &
                             SO_AO_START_SINGLE, SO_AO_START_SMALL, SO_AO_START_MEDIUM, SO_AO_START_LARGE
   use mod_params, only: IK, RK, RZERO, RONE, RHALF, RHUGE
@@ -1260,7 +1261,7 @@ contains
     !! Split matrices of the node. They are not changed if the last step is skipped.
     real(RK) :: ub
     integer(IK) :: perm(p%n)
-    node%ub = MIN(node%ub, upper_by_pairs(p, node))
+    node%ub = MIN(node%ub, upper_by_pairs(p, node, prune_threshold(p, best)))
     if (node%ub <= prune_threshold(p, best)) return
     call bb_update_lower(p, node%center, best, q_best, perm_best, perm)
     if (.not. (node%has_cone .or. p%exact)) return
@@ -1280,62 +1281,27 @@ contains
     res = -best + p%tol
   end function prune_threshold
 
-  !| Upper bound of a term in a node, \( u(K) \) of the module description.
-  pure function term_upper(p, node, K, floor) result(res)
-    type(bb_problem), intent(in) :: p
-    !! Problem.
-    type(so_dfs_node), intent(in) :: node
-    !! Node.
-    real(RK), intent(in) :: K(SO_NK)
-    !! Matrix of the term.
-    real(RK), intent(in) :: floor
-    !! If the bound is not larger than this, its value is not significant, and the exact one is not computed.
-    real(RK) :: res
-    !! Upper bound. It is `RHUGE` if it is not available.
-    res = RHUGE
-    if (node%has_cone) res = so_upper(node, K)
-    if (p%exact .and. res > floor) res = MIN(res, so_upper_exact(node, K))
-  end function term_upper
-
-  !| Value of `term_upper`, and its subgradient with respect to \( K \).
-  pure subroutine term_argmax(p, node, K, ub, m)
-    type(bb_problem), intent(in) :: p
-    !! Problem.
-    type(so_dfs_node), intent(in) :: node
-    !! Node. `has_cone` must be true if `p%exact` is false.
-    real(RK), intent(in) :: K(SO_NK)
-    !! Matrix of the term.
-    real(RK), intent(out) :: ub
-    !! Upper bound.
-    real(RK), intent(out) :: m(SO_NK)
-    !! Subgradient.
-    real(RK) :: x, mx(SO_NK)
-    if (node%has_cone) then
-      call so_argmax(node, K, ub, m)
-      if (.not. p%exact) return
-      call so_argmax_exact(node, K, x, mx)
-      if (x < ub) then
-        ub = x; m = mx
-      end if
-    else
-      call so_argmax_exact(node, K, ub, m)
-    end if
-  end subroutine term_argmax
-
   !| First upper bound of a node: the LAP on the bounds of the pairs.
   !
   !  \[ u_1 = \max_{\sigma} \sum_i \max_s u(K_{i, \sigma(i), s}) \]
   !
-  !  where \( u(K) \) is the smaller of `term_upper` and the maximum over all the rotations.
-  pure function upper_by_pairs(p, node) result(res)
+  !  where \( u(K) \) is the smaller of `so_upper` and the maximum over all the rotations.
+  !  If `p%exact` is true, it is `so_upper_exact`. See `upper_by_exact`.
+  pure function upper_by_pairs(p, node, target) result(res)
     type(bb_problem), intent(in) :: p
     !! Problem.
     type(so_dfs_node), intent(in) :: node
-    !! Node. Only the maxima over all the rotations are used if the bounds of the terms are not available.
+    !! Node. Only the maxima over all the rotations are used if `has_cone` and `p%exact` are false.
+    real(RK), intent(in) :: target
+    !! Value with which the node is pruned. It is used only if `p%exact` is true.
     real(RK) :: res
     !! Upper bound.
     real(RK) :: F(p%nmol_max, p%nmol_max), v, u, cost
     integer(IK) :: k, i, j, is, ig, jg, perm_k(p%nmol_max)
+    if (p%exact) then
+      call upper_by_exact(p, node, target, res)
+      return
+    end if
     res = RZERO
     do k = 1, p%nkind
       do j = 1, p%nmol(k)
@@ -1345,7 +1311,7 @@ contains
           do is = 1, p%nsym(k)
             u = p%lam(is, ig, jg)
             if (u <= v) cycle
-            u = MIN(u, term_upper(p, node, p%K(:, is, ig, jg), v))
+            if (node%has_cone) u = MIN(u, so_upper(node, p%K(:, is, ig, jg)))
             v = MAX(v, u)
           end do
           F(i, j) = -v
@@ -1360,16 +1326,18 @@ contains
   !
   !  The direction is the opposite of a subgradient of \( u(A, B) \). Let \( \mathbf{m}_0 \) be the coefficients
   !  that give the maximum of the first term, and \( \mathbf{m}_i \) be those of the molecule \( i \)
-  !  in the optimal assignment. See `term_argmax`.
+  !  in the optimal assignment. See `so_argmax`.
   !
   !  \[ \Delta A_i = \Delta B_{\sigma(i)} = \mathbf{m}_i - \mathbf{m}_0 \]
   !
   !  It is zero if all the terms choose the same rotation.
-  pure subroutine upper_by_split(p, node, T, ub, dT)
+  pure subroutine upper_by_split(p, node, target, T, ub, dT)
     type(bb_problem), intent(in) :: p
     !! Problem.
     type(so_dfs_node), intent(in) :: node
     !! Node. `has_cone` must be true if `p%exact` is false.
+    real(RK), intent(in) :: target
+    !! Value with which the node is pruned. It is used only if `p%exact` is true.
     real(RK), intent(in) :: T(SO_NK, p%n, 2)
     !! Split matrices, \( A_i \) as `T(:, i, 1)` and \( B_j \) as `T(:, j, 2)`.
     !! `i` and `j` are counted through all the kinds.
@@ -1377,10 +1345,15 @@ contains
     !! Upper bound.
     real(RK), intent(out) :: dT(SO_NK, p%n, 2)
     !! Direction in which the bound decreases, in the same form as `T`.
+    !! It is not significant if `p%exact` is true and `ub` is not larger than `target`.
     real(RK) :: F(p%nmol_max, p%nmol_max), q_max(SO_NQ), m0(SO_NK), m(SO_NK), x, x_max, cost
     integer(IK) :: k, i, j, is, ig, jg, perm_k(p%nmol_max)
+    if (p%exact) then
+      call upper_by_exact(p, node, target, ub, T, dT)
+      return
+    end if
     m = SUM(T(:, :, 1), 2) + SUM(T(:, :, 2), 2)
-    call term_argmax(p, node, m, ub, m0)
+    call so_argmax(node, m, ub, m0)
     call so_max(m, x, q_max)
     if (x < ub) then
       ub = x
@@ -1393,7 +1366,7 @@ contains
           ig = p%off(k) + i
           x_max = -RHUGE
           do is = 1, p%nsym(k)
-            x_max = MAX(x_max, term_upper(p, node, p%K(:, is, ig, jg) - T(:, ig, 1) - T(:, jg, 2), x_max))
+            x_max = MAX(x_max, so_upper(node, p%K(:, is, ig, jg) - T(:, ig, 1) - T(:, jg, 2)))
           end do
           F(i, j) = -x_max
         end do
@@ -1404,7 +1377,7 @@ contains
         ig = p%off(k) + i; jg = p%off(k) + perm_k(i)
         x_max = -RHUGE
         do is = 1, p%nsym(k)
-          call term_argmax(p, node, p%K(:, is, ig, jg) - T(:, ig, 1) - T(:, jg, 2), x, m)
+          call so_argmax(node, p%K(:, is, ig, jg) - T(:, ig, 1) - T(:, jg, 2), x, m)
           if (x <= x_max) cycle
           x_max = x
           dT(:, ig, 1) = m - m0
@@ -1413,6 +1386,172 @@ contains
       end do
     end do
   end subroutine upper_by_split
+
+  !| The bounds of `upper_by_pairs` and `upper_by_split` with the exact maxima of the terms.
+  !
+  !  `so_argmax_exact` is slow, so it is called only for the terms that are necessary.
+  !
+  !  1. Solve the LAPs with the bounds that are easily obtained: `so_upper`, or the maxima over all the rotations
+  !     if it is not available.
+  !  2. Replace the terms in the optimal assignment with the exact maxima, and solve the LAP again.
+  !  3. Repeat 2 until all the terms in the optimal assignment are exact.
+  !
+  !  The result is the same as that with the exact maxima of all the terms: the LAP is solved with upper bounds
+  !  of them, so its value is not smaller, and the assignment obtained at the end has the value with the exact ones,
+  !  so it is not larger. The LAP gives an upper bound at every step, and the rest of the steps are skipped
+  !  if it is not larger than `target`. Then, the result is larger than that with the exact maxima, but the node
+  !  is pruned by either of them.
+  pure subroutine upper_by_exact(p, node, target, ub, T, dT)
+    type(bb_problem), intent(in) :: p
+    !! Problem.
+    type(so_dfs_node), intent(in) :: node
+    !! Node. `has_cone` may be false.
+    real(RK), intent(in) :: target
+    !! Value with which the node is pruned.
+    real(RK), intent(out) :: ub
+    !! Upper bound.
+    real(RK), intent(in), optional :: T(SO_NK, p%n, 2)
+    !! Split matrices. See `upper_by_split`. They are zero if this is not given.
+    real(RK), intent(out), optional :: dT(SO_NK, p%n, 2)
+    !! Direction in which the bound decreases. It is zero if `ub` is not larger than `target`.
+    real(RK) :: F(p%nmol_max, p%nmol_max, p%nkind), G(SO_NK, p%nmol_max, p%nmol_max), cost(p%nkind)
+    real(RK) :: K(SO_NK), m0(SO_NK), m(SO_NK), u0, x
+    integer(IK) :: kd, i, j, is, perm(p%nmol_max, p%nkind)
+    logical :: is_exact(p%nmol_max, p%nmol_max), is_changed
+
+    if (PRESENT(dT)) dT = RZERO
+    u0 = RZERO
+    K = RZERO
+    if (PRESENT(T)) then
+      K = SUM(T(:, :, 1), 2) + SUM(T(:, :, 2), 2)
+      call easy_bound(K, u0)
+    end if
+    do kd = 1, p%nkind
+      do j = 1, p%nmol(kd)
+        do i = 1, p%nmol(kd)
+          F(i, j, kd) = RHUGE
+          do is = 1, p%nsym(kd)
+            call pair_bound(kd, i, j, is, x)
+            F(i, j, kd) = MIN(F(i, j, kd), -x)
+          end do
+        end do
+      end do
+      call xL_root(p%nmol(kd), p%nmol_max, F(1, 1, kd), cost(kd), perm(1, kd))
+    end do
+    ub = u0 - SUM(cost)
+    if (ub <= target) return
+
+    if (PRESENT(T)) then
+      call so_argmax_exact(node, K, x, m0)
+      u0 = MIN(u0, x)
+      ub = u0 - SUM(cost)
+      if (ub <= target) return
+    end if
+
+    do kd = 1, p%nkind
+      is_exact = .false.
+      do
+        is_changed = .false.
+        do i = 1, p%nmol(kd)
+          j = perm(i, kd)
+          if (is_exact(i, j)) cycle
+          call pair_exact(kd, i, j, F(i, j, kd), G(:, i, j))
+          is_exact(i, j) = .true.
+          is_changed = .true.
+        end do
+        if (.not. is_changed) exit
+        call xL_root(p%nmol(kd), p%nmol_max, F(1, 1, kd), cost(kd), perm(1, kd))
+        ub = u0 - SUM(cost)
+        if (ub <= target) then
+          if (PRESENT(dT)) dT = RZERO
+          return
+        end if
+      end do
+      if (.not. PRESENT(dT)) cycle
+      do i = 1, p%nmol(kd)
+        j = perm(i, kd)
+        m = G(:, i, j) - m0
+        dT(:, p%off(kd) + i, 1) = m
+        dT(:, p%off(kd) + j, 2) = m
+      end do
+    end do
+
+  contains
+
+    !| Bound of a term without `so_argmax_exact`.
+    pure subroutine easy_bound(K, x)
+      real(RK), intent(in) :: K(SO_NK)
+      !! Matrix of the term.
+      real(RK), intent(out) :: x
+      !! Upper bound.
+      real(RK) :: q(SO_NQ)
+      if (node%has_cone) then
+        x = so_upper(node, K)
+      else
+        call so_max(K, x, q)
+      end if
+    end subroutine easy_bound
+
+    !| Matrix of a pair of molecules.
+    pure function pair_matrix(kd, i, j, is) result(res)
+      integer(IK), intent(in) :: kd
+      !! Kind.
+      integer(IK), intent(in) :: i
+      !! Molecule of the reference, 1-based within the kind.
+      integer(IK), intent(in) :: j
+      !! Molecule of the target, 1-based within the kind.
+      integer(IK), intent(in) :: is
+      !! Symmetry operation.
+      real(RK) :: res(SO_NK)
+      !! Matrix.
+      res = p%K(:, is, p%off(kd) + i, p%off(kd) + j)
+      if (PRESENT(T)) res = res - T(:, p%off(kd) + i, 1) - T(:, p%off(kd) + j, 2)
+    end function pair_matrix
+
+    !| Bound of a pair without `so_argmax_exact`.
+    pure subroutine pair_bound(kd, i, j, is, x)
+      integer(IK), intent(in) :: kd, i, j, is
+      !! See `pair_matrix`.
+      real(RK), intent(out) :: x
+      !! Upper bound.
+      if (PRESENT(T)) then
+        call easy_bound(pair_matrix(kd, i, j, is), x)
+      else
+        x = p%lam(is, p%off(kd) + i, p%off(kd) + j)
+        if (node%has_cone) x = MIN(x, so_upper(node, pair_matrix(kd, i, j, is)))
+      end if
+    end subroutine pair_bound
+
+    !| Exact maximum of a pair for the best symmetry operation.
+    !
+    !  The operations are examined in the order of `pair_bound`, until the rest cannot be the best.
+    pure subroutine pair_exact(kd, i, j, f, m)
+      integer(IK), intent(in) :: kd, i, j
+      !! See `pair_matrix`.
+      real(RK), intent(out) :: f
+      !! Maximum with the opposite sign.
+      real(RK), intent(out) :: m(SO_NK)
+      !! Subgradient.
+      real(RK) :: u(p%nsym(kd)), x, mx(SO_NK)
+      integer(IK) :: is, l
+      do is = 1, p%nsym(kd)
+        call pair_bound(kd, i, j, is, u(is))
+      end do
+      f = RHUGE
+      m = RZERO
+      do l = 1, p%nsym(kd)
+        is = MAXLOC(u, 1)
+        if (u(is) <= -f) exit
+        call so_argmax_exact(node, pair_matrix(kd, i, j, is), x, mx)
+        x = MIN(x, u(is))
+        u(is) = -RHUGE
+        if (x <= -f) cycle
+        f = -x
+        m = mx
+      end do
+    end subroutine pair_exact
+
+  end subroutine upper_by_exact
 
   !| Minimize `upper_by_split` with respect to the split matrices, until the node is pruned.
   !
@@ -1449,12 +1588,12 @@ contains
     real(RK) :: Tx(SO_NK, p%n, 2), dT(SO_NK, p%n, 2), dx(SO_NK, p%n, 2), dl(SO_NK, p%n, 2), x, last, nrm, T_max
     integer(IK) :: it
     call split_reference(p, node, perm, T)
-    call upper_by_split(p, node, T, ub, dT)
+    call upper_by_split(p, node, target, T, ub, dT)
     if (max_iter < 1 .or. ub <= target) return
     T_max = SPLIT_MAX_GROWTH * MAX(p%scale, MAXVAL(ABS(T)))
     if (T_parent(1, 1, 1) < RHUGE) then
       Tx = 0.5_RK * (T + T_parent)
-      call upper_by_split(p, node, Tx, x, dx)
+      call upper_by_split(p, node, target, Tx, x, dx)
       if (x < ub) then
         ub = x; T = Tx; dT = dx
       end if
@@ -1468,7 +1607,7 @@ contains
       dl = dT
       Tx = Tx + (x - target) / nrm * dT
       if (MAXVAL(ABS(Tx)) > T_max) exit
-      call upper_by_split(p, node, Tx, x, dT)
+      call upper_by_split(p, node, target, Tx, x, dT)
       if (x < ub) then
         ub = x; T = Tx
       end if

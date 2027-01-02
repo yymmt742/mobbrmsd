@@ -12,8 +12,8 @@
 !  convergence at both simple and double roots, unlike plain Newton which
 !  converges only linearly at double roots (\(x = \pm 1\)).
 !
-!  Boundary behaviour: if \(x < -1\) or \(x > 1\), the subroutine returns
-!  immediately without modifying \texttt{res}; the caller is responsible for clamping.
+!  Boundary behaviour: if \(x < -1\) or \(x > 1\), `res` is the value at the nearest end,
+!  \(1/2\) or \(1\), and `yy` and `df` are not modified. `res` is therefore always defined.
   pure elemental subroutine cos_acos(x, res, yy, df)
     use mod_params, only: RK, IK, R4, ONE => RONE
     implicit none
@@ -23,6 +23,7 @@
     integer(IK), parameter  :: MAXITER = 10_IK
     integer(IK)             :: i
     if (x < -1.0000000000000000E+00_RK) then
+      res = 0.5_RK
       return
     elseif (x < -0.3333333333333333E+00_RK) then
       yy = SQRT(x + ONE)
@@ -108,6 +109,7 @@
         end if
       end if
     else
+      res = ONE
       return
     end if
     do i = 1, MAXITER
