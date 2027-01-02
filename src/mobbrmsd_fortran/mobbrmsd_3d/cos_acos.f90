@@ -13,7 +13,8 @@
 !  converges only linearly at double roots (\(x = \pm 1\)).
 !
 !  Boundary behaviour: if \(x < -1\) or \(x > 1\), `res` is the value at the nearest end,
-!  \(1/2\) or \(1\), and `yy` and `df` are not modified. `res` is therefore always defined.
+!  \(1/2\) or \(1\). If \(x\) is NaN, `res` is NaN. `res` is therefore always defined.
+!  `yy` and `df` are not modified in these cases.
   pure elemental subroutine cos_acos(x, res, yy, df)
     use mod_params, only: RK, IK, R4, ONE => RONE
     implicit none
@@ -108,8 +109,11 @@
           res = res * x + (8.7165614205287767E-01_RK)
         end if
       end if
-    else
+    elseif (x > ONE) then
       res = ONE
+      return
+    else   ! NaN
+      res = x
       return
     end if
     do i = 1, MAXITER

@@ -15,8 +15,9 @@
 !  For very small \(x\) (large \(1/x\)) the initial guess may be \(\sim 37\%\) off
 !  the root; Schr\"oder's method converges from any starting point.
 !
-!  Boundary behaviour: returns without modifying \texttt{res} when \(x \le 0\)
+!  Boundary behaviour: returns without modifying \texttt{res} when \(x < 0\)
 !  or \(x > 1\).  The caller (find\_a\_cubic\_root) guarantees \(x \in (0,1]\).
+!  If \(x\) is NaN, `res` is NaN, and `yy` and `df` are not modified.
   pure elemental subroutine cosh_acosh(x, res, yy, df)
     use mod_params, only: RK, IK, I4, R4, ZERO => RZERO, ONE => RONE
     implicit none
@@ -28,7 +29,6 @@
     real(R4)                :: y4
     integer(IK)             :: i
     if (x < ZERO) return
-    if (x > ONE) return
     if (x < 5.0000000000000000E-01_RK) then
       if (x < 1.4644660940672627E-01_RK) then
         res = (2.9546700898745084E+00_RK) * x + (-6.8732996465706475E-01_RK)
@@ -47,11 +47,16 @@
         res = res * x + (5.0794386881566130E-02_RK)
         res = res * x + (-4.7880140922667278E-02_RK)
         res = res * x + (6.4652937375348487E-03_RK)
-      else
+      elseif (x <= ONE) then
         res = (-1.3435433998222815E-01_RK) * x + (5.0040317286635916E-01_RK)
         res = res * x + (-6.9989274807980062E-01_RK)
         res = res * x + (4.0248132481808807E-01_RK)
         res = res * x + (-9.5448197561904868E-02_RK)
+      elseif (x > ONE) then
+        return
+      else   ! NaN
+        res = x
+        return
       end if
     end if
     ! res = 2**(-2/3) * x**(1/3) - 2**(-4/3) * x**(-1/3)

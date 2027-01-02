@@ -42,6 +42,7 @@ program main
   call test_cosh_acosh(TOL_TRIG, nfail_total)
   call test_sinh_asinh(TOL_TRIG, nfail_total)
   call test_find_a_cubic_root(TOL_TRIG, TOL_INVCB, nfail_total)
+  call test_out_of_range(nfail_total)
   call test_eigh3(TOL_EIG, nfail_total)
   call test_eigh4(TOL_EIG, nfail_total)
   call test_null_space(TOL_EIG, nfail_total)
@@ -327,6 +328,41 @@ contains
     write (*, *)
     nfail_total = nfail_total + nfail
   end subroutine test_find_a_cubic_root
+
+  subroutine test_out_of_range(nfail_total)
+    !! NaN must be propagated, and cos_acos must give the value at the nearest end outside [-1, 1].
+    use, intrinsic :: ieee_arithmetic, only: IEEE_VALUE, IEEE_QUIET_NAN, IEEE_IS_NAN
+    integer, intent(inout) :: nfail_total
+    real(RK) :: nan, r(9), w(4)
+    logical  :: ok(9)
+    integer  :: i, nfail
+    write (*, '(a)') "=== NaN and out of range ==="
+    nan = IEEE_VALUE(nan, IEEE_QUIET_NAN)
+    r = 0.0_RK
+    w = 0.0_RK
+    call cos_acos(nan, r(1), w(1), w(2))
+    call cosh_acosh(nan, r(2), w(1), w(2))
+    call sinh_asinh(nan, r(3), w(1))
+    call find_a_cubic_root(-3.0_RK, nan, r(4), w(1), w(2), w(3), w(4))
+    call find_a_cubic_root(3.0_RK, nan, r(5), w(1), w(2), w(3), w(4))
+    call find_a_cubic_root(0.0_RK, nan, r(6), w(1), w(2), w(3), w(4))
+    call find_a_cubic_root(nan, 1.0_RK, r(7), w(1), w(2), w(3), w(4))
+    call cos_acos(-1.1_RK, r(8), w(1), w(2))
+    call cos_acos(1.1_RK, r(9), w(1), w(2))
+    ok(:7) = IEEE_IS_NAN(r(:7))
+    ok(8:) = ABS(r(8:) - [0.5_RK, 1.0_RK]) <= EPSILON(1.0_RK)
+    nfail = COUNT(.not. ok)
+    do i = 1, SIZE(ok)
+      if (.not. ok(i)) write (*, '(2x, a, i2, es12.4)') "FAIL case", i, r(i)
+    end do
+    if (nfail == 0) then
+      write (*, '(2x, i6, a)') SIZE(ok), " trials PASSED"
+    else
+      write (*, '(2x, i6, a)') nfail, " failures"
+    end if
+    write (*, *)
+    nfail_total = nfail_total + nfail
+  end subroutine test_out_of_range
 
   !| Test of eigh3 with known eigenvalues, including degenerate and nearly degenerate ones.
   !

@@ -13,7 +13,7 @@
 !  followed by Newton steps \(t \leftarrow t - (4t^3+3t-x)/(12t^2+3)\)
 !  until \(|\Delta t| < \text{THRESHOLD}\), up to 10 iterations.
 !
-!  No domain restriction.
+!  No domain restriction. If \(x\) is NaN, `res` is NaN.
   pure elemental subroutine sinh_asinh(x, res, yy)
     use mod_params, only: RK, IK, I4, R4, ONE => RONE
     implicit none
@@ -27,7 +27,7 @@
     yy = x * x
     if (yy < 1.69_RK) then ! 1.3^2
       res = x * (1.0_RK / 3.0_RK) - x * yy * (4.0_RK / 81.0_RK)
-    else
+    elseif (yy >= 1.69_RK) then
       ! yy = x**(-1/3), the same as invcbrt
       y4 = ABS(x)
       yy = SIGN(ONE, x) * TRANSFER(INT(z"548C2B4B", I4) - TRANSFER(y4, 0_I4) / 3, y4)
@@ -37,6 +37,9 @@
       yy = yy * (ONE + ONETHIRD * res)
       ! res = 2**(-2/3) * x**(1/3) - 2**(-4/3) * x**(-1/3)
       res = 0.6299605249474366_RK / yy - 0.3968502629920499_RK * yy
+    else   ! NaN
+      res = x
+      return
     end if
     do i = 1, MAXITER
       yy = res * res
