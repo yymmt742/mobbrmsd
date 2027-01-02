@@ -30,7 +30,7 @@ contains
     real(RK)                 :: log_n_eval
     integer(IK)              :: i, j, k, l
 !
-    call decode_attributes(SIZE(seq), seq, att)
+    call decode_attributes(SIZE(seq), seq, 1, -1, att)
     print'(*(I6))', att
     n_dim = att(1)
     n_atm = att(2)
@@ -64,7 +64,7 @@ contains
       end do
     end do
 !
-    call decode_header(SIZE(seq), seq, n_header, h)
+    call decode_header(SIZE(seq), seq, 1, -1, n_header, h)
     call batch_run_tri( &
    &  n_target, n_target * (n_target - 1) / 2, 1, &
    &  n_header, h, &
@@ -100,7 +100,7 @@ contains
     real(RK)                 :: log_n_eval
     integer(IK)              :: i, j, k, l
 !
-    call decode_attributes(SIZE(seq), seq, att)
+    call decode_attributes(SIZE(seq), seq, 1, -1, att)
     print'(*(I6))', att
     n_dim = att(1)
     n_atm = att(2)
@@ -138,7 +138,7 @@ contains
       Y(:, :, :, l) = 0.2 * X(:, :, :, 1) + 0.8 * Y(:, :, :, l)
     end do
 !
-    call decode_header(SIZE(seq), seq, n_header, h)
+    call decode_header(SIZE(seq), seq, 1, -1, n_header, h)
 !
     call batch_run( &
    &  n_reference, n_target, &
@@ -171,7 +171,7 @@ contains
     real(RK), allocatable    :: float_states(:, :, :)
     integer(IK)              :: i
 !
-    call decode_attributes(SIZE(seq), seq, att)
+    call decode_attributes(SIZE(seq), seq, 1, -1, att)
     n_dim = att(1)
     n_atm = att(2)
     n_header = att(3)
@@ -189,7 +189,7 @@ contains
     allocate (float_states(n_float, n_target, n_target))
 !
     call RANDOM_NUMBER(X)
-    call decode_header(SIZE(seq), seq, n_header, header)
+    call decode_header(SIZE(seq), seq, 1, -1, n_header, header)
 !
     call min_span_tree(n_target &
                     &, n_header &

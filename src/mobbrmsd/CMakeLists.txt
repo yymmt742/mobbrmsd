@@ -118,6 +118,9 @@ if(SKBUILD)
         ${preprocessor}
         ${CMAKE_CURRENT_SOURCE_DIR}/${py}.py
         ${CMAKE_CURRENT_BINARY_DIR}/${py}.py
+        DEPENDS
+        ${preprocessor}
+        ${CMAKE_CURRENT_SOURCE_DIR}/${py}.py
       )
     add_custom_target(${py} ALL
       DEPENDS

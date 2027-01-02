@@ -342,20 +342,56 @@ def _select_dtype(x: npt.NDArray, y: npt.NDArray):
         ValueError
 
 
+# Methods of the search, mobbrmsd_METHOD_* of mod_mobbrmsd.f90
+_METHODS = {"auto": 0, "permutation": 1, "rotation": 2, "constrained_upper": 3}
+
+
 class mobbrmsd:
     """mobbrmsd driver class.
 
     Args:
         mols: molecules/molecular_system specifier.
         d (int): Spatial dimension. default=3.
+        method (str): Method of the search. All of them give the minimum RMSD. default="auto".
+            "auto": Select "permutation" or "rotation" from the numbers of the molecules and the symmetry operations.
+                    Without symmetry operations, "rotation" is used for 9 molecules or more (d=2) and 12 or more (d=3).
+            "permutation": Search over the permutations of the molecules. It is fast for a small number of molecules,
+                           and often for larger systems if the structures are similar to each other.
+            "rotation": Search over the rotations. It is fast for many molecules. Available only for d=2 and d=3.
+                        `n_eval` and `maxeval` are the numbers of the divided regions of the rotations,
+                        `sort_by_g` is ignored, and more memory is used.
+            "constrained_upper": "rotation" with the exact upper bounds, for comparison. It evaluates fewer nodes,
+                                 but is much slower for d=3. It is equivalent to "rotation" for d=2.
+        constrained_depth (int): Largest depth of the nodes for which the exact upper bounds are used, only for
+            method="constrained_upper". The depth of the root is 0, and that of its children is 1. The deeper nodes
+            are bounded as in "rotation", and all of them are if it is 0. It does not change the minimum RMSD.
+            If it is negative, the depth is not limited. default=-1.
+
+    Attributes:
+        method (str): Method in use. It is not "auto".
+        constrained_depth (int): `constrained_depth` in use. It is -1 if the depth is not limited or `method` is
+            not "constrained_upper".
+
+    Raises:
+        ValueError: `method` is unknown, or is not available for `d`, or `constrained_depth` is given for
+            a method other than "constrained_upper".
     """
 
     def __init__(
         self,
         mols: molecular_system,
         d: int = 3,
+        method: str = "auto",
+        constrained_depth: int = -1,
     ) -> None:
 
+        if method not in _METHODS:
+            raise ValueError(f"method must be one of {list(_METHODS)}, got {method!r}")
+        if method in ("rotation", "constrained_upper") and d not in (2, 3):
+            raise ValueError(f"method {method!r} is available only for d=2 and d=3, got d={d}")
+        constrained_depth = max(int(constrained_depth), -1)
+        if constrained_depth >= 0 and method != "constrained_upper":
+            raise ValueError(f"constrained_depth is available only for method 'constrained_upper', got {method!r}")
         if type(mols) is molecules:
             mols = molecular_system([mols])
         self.mols = mols
@@ -388,7 +424,7 @@ class mobbrmsd:
             ms += add_molecule(m)
 
         driver = _select_driver(d, dtype=None)
-        att = driver.decode_attributes(ms)
+        att = driver.decode_attributes(ms, _METHODS[method], constrained_depth)
         self.d = att[0]
         self.natom = att[1]
         self.n_header = att[2]
@@ -397,7 +433,10 @@ class mobbrmsd:
         self.n_rot = att[5]
         self.memsize = att[6]
         self.njob = att[7]
-        self.header = driver.decode_header(ms, self.n_header)
+        self.header = driver.decode_header(ms, _METHODS[method], constrained_depth, self.n_header)
+        # The header starts with the dimension, the method in use and constrained_depth
+        self.method = {v: k for k, v in _METHODS.items()}[int(self.header[1])]
+        self.constrained_depth = int(self.header[2])
         del driver
 
     def _coerce_coords(self, x: npt.NDArray, dtype=None):
@@ -777,7 +816,10 @@ class mobbrmsd:
         kws = [
             f"mols={self.mols}",
             f"d={self.d}",
+            f"method={self.method!r}",
         ]
+        if self.constrained_depth >= 0:
+            kws.append(f"constrained_depth={self.constrained_depth}")
         return "{}({})".format(type(self).__name__, ", ".join(kws))
 
     def __repr__(self):

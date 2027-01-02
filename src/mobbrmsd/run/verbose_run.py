@@ -47,8 +47,19 @@ def _save_rotated(trgmdt, y, atom_order, output, overwrite=False):
     traj.save(output)
 
 
-def run(mols, refxyz, trgxyz, output=None, trgmdt=None, refmdt=None, overwrite=False, **kwargs) -> None:
-    mrmsd = mobbrmsd(mols=mols)
+def run(
+    mols,
+    refxyz,
+    trgxyz,
+    output=None,
+    trgmdt=None,
+    refmdt=None,
+    overwrite=False,
+    method="auto",
+    constrained_depth=-1,
+    **kwargs,
+) -> None:
+    mrmsd = mobbrmsd(mols=mols, method=method, constrained_depth=constrained_depth)
     do_save = output is not None and trgmdt is not None
     if trgxyz is None:
         for i in range(refxyz.shape[0]):

@@ -1,6 +1,7 @@
 import argparse
 import sys
 from .dataclass import molecules, molecular_system, load
+from .mobbrmsd import _METHODS
 from importlib.metadata import version
 
 __version__ = version(__package__)
@@ -136,6 +137,10 @@ def command_run(args) -> None:
         prms.setdefault("reference", args.reference)
     if getattr(args, "target", None):
         prms.setdefault("target", args.target)
+    if getattr(args, "method", None):
+        prms["method"] = args.method
+    if getattr(args, "constrained_depth", None) is not None:
+        prms["constrained_depth"] = args.constrained_depth
     args.params = prms
 
     if getattr(args, "build", False):
@@ -261,7 +266,7 @@ def main():
     parser_run = sub.add_parser(
         "run",
         help="run mobbrmsd",
-        usage="%(prog)s [-i JSON | -b] [-p KEY=VALUE ...] [reference [target]]",
+        usage="%(prog)s [-i JSON | -b] [-m METHOD] [--constrained-depth N] [-p KEY=VALUE ...] [reference [target]]",
     )
     run_input = parser_run.add_mutually_exclusive_group()
     run_input.add_argument(
@@ -304,6 +309,26 @@ def main():
         action="store_true",
         default=False,
         help="Overwrite output file(s) if they already exist (default: warn and skip)",
+    )
+    parser_run.add_argument(
+        "-m",
+        "--method",
+        choices=list(_METHODS),
+        default=None,
+        help=(
+            "Method of the search. All of them give the minimum RMSD (default: auto, selected from "
+            "the numbers of the molecules and the symmetry operations)"
+        ),
+    )
+    parser_run.add_argument(
+        "--constrained-depth",
+        type=int,
+        metavar="N",
+        default=None,
+        help=(
+            "For '--method constrained_upper', use the exact upper bounds only for the nodes at depth N or smaller, "
+            "where the depth of the children of the root is 1 (default: -1, not limited)"
+        ),
     )
     parser_run.add_argument(
         "-p",

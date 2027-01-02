@@ -34,8 +34,19 @@ def _save_rotated_frames(frames, atom_order, topology, output, overwrite=False):
     mdtraj.Trajectory(xyz / 10.0, topology).save(output)
 
 
-def run(mols, refxyz, trgxyz, output=None, trgmdt=None, refmdt=None, overwrite=False, **kwargs) -> None:
-    mrmsd = mobbrmsd(mols=mols)
+def run(
+    mols,
+    refxyz,
+    trgxyz,
+    output=None,
+    trgmdt=None,
+    refmdt=None,
+    overwrite=False,
+    method="auto",
+    constrained_depth=-1,
+    **kwargs,
+) -> None:
+    mrmsd = mobbrmsd(mols=mols, method=method, constrained_depth=constrained_depth)
 
     if output is not None:
         # Output mode: Python loop calling run(rotate_y=True) per pair.

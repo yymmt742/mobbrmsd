@@ -29,9 +29,11 @@ contains
 !   6 : n_rot
 !   7 : n_mem
 !   8 : n_job
-  subroutine decode_attributes(l, seq, att)
+  subroutine decode_attributes(l, seq, method, constrained_depth, att)
     integer(kind=ik), intent(in)  :: l
     integer(kind=ik), intent(in)  :: seq(l)
+    integer(kind=ik), intent(in)  :: method ! mobbrmsd_METHOD_*, 0 auto
+    integer(kind=ik), intent(in)  :: constrained_depth ! < 0 not limited
     integer(kind=ik), intent(out) :: att(8)
     type(mobbrmsd_input)          :: inp
     type(mobbrmsd)                :: mobb
@@ -46,7 +48,7 @@ contains
       call mobbrmsd_input_add_molecule(inp, n, m, RESHAPE(seq(i + 3:i + 2 + ns), [n, s - 1]))
       i = i + 3 + ns
     end do
-    call mobbrmsd_init(mobb, inp)
+    call mobbrmsd_init(mobb, inp, method, constrained_depth)
 
     call mobbrmsd_attributes(mobb &
                           &, n_dim=att(1) &
@@ -63,9 +65,11 @@ contains
     !$omp end parallel
   end subroutine decode_attributes
 
-  pure subroutine decode_header(l, seq, n_header, header)
+  pure subroutine decode_header(l, seq, method, constrained_depth, n_header, header)
     integer(kind=ik), intent(in)  :: l
     integer(kind=ik), intent(in)  :: seq(l)
+    integer(kind=ik), intent(in)  :: method ! mobbrmsd_METHOD_*, 0 auto
+    integer(kind=ik), intent(in)  :: constrained_depth ! < 0 not limited
     integer(kind=ik), intent(in)  :: n_header
     integer(kind=ik), intent(out) :: header(n_header)
     type(mobbrmsd)                :: mobb
@@ -81,7 +85,7 @@ contains
       call mobbrmsd_input_add_molecule(inp, n, m, RESHAPE(seq(i + 3:i + 2 + ns), [n, s - 1]))
       i = i + 3 + ns
     end do
-    call mobbrmsd_init(mobb, inp)
+    call mobbrmsd_init(mobb, inp, method, constrained_depth)
 
     header = mobbrmsd_dump(mobb)
 

@@ -65,3 +65,26 @@ if(GRMSD_BENCH)
     add_subdirectory(third_party/grmsd)
 endif()
 
+# Benchmark of the methods of the search through the Python interface, tests/test_bench_method.py.
+#   cmake -S . -B build -DPYTHON_BENCH=ON
+#   cmake --build build --target python_bench
+# The package is installed in the build directory, and the environment of Python is not changed.
+option(PYTHON_BENCH "Add the target python_bench, the benchmark of the Python interface (requires pip and pytest)" OFF)
+set(PYTHON_BENCH_ARGS "" CACHE STRING "Arguments of pytest for python_bench, e.g. --bench-samples=10;--bench-limit=1")
+set(PYTHON_BENCH_PIP_ARGS "" CACHE STRING "Arguments of pip for python_bench")
+if(PYTHON_BENCH AND NOT SKBUILD)
+  find_package(Python 3.9 REQUIRED COMPONENTS Interpreter)
+  set(bench_dir ${CMAKE_CURRENT_BINARY_DIR}/python_bench)
+  file(MAKE_DIRECTORY ${bench_dir})
+  add_custom_target(python_bench
+    COMMAND ${Python_EXECUTABLE} -m pip install --no-deps --upgrade --target ${bench_dir}/site
+            -C build-dir=${bench_dir}/build ${PYTHON_BENCH_PIP_ARGS} ${CMAKE_CURRENT_SOURCE_DIR}
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${bench_dir}/site OMP_NUM_THREADS=1
+            ${Python_EXECUTABLE} -m pytest ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bench_method.py
+            -v --run-bench --bench-output=${bench_dir}/bench_method.csv ${PYTHON_BENCH_ARGS}
+    WORKING_DIRECTORY ${bench_dir}
+    COMMENT "Benchmark of the methods of the search"
+    USES_TERMINAL
+    VERBATIM
+    )
+endif()

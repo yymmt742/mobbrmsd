@@ -88,6 +88,203 @@ class TestRun2D:
         assert ret.rmsd() == pytest.approx(0.0, abs=1e-6)
 
 
+class TestMethod:
+    """All the methods give the same results as method="permutation"."""
+
+    SYM = [[1, 2, 0], [2, 0, 1]]
+
+    def _pair(self, d, dtype=numpy.float64):
+        x, y = make_cogen(d=d).generate_pair(3, 4, alpha=0.8, beta=1.0)
+        mols = molecules(n_apm=3, n_mol=4, sym=self.SYM)
+        return x.astype(dtype), y.astype(dtype), mols
+
+    @pytest.mark.parametrize("method", ["rotation", "constrained_upper"])
+    @pytest.mark.parametrize("dtype", [numpy.float32, numpy.float64])
+    @pytest.mark.parametrize("d", [2, 3])
+    def test_same_solution(self, d, dtype, method):
+        x, y, mols = self._pair(d, dtype)
+        tol = 1e-3 if dtype == numpy.float32 else 1e-8
+        ref = mobbrmsd(mols=mols, d=d, method="permutation").run(x, y)
+        mrmsd = mobbrmsd(mols=mols, d=d, method=method)
+        ret = mrmsd.run(x, y, get_rotation=True)
+        assert ret.is_finished()
+        assert ret.rmsd() == pytest.approx(ref.rmsd(), rel=tol)
+        assert mrmsd.rmsd(x, y) == pytest.approx(ref.rmsd(), rel=tol)
+        # The solution has the value
+        xc, yc = x - x.mean(axis=0), y - y.mean(axis=0)
+        z = ret.superpose(yc)
+        assert numpy.sqrt(((xc - z) ** 2).sum() / len(x)) == pytest.approx(ref.rmsd(), rel=tol)
+        ix = ret.permutation_indices()
+        assert sorted(ix) == list(range(len(x)))
+        r = ret.rot.reshape(d, d)
+        err = min(abs(yc[ix] @ r - z).max(), abs(yc[ix] @ r.T - z).max())
+        assert err < 1e-3
+
+    @pytest.mark.parametrize("method", ["rotation", "constrained_upper"])
+    @pytest.mark.parametrize("d", [2, 3])
+    def test_restart(self, d, method):
+        x, y, mols = self._pair(d)
+        ref = mobbrmsd(mols=mols, d=d, method="permutation").run(x, y)
+        ret = mobbrmsd(mols=mols, d=d, method=method).run(x, y, maxeval=0)
+        assert not ret.is_finished()
+        assert ret.lowerbound_as_rmsd() <= ref.rmsd() + 1e-8
+        assert ret.upperbound_as_rmsd() >= ref.rmsd() - 1e-8
+        ret.restart()
+        assert ret.is_finished()
+        assert ret.rmsd() == pytest.approx(ref.rmsd(), rel=1e-8)
+
+    @pytest.mark.parametrize("dtype", [numpy.float32, numpy.float64])
+    def test_batch_and_tree(self, dtype):
+        cog = make_cogen()
+        xs = numpy.array([cog.generate(3, 4, 0.5, 1.0) for _ in range(6)], dtype=dtype)
+        mols = molecules(n_apm=3, n_mol=4, sym=self.SYM)
+        a, b = mobbrmsd(mols=mols, method="permutation"), mobbrmsd(mols=mols, method="rotation")
+        tol = 1e-3 if dtype == numpy.float32 else 1e-8
+        numpy.testing.assert_allclose(b.batch_run(xs), a.batch_run(xs), atol=tol)
+        numpy.testing.assert_allclose(b.batch_run(xs[:2], xs[2:]), a.batch_run(xs[:2], xs[2:]), atol=tol)
+        ta, tb = a.min_span_tree(xs), b.min_span_tree(xs)
+        assert {frozenset(e) for e in ta.edges} == {frozenset(e) for e in tb.edges}
+
+    @pytest.mark.parametrize(
+        "d, n_mol, sym, method",
+        [
+            (2, 8, None, "permutation"),
+            (2, 9, None, "rotation"),
+            (3, 11, None, "permutation"),
+            (3, 12, None, "rotation"),
+            (3, 6, SYM, "permutation"),
+            (3, 12, SYM, "rotation"),
+            (4, 30, None, "permutation"),
+        ],
+    )
+    def test_auto(self, d, n_mol, sym, method):
+        mols = molecules(n_apm=3, n_mol=n_mol, sym=sym)
+        mrmsd = mobbrmsd(mols=mols, d=d)
+        assert mrmsd.method == method
+        assert mobbrmsd(mols=mols, d=d, method="auto").method == method
+        assert numpy.array_equal(mrmsd.header, mobbrmsd(mols=mols, d=d, method=method).header)
+
+    def test_auto_many_molecules(self):
+        x, y = make_cogen().generate_pair(3, 12, alpha=0.8, beta=1.0, zeta=0.0)
+        ret = mobbrmsd(mols=molecules(n_apm=3, n_mol=12)).run(x, y)
+        assert ret.is_finished()
+        assert ret.rmsd() == pytest.approx(0.0, abs=1e-6)
+
+    @pytest.mark.parametrize("d", [2, 3])
+    def test_constrained_depth(self, d):
+        x, y, mols = self._pair(d)
+        ref = mobbrmsd(mols=mols, d=d, method="rotation").run(x, y)
+        full = mobbrmsd(mols=mols, d=d, method="constrained_upper").run(x, y)
+        n_eval = {}
+        for depth in (0, 1, 2, 1000, -1, -5):
+            mrmsd = mobbrmsd(mols=mols, d=d, method="constrained_upper", constrained_depth=depth)
+            assert mrmsd.method == "constrained_upper"
+            assert mrmsd.constrained_depth == max(depth, -1)
+            assert ("constrained_depth" in str(mrmsd)) == (depth >= 0)
+            ret = mrmsd.run(x, y)
+            assert ret.is_finished()
+            assert ret.rmsd() == pytest.approx(ref.rmsd(), rel=1e-8)
+            n_eval[depth] = ret.n_eval()
+            # The depth is kept in the restarted search
+            ret = mrmsd.run(x, y, maxeval=1)
+            ret.restart()
+            assert ret.n_eval() == n_eval[depth]
+        assert n_eval[0] == ref.n_eval()
+        assert n_eval[1000] == n_eval[-1] == n_eval[-5] == full.n_eval()
+
+    def test_invalid_raises(self):
+        mols = molecules(n_apm=3, n_mol=4)
+        for method in ("auto", "permutation", "rotation"):
+            with pytest.raises(ValueError):
+                mobbrmsd(mols=mols, method=method, constrained_depth=3)
+        with pytest.raises(ValueError):
+            mobbrmsd(mols=mols, method="unknown")
+        with pytest.raises(ValueError):
+            mobbrmsd(mols=mols, d=4, method="rotation")
+        with pytest.raises(ValueError):
+            mobbrmsd(mols=mols, d=4, method="constrained_upper")
+
+
+class TestCommandLineMethod:
+    """Selection of the method by the command line, `python -m mobbrmsd run`."""
+
+    N_MOL = 4
+
+    def _run(self, monkeypatch, tmp_path, options, n_ref=1, params=None):
+        """Run the command, and return the methods in use and their constrained_depth."""
+        import json
+        import sys
+        from mobbrmsd import __main__
+        from mobbrmsd.run import batch_run, verbose_run
+
+        cog = make_cogen()
+        xs = [cog.generate(3, self.N_MOL, 0.5, 1.0).tolist() for _ in range(n_ref + 1)]
+        inp = {"molecules": {"n_apm": 3, "n_mol": self.N_MOL}, "reference": xs[:-1], "target": xs[-1:]}
+        path = tmp_path / "input.json"
+        path.write_text(json.dumps({**inp, **(params or {})}))
+
+        used = []
+
+        class spy(mobbrmsd):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                used.append((self.method, self.constrained_depth))
+
+        monkeypatch.setattr(batch_run, "mobbrmsd", spy)
+        monkeypatch.setattr(verbose_run, "mobbrmsd", spy)
+        monkeypatch.setattr(sys, "argv", ["mobbrmsd", "run", "-i", str(path), *options])
+        __main__.main()
+        return used
+
+    @pytest.mark.parametrize("n_ref", [1, 2])
+    def test_same_rmsd(self, monkeypatch, tmp_path, capsys, n_ref):
+        out = {}
+        for method in ("permutation", "rotation", "constrained_upper"):
+            assert self._run(monkeypatch, tmp_path, ["--method", method], n_ref) == [(method, -1)]
+            text = capsys.readouterr().out.splitlines()
+            out[method] = [float(l.split()[-1]) for l in text if "RMSD   " in l or (n_ref > 1 and l.strip())]
+        assert len(out["permutation"]) == n_ref
+        assert out["rotation"] == pytest.approx(out["permutation"], abs=1e-7)
+        assert out["constrained_upper"] == pytest.approx(out["permutation"], abs=1e-7)
+
+    @pytest.mark.parametrize(
+        "options, params, method",
+        [
+            ([], {}, "permutation"),  # auto
+            (["-m", "rotation"], {}, "rotation"),
+            (["-p", "method=rotation"], {}, "rotation"),
+            ([], {"method": "rotation"}, "rotation"),
+            (["-m", "permutation", "-p", "method=rotation"], {"method": "rotation"}, "permutation"),
+            (["-m", "rotation", "-p", "maxeval=1000"], {}, "rotation"),
+        ],
+    )
+    def test_selection(self, monkeypatch, tmp_path, options, params, method):
+        assert self._run(monkeypatch, tmp_path, options, params=params) == [(method, -1)]
+
+    @pytest.mark.parametrize("n_ref", [1, 2])
+    @pytest.mark.parametrize(
+        "options, params, depth",
+        [
+            (["--constrained-depth", "3"], {}, 3),
+            (["--constrained-depth", "0"], {"constrained_depth": 2}, 0),
+            (["-p", "constrained_depth=2"], {"constrained_depth": 1}, 2),
+            ([], {"constrained_depth": 1}, 1),
+            (["--constrained-depth", "-1"], {}, -1),
+        ],
+    )
+    def test_constrained_depth(self, monkeypatch, tmp_path, n_ref, options, params, depth):
+        options = ["-m", "constrained_upper", *options]
+        assert self._run(monkeypatch, tmp_path, options, n_ref, params) == [("constrained_upper", depth)]
+
+    def test_unknown_method(self, monkeypatch, tmp_path):
+        with pytest.raises(SystemExit):
+            self._run(monkeypatch, tmp_path, ["-m", "unknown"])
+        with pytest.raises(ValueError):
+            self._run(monkeypatch, tmp_path, ["-p", "method=unknown"])
+        with pytest.raises(ValueError):
+            self._run(monkeypatch, tmp_path, ["-m", "rotation", "--constrained-depth", "3"])
+
+
 class TestRunMultiComponent:
     """Multi-species molecular system (corresponds to demo/bb_multi.py)."""
 
